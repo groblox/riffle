@@ -24,13 +24,14 @@ export function build(parts) {
     else if (pt.type === 'cyl') g = new THREE.CylinderGeometry(pt.rt ?? 1, pt.rb ?? 1, 1, seg, 1);
     else g = new THREE.SphereGeometry(1, seg, Math.max(6, seg * 0.75));
     g = g.index ? g.toNonIndexed() : g;
-    for (const k of Object.keys(g.attributes)) if (!['position', 'normal'].includes(k)) g.deleteAttribute(k);
+    const keepCol = !pt.c && g.attributes.color;
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal'].includes(k) && !(keepCol && k === 'color')) g.deleteAttribute(k);
     const s = pt.s || [1, 1, 1];
     tmpE.set(...(pt.r || [0, 0, 0]));
     tmpQ.setFromEuler(tmpE);
     tmpM.compose(new THREE.Vector3(...(pt.p || [0, 0, 0])), tmpQ, new THREE.Vector3(...s));
     g.applyMatrix4(tmpM);
-    colorize(g, pt.c || [1, 1, 1]);
+    if (!keepCol) colorize(g, pt.c || [1, 1, 1]);
     return g;
   });
   const m = mergeGeometries(geos, false);

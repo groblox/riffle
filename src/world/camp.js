@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
-import { groundAt, waterLevel, normalAt, WORLD, CAMPSITES } from './shape.js';
+import { groundAt, waterLevel, normalAt, isWater, inLake, WORLD, CAMPSITES } from './shape.js';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -671,8 +671,9 @@ export class Camp {
         const ang = k / 8 * TAU, rr = k === 8 ? 0 : it.r * 0.85;
         const x = v.x + Math.cos(ang) * rr, z = v.z + Math.sin(ang) * rr;
         const g = groundAt(x, z);
-        // the edge of the camp may run right down to the waterline; nothing stands in the water
-        if (g < waterLevel(z) + (k === 8 ? 0.06 : -0.02)) return 'in the water';
+        // the edge of the camp may run right down to the waterline; nothing stands in the water. Only the creek's
+        // channel and the tarn count: ground elsewhere can lie below the creek's level and still be dry
+        if (isWater(x, z, k === 8 ? 0 : 0.1) || inLake(x, z)) return 'in the water';
         lo = Math.min(lo, g); hi = Math.max(hi, g);
       }
       if (normalAt(v.x, v.z).y < 0.86) return 'too steep';
@@ -688,10 +689,11 @@ export class Camp {
     }
     for (const t of a.veg.trees) {
       if (Math.abs(t.x - pose.x) > R + 3 || Math.abs(t.z - pose.z) > R + 3) continue;
-      const tr = ['sage', 'rabbit', 'willow'].includes(t.kind) ? t.r * 0.35 : 0.4;
+      const brush = ['sage', 'rabbit', 'willow', 'oak'].includes(t.kind);
+      const tr = brush ? t.r * 0.35 : 0.4;
       for (const it of this.items) {
         this.toWorld(pose, it.x, it.z, v);
-        if (Math.hypot(t.x - v.x, t.z - v.z) < it.r + tr) return t.kind === 'sage' || t.kind === 'rabbit' || t.kind === 'willow' ? 'brush in the way' : 'trees in the way';
+        if (Math.hypot(t.x - v.x, t.z - v.z) < it.r + tr) return brush ? 'brush in the way' : 'trees in the way';
       }
     }
     return null;

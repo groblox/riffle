@@ -119,7 +119,7 @@ kbd { display: inline-block; font-family: var(--sans); font-size: 10.5px; paddin
 .toast.out { opacity: 0; transform: translateY(-6px); }
 #discoveries { position: absolute; top: 66px; left: 22px; width: 330px; transition: opacity .5s; }
 #discoveries.photo { opacity: 0; }
-.toast.discover { text-align: left; padding: 13px 16px 14px; border-color: rgba(242, 166, 90, 0.3); transform: translateX(-12px); max-width: 330px; }
+.toast.discover { pointer-events: auto; touch-action: none; cursor: grab; text-align: left; padding: 13px 16px 14px; border-color: rgba(242, 166, 90, 0.3); transform: translateX(-12px); max-width: 330px; }
 .toast.discover.in { transform: none; }
 .toast.discover.out { transform: translateX(-8px); }
 .t-c { float: right; color: var(--ink-faint); letter-spacing: 0.06em; }
@@ -271,90 +271,17 @@ kbd { display: inline-block; font-family: var(--sans); font-size: 10.5px; paddin
   .folio, .leaf, .strap, .guide.shown .folio, .guide.open .folio, .guide.open .leaf, .guide.unclasp .strap { transition-duration: .01s; transition-delay: 0s; }
   .flip { animation-duration: .01s !important; }
 }
-/* ---------- the folio on a tall, narrow screen (phones upright, tablets upright) ----------
-   The book lies flat: a short page on top holds the title and a strip of thumbnails that scrolls sideways,
-   and the entry fills the page below it. The ribbons hang from its lower edge as a row. Nothing swings, so
-   Folio.setOpen skips the choreography (see `flat` there). */
+/* phones and tablets held upright: the same spread as on a desktop, laid out at a fixed size and zoomed down to
+   fit the screen (Folio.fit sets --fz) */
 @media (orientation: portrait) and (max-width: 900px) {
-  .guide { --strip: 228px; --plate: clamp(108px, 25vh, 280px); }
-  .folio-back { background: radial-gradient(ellipse at center, rgba(12, 8, 5, 0.62), rgba(8, 5, 3, 0.9)); }
-  /* the book and the ribbons under it are centred as one block (hence the negative margin: half of it lifts the book) */
-  .folio { width: min(94vw, 640px); aspect-ratio: auto; height: min(calc(100vh - 160px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), 900px); height: min(calc(100dvh - 160px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), 900px);
-    margin-top: -62px; transform: translateY(18px) !important; transition: transform .38s cubic-bezier(.2,.8,.3,1) !important; }
-  .guide.shown .folio, .guide.open .folio { transform: none !important; }
-  .page, .leaf { width: 100%; left: 0 !important; border-radius: 4px; }
-  .leaf { top: 0; bottom: auto; height: var(--strip); transform: none !important; }
-  .leaf-out, .spine, .flip { display: none; }
-  .cover-r { left: -16px; }
-  .page.left { padding: 26px 6% 6px max(7%, 30px); }
-  .page.right { top: var(--strip); bottom: 0; clip-path: none; border-radius: 4px; padding: 14px 5% 8px; }
-  /* one heading row: the section and how many of it, then how many in all at the far end */
-  .pg-head { position: absolute; top: 28px; right: 6%; padding: 0; border: 0; }
-  .pg-head h2, .pg-sub { display: none; }
-  .pg-count { font-size: 22px; }
-  .pg-cat { justify-content: flex-start; gap: 12px; margin: 0 0 4px; font-size: 27px; }
-  .pg-cat em { font-size: 19px; }
-  .index { display: grid; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: var(--cw, 92px); gap: 0 8px; align-content: start;
-    overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; padding: 5px 2px 2px; margin: 0 -2px; }
-  .guide .index { touch-action: pan-x; } /* beats the page-wide pan-y for the index */
-  .cell { scroll-snap-align: start; }
-  .cell .cn { font-size: 17px; }
-  .pg-foot { margin-top: 3px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dogear { width: 30px; height: 30px; }
-  /* the entry: the sketch sized to the height there is, then the words; it scrolls if they don't fit */
-  .entry { overflow-y: auto; scrollbar-width: none; touch-action: pan-y; }
-  .entry::-webkit-scrollbar { display: none; }
-  .plate { margin: 0 2% 8px; padding: 2%; }
-  .plate .big { height: var(--plate); aspect-ratio: auto; }
-  .plate.empty { aspect-ratio: auto; height: calc(var(--plate) + 4%); }
-  .plate.empty .q { font-size: 64px; }
-  .tape { width: 56px; height: 18px; }
-  .entry h3 { font-size: 29px; margin: 2px 2% 0; }
-  .entry .latin { font-size: 16px; margin: 3px 2% 0; }
-  .entry .note { font-size: 20px; line-height: 1.2; margin: 8px 2% 0; }
-  .entry .when { font-size: 17px; margin: 6px 2% 0; }
-  /* the stamp sits on the corner of the plate, where it can't crowd the words */
-  .entry .stamp { top: calc(var(--plate) - 14px); right: 8%; bottom: auto; }
-  .entry.swap-fwd { animation: entryFwd .3s cubic-bezier(.2,.8,.3,1); }
-  .entry.swap-back { animation: entryBack .3s cubic-bezier(.2,.8,.3,1); }
-  @keyframes entryFwd { from { opacity: 0; transform: translateX(26px); } to { opacity: 1; transform: none; } }
-  @keyframes entryBack { from { opacity: 0; transform: translateX(-26px); } to { opacity: 1; transform: none; } }
-  /* ribbons: a scrolling row hanging below the book, fading out at the edge that has more */
-  .tabs { left: 0; right: 0; top: calc(100% + 20px); flex-direction: row; gap: 5px; margin: 0; padding: 0 14px 4px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; z-index: 5;
-    transform: translateY(-12px); -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(90deg, transparent 0, #000 14px, #000 calc(100% - 30px), transparent); }
-  .tabs::-webkit-scrollbar { display: none; }
-  .guide.ready .tabs { transform: none; }
-  .tab { flex: 0 0 auto; width: auto; height: 38px; padding: 0 15px 0 12px; border-radius: 0 0 8px 8px; transform: none !important; font-size: 17px; clip-path: none; }
-  .tab.on { box-shadow: 0 4px 10px rgba(0,0,0,0.45), inset 0 -3px 0 rgba(255, 235, 200, 0.55); }
-  .tab.full::after { right: 3px; top: 2px; font-size: 10px; }
-  .folio-close { left: auto; right: -8px; top: -20px; width: 42px; height: 42px; font-size: 28px; }
+  .folio { width: 760px; zoom: var(--fz, 1); }
+  /* narrower ribbons, tucked further behind the cover, so the book itself can be bigger */
+  .tab { width: 78px; transform: translateX(-30px); }
+  .tab.on { transform: translateX(-18px); }
 }
-/* short phones: a leaner strip and smaller sketch, so the entry keeps room for its words */
-@media (orientation: portrait) and (max-width: 900px) and (max-height: 720px) {
-  .guide { --strip: 184px; --plate: clamp(92px, 17.5vh, 280px); }
-  .page.left { padding-top: 20px; }
-  .pg-head { top: 22px; }
-  .pg-cat { font-size: 24px; margin-bottom: 1px; }
-  .pg-foot { display: none; }
-  .cell .cn { font-size: 15px; }
-  .page.right { padding-top: 10px; }
-  .plate { margin-bottom: 4px; }
-  .entry h3 { font-size: 25px; }
-  .entry .latin { font-size: 15px; }
-  .entry .note { font-size: 17px; margin-top: 5px; }
-  .entry .when { font-size: 15px; margin-top: 3px; }
-}
-/* a tablet held upright has the room for bigger type and a taller strip */
-@media (orientation: portrait) and (min-width: 600px) and (max-width: 900px) {
-  .guide { --strip: 290px; --plate: clamp(180px, 28vh, 340px); }
-  .cell .cn { font-size: 19px; }
-  .pg-count { font-size: 26px; }
-  .pg-cat { font-size: 31px; }
-  .entry h3 { font-size: 36px; }
-  .entry .latin { font-size: 18px; }
-  .entry .note { font-size: 25px; }
-  .entry .when { font-size: 19px; }
-  .tab { height: 42px; font-size: 19px; padding: 0 18px 0 14px; }
+/* a phone on its side: the book fills the height, with only a sliver of margin */
+@media (max-height: 500px) and (orientation: landscape) {
+  .folio { width: min(1080px, calc(100vw - 110px), calc((100vh - 44px) * 1.56)); }
 }
 .guide { z-index: 5; }
 /* touch: the book has the whole screen, so the game's own buttons step aside while it is open */
@@ -382,11 +309,33 @@ body.touch .hints-touch { display: flex; left: max(calc(70px + env(safe-area-ins
 .hints-touch b { color: var(--ink); font-weight: 600; }
 body.touch .hints-touch.faded { opacity: 0; }
 
-/* the tray: skip a stone, plant a flower, float a leaf, whistle, pitch a camp */
-body.touch .tray { display: flex; flex-direction: column; gap: 8px; position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); pointer-events: auto; }
+/* the tray: skip a stone, plant a flower, float a leaf, fish, whistle, pitch a camp; each button says what it does,
+   and the last one folds the rest away */
+body.touch .tray { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); pointer-events: auto; }
 .tb { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--ink);
   background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); box-shadow: 0 6px 22px rgba(0,0,0,0.2); transition: background .2s, color .2s, border-color .2s, transform .15s; }
-.tb svg { width: 22px; height: 22px; }
+.tb svg { width: 22px; height: 22px; flex: none; }
+body.touch .tb { width: auto; min-width: 46px; border-radius: 23px; display: flex; align-items: center; gap: 7px; padding: 0 13px 0 11px; font-size: 13px; white-space: nowrap; }
+body.touch .tray.folded .tb:not(.fold-t) { display: none; }
+.fold-t svg { transform: rotate(180deg); transition: transform .2s; }
+.tray.folded .fold-t svg { transform: none; }
+/* the fly-fishing readout, low in the middle: what's happening and how tight the line is */
+.fish-hud { position: absolute; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 8px); min-width: 220px; max-width: calc(100vw - 32px);
+  padding: 9px 16px 10px; border-radius: 14px; text-align: center; font-size: 13.5px; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; }
+.fish-hud.on { opacity: 1; transform: translate(-50%, 0); }
+.fh-row { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.fh-fly { pointer-events: auto; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: rgba(255,255,255,0.1); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
+.fh-fly:disabled { opacity: 0.45; cursor: default; }
+body.touch .fh-fly { padding: 7px 12px; }
+.fh-bar { position: relative; margin-top: 7px; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.14); }
+.fh-bar b { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; background: #fff; border-radius: 1px; }
+.fh-steer { position: relative; margin-top: 8px; height: 16px; border-radius: 8px; background: linear-gradient(90deg, rgba(255,255,255,0.08), rgba(255,255,255,0.16) 50%, rgba(255,255,255,0.08)); }
+.fh-rod { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #e6d690; }
+.fh-run { position: absolute; top: 0; font-size: 11px; line-height: 16px; color: #f2a65a; }
+.fh-run.l { left: 6px; } .fh-run.r { right: 6px; }
+.fh-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: #9fd88a; transition: width .1s, background .2s; }
+.fh-bar i.hot { background: #f07a5a; }
+body.touch .fish-hud, body.touch .fish-hud.on { left: auto; right: calc(16px + env(safe-area-inset-right)); bottom: calc(84px + env(safe-area-inset-bottom)); transform: none; min-width: 0; width: min(320px, calc(100vw - 172px)); }
 .tb:active { transform: scale(0.92); }
 .tb.on { color: var(--accent); border-color: rgba(242, 166, 90, 0.6); background: rgba(60, 38, 20, 0.55); }
 /* what the armed tool does, beside its button (top set from JS) */
@@ -434,13 +383,15 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   .toast .toast-sk { height: 96px; }
   /* the open dock is the whole bottom of the screen: the touch buttons step out of its way */
   .dock:not(.collapsed) ~ .tray, .dock:not(.collapsed) ~ .ctx, .dock:not(.collapsed) ~ .tool-chip, .dock:not(.collapsed) ~ .hints-touch { opacity: 0 !important; pointer-events: none !important; }
+  /* the labelled tray fills the lower left, so the first-visit hints sit up top instead */
+  body.touch .hints-touch { bottom: auto; top: calc(66px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(330px, calc(100vw - 32px)); }
 }
 /* phones on their side: little height to spare */
 @media (max-height: 500px) {
   .toast .toast-sk { display: none; }
   .t-f { margin-top: 4px; }
   #discoveries { width: 300px; right: auto; }
-  body.touch #discoveries { left: calc(66px + env(safe-area-inset-left)); }
+  body.touch #discoveries { left: calc(16px + env(safe-area-inset-left)); }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .tab { height: 31px; width: 90px; font-size: 15px; }
@@ -454,11 +405,18 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   .index { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 10px; }
   .cell .cn { font-size: 15px; }
   .entry .stamp { display: none; }
-  body.touch .tray { gap: 6px; bottom: calc(10px + env(safe-area-inset-bottom)); }
-  body.touch .tb { width: 40px; height: 40px; }
-  body.touch .tb svg { width: 20px; height: 20px; }
-  body.touch .ctx { bottom: calc(66px + env(safe-area-inset-bottom)); left: calc(62px + env(safe-area-inset-left)); }
-  body.touch .tool-chip { left: calc(60px + env(safe-area-inset-left)); }
+  /* the tools become a row along the bottom-left, each with a small caption under its icon, so the column no
+     longer runs into the title; what sits above them (the tool's hint, the camp buttons, cards) moves to suit */
+  body.touch .tray { flex-direction: row; align-items: flex-end; gap: 6px; left: calc(12px + env(safe-area-inset-left)); bottom: calc(10px + env(safe-area-inset-bottom)); }
+  body.touch .tb { height: 48px; width: auto; min-width: 48px; padding: 5px 6px 4px; border-radius: 14px; flex-direction: column; justify-content: center; gap: 3px; }
+  body.touch .tb svg { width: 19px; height: 19px; }
+  body.touch .tb span { font-size: 9.5px; line-height: 1; letter-spacing: 0.01em; }
+  .fold-t svg { transform: rotate(90deg); }
+  .tray.folded .fold-t svg { transform: rotate(-90deg); }
+  body.touch .ctx { bottom: calc(68px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); justify-content: flex-start; }
+  body.touch .tool-chip { top: auto !important; left: calc(12px + env(safe-area-inset-left)) !important; bottom: calc(68px + env(safe-area-inset-bottom)); transform: none; }
+  body.touch .tool-chip.on { transform: none; }
+  body.touch .fish-hud, body.touch .fish-hud.on { bottom: calc(70px + env(safe-area-inset-bottom)); }
   body.touch .hints-touch { bottom: calc(70px + env(safe-area-inset-bottom)); }
   .dock:not(.collapsed) .dock-inner { max-height: calc(100vh - 120px); overflow-y: auto; }
   .intro-inner { padding: 12px; }

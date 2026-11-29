@@ -1,6 +1,6 @@
 // Terrain meshes (near detailed + far mountains) with a procedural material.
 import * as THREE from 'three';
-import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, farHeight, terrainSample, WF_Z, WF_LEN, TRAIL, stepOffset } from './shape.js';
+import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, farHeight, terrainSample, WF_Z, WF_LEN, TRAIL, UTAH_PATH, stepOffset } from './shape.js';
 import { smoothstep } from '../noise.js';
 import { U, commonGLSL, contactGLSL, patchMaterial } from '../core/env.js';
 
@@ -263,8 +263,12 @@ let trailTex = null;
 function trailTexture() {
   if (trailTex) return trailTex;
   const N = 1024, cell = (WORLD * 2) / N, D = new Uint8Array(N * N);
-  for (let i = 0; i < TRAIL.length - 1; i++) {
-    const a = TRAIL[i], b = TRAIL[i + 1];
+  // the main trail at full strength, then the Utah spur thinning and breaking up as it gives out
+  const segs = [];
+  for (let i = 0; i < TRAIL.length - 1; i++) segs.push([TRAIL[i], TRAIL[i + 1], 1, 1]);
+  for (let i = 0; i < UTAH_PATH.length - 1; i++) segs.push([UTAH_PATH[i], UTAH_PATH[i + 1], UTAH_PATH[i].f, 0.75]);
+  for (const [a, b, f, wk] of segs) {
+    if (f <= 0.01) continue;
     const vx = b.x - a.x, vz = b.z - a.z, L2 = vx * vx + vz * vz || 1;
     const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - 1.2 + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((Math.max(a.x, b.x) + 1.2 + WORLD) / cell));
     const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - 1.2 + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((Math.max(a.z, b.z) + 1.2 + WORLD) / cell));
@@ -273,8 +277,10 @@ function trailTexture() {
       const t = Math.min(1, Math.max(0, ((x - a.x) * vx + (z - a.z) * vz) / L2));
       const d = Math.hypot(x - a.x - vx * t, z - a.z - vz * t);
       // the tread wanders a little in width
-      const w = 0.3 + 0.1 * Math.sin((a.s + t * Math.sqrt(L2)) * 0.37) + 0.06 * Math.sin((a.s + t * Math.sqrt(L2)) * 1.9);
-      const v = 255 * (1 - smoothstep(w * 0.6, w + 0.35, d));
+      const ss = a.s + t * Math.sqrt(L2);
+      const w = (0.3 + 0.1 * Math.sin(ss * 0.37) + 0.06 * Math.sin(ss * 1.9)) * wk * (0.6 + 0.4 * f);
+      const broken = f < 1 ? smoothstep(0.15, 0.55, f + 0.35 * Math.sin(ss * 1.3) * Math.sin(ss * 0.53)) : 1;
+      const v = 255 * (1 - smoothstep(w * 0.6, w + 0.35, d)) * Math.min(1, f * 1.4) * broken;
       const q = j * N + k;
       if (v > D[q]) D[q] = v;
     }

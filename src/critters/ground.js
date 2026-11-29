@@ -1,9 +1,11 @@
-// Ground critters: chipmunks, lizards, chorus frogs, grasshoppers.
+// Ground critters: chipmunks (and golden-mantled ground squirrels, desert cottontails), lizards (and western
+// whiptails), chorus frogs (and Woodhouse's toads), mule deer, garter snakes, grasshoppers.
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS } from '../world/shape.js';
 import { U } from '../core/env.js';
 import { build, critterMaterial, lerpAngle } from './kit.js';
+import { loft, limb, pair, eyes, mix3, sstep, band } from './model.js';
 import { splashFx, dustFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
 
@@ -21,41 +23,133 @@ function findSpot(rng, test, tries = 400) {
   return { x: rng.range(-20, 20), z: rng.range(-20, 20) };
 }
 
-// ---------------- Chipmunks ----------------
+// ---------------- Chipmunks (and their look-alikes: the same scurrying, sitting-up critter) ----------------
+// Each body is one lofted skin from nose to rump, painted with the species' markings (a: angle around the body
+// from the top of the back, 0 on the spine, +-pi/2 on the flanks, +-pi on the belly); legs, ears and eyes are
+// added on. The tail is its own mesh, hinged at the rump (tailAt) and built pointing up.
+const dark = [0.035, 0.03, 0.025], white = [0.8, 0.77, 0.7];
+function rodent(o) {
+  const parts = [{ geo: loft(o.rings, { rad: 40, sub: 5, color: o.color, mottle: o.mottle ?? 0.12, mottleF: 150, cap: [0.7, 0.9] }) }];
+  if (o.earLoft) parts.push(...pair(o.earLoft));
+  else for (const s of [1, -1]) {
+    const [ex, ey, ez, sx, sy, sz, tilt] = o.ears;
+    parts.push({ p: [s * ex, ey, ez], s: [sx, sy, sz], r: [-0.3, s * 0.4, s * tilt], c: o.earC, seg: 10 });
+  }
+  parts.push(...o.eye);
+  parts.push({ p: o.nose, s: [o.noseR, o.noseR * 0.8, o.noseR * 0.8], c: [0.05, 0.035, 0.03], seg: 8 });
+  for (const leg of o.legs) parts.push(...pair(limb(leg.pts, leg.r, { c: leg.c || o.legC, rad: 8 })));
+  return build(parts);
+}
+const rings = (list) => list.map(([z, y, w, hu, hd]) => ({ p: [0, y, z], w, hu, hd: hd ?? hu }));
+
+const chipC = (q) => {
+  const z = q.p.z, A = Math.abs(q.a);
+  let c = mix3([0.4, 0.22, 0.1], [0.27, 0.24, 0.2], sstep(-0.025, -0.065, z) * 0.7); // tawny, greying at the rump
+  // five dark stripes, four pale ones between, from the shoulders to the rump
+  const body = sstep(0.032, 0.014, z) * sstep(-0.068, -0.05, z);
+  c = mix3(c, dark, Math.max(band(A, 0, 0.075), band(A, 0.44, 0.07), band(A, 0.86, 0.065)) * body * 0.9);
+  c = mix3(c, [0.66, 0.58, 0.46], Math.max(band(A, 0.22, 0.065), band(A, 0.65, 0.065)) * body * 0.85);
+  // the face: grey-brown crown, a dark stripe through the eye between two pale ones
+  const face = sstep(0.034, 0.048, z);
+  c = mix3(c, [0.3, 0.25, 0.2], face * sstep(0.95, 0.4, A) * 0.7);
+  c = mix3(c, dark, face * band(A, 1.2, 0.11) * sstep(0.088, 0.078, z));
+  c = mix3(c, white, face * Math.max(band(A, 0.86, 0.1), band(A, 1.58, 0.12)) * 0.85);
+  return mix3(c, [0.7, 0.63, 0.52], sstep(1.9, 2.45, A));
+};
+const CHIPMUNK = { seed: 707, label: 'Least Chipmunk', guide: 'chipmunk', scale: 1.6, hop: 0.04, sitK: 0.9,
+  where: ({ b, u }, rng) => u > 2.2 && b.canyon < 0.6 && rng.chance(0.3 + b.forest * 0.7),
+  tailAt: [0, 0.05, -0.064],
+  make() {
+    const body = rodent({
+      rings: rings([[-0.071, 0.046, 0.006, 0.006], [-0.063, 0.047, 0.021, 0.022, 0.02], [-0.045, 0.048, 0.03, 0.03, 0.029], [-0.018, 0.048, 0.029, 0.03, 0.029],
+        [0.008, 0.05, 0.025, 0.027, 0.026], [0.028, 0.056, 0.019, 0.021, 0.02], [0.046, 0.062, 0.021, 0.02, 0.018], [0.062, 0.062, 0.019, 0.017, 0.015],
+        [0.077, 0.058, 0.012, 0.011, 0.009], [0.088, 0.055, 0.005, 0.005, 0.004]]),
+      color: chipC, ears: [0.012, 0.079, 0.05, 0.0062, 0.0085, 0.0026, 0.25], earC: [0.3, 0.22, 0.15],
+      eye: eyes(0.0163, 0.0681, 0.062, 0.0042, [0.012, 0.01, 0.009], [0.5, 0.42, 0.32], 1.15),
+      nose: [0, 0.0555, 0.0905], noseR: 0.0034, legC: [0.36, 0.25, 0.15],
+      legs: [{ pts: [[0.014, 0.036, 0.016], [0.017, 0.018, 0.022], [0.016, 0.004, 0.028], [0.016, 0.002, 0.034]], r: [0.0065, 0.0048, 0.0038, 0.003] },
+        { pts: [[0.02, 0.045, -0.04], [0.025, 0.024, -0.028], [0.021, 0.009, -0.048], [0.02, 0.003, -0.034], [0.019, 0.002, -0.02]], r: [0.014, 0.009, 0.006, 0.0045, 0.003] }],
+    });
+    // the tail, flattened side to side as its hairs spread: dark down the middle, a pale tawny fringe
+    const tail = build([{ geo: loft(rings([[0, 0, 0.006, 0.005], [-0.012, 0.01, 0.011, 0.006], [-0.02, 0.032, 0.014, 0.007], [-0.02, 0.06, 0.0145, 0.007], [-0.012, 0.085, 0.012, 0.006], [-0.004, 0.097, 0.005, 0.004]]),
+      { rad: 12, sub: 4, mottle: 0.15, mottleF: 200, color: (q) => mix3(mix3([0.3, 0.2, 0.12], dark, band(Math.abs(q.cx), 0.72, 0.12) * 0.8), [0.55, 0.4, 0.24], sstep(0.85, 0.97, Math.abs(q.cx))) }) }]);
+    return { body, tail };
+  } };
+// bigger, with a coppery head and shoulders and its stripes on the flanks only
+export const GROUND_SQUIRREL = { seed: 727, label: 'Golden-mantled Ground Squirrel', guide: 'groundsquirrel', scale: 2.1, hop: 0.035, sitK: 0.9,
+  where: ({ b, u }, rng) => u > 2.6 && b.canyon < 0.8 && b.arid < 0.5 && rng.chance(0.4 + b.forest * 0.4),
+  tailAt: [0, 0.05, -0.068],
+  make() {
+    const sqC = (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = mix3([0.22, 0.19, 0.15], [0.48, 0.24, 0.09], sstep(0.004, 0.036, z));           // grizzled back, copper mantle
+      const fl = sstep(0.026, 0.01, z) * sstep(-0.07, -0.052, z);
+      c = mix3(c, dark, fl * Math.max(band(A, 0.8, 0.07), band(A, 1.16, 0.07)) * 0.9);         // a white stripe edged in black
+      c = mix3(c, [0.8, 0.75, 0.64], fl * band(A, 0.98, 0.075) * 0.95);
+      return mix3(c, [0.55, 0.45, 0.32], sstep(1.55, 2.2, A));
+    };
+    const body = rodent({
+      rings: rings([[-0.074, 0.046, 0.007, 0.007], [-0.066, 0.047, 0.025, 0.025, 0.022], [-0.047, 0.049, 0.035, 0.033, 0.032], [-0.018, 0.05, 0.034, 0.034, 0.032],
+        [0.01, 0.052, 0.029, 0.03, 0.029], [0.03, 0.058, 0.022, 0.023, 0.022], [0.048, 0.064, 0.024, 0.022, 0.02], [0.064, 0.064, 0.021, 0.019, 0.017],
+        [0.078, 0.06, 0.013, 0.012, 0.01], [0.087, 0.057, 0.006, 0.006, 0.005]]),
+      color: sqC, mottle: 0.16, ears: [0.014, 0.082, 0.052, 0.006, 0.007, 0.0028, 0.2], earC: [0.42, 0.22, 0.09],
+      eye: eyes(0.0182, 0.0706, 0.064, 0.0046, [0.012, 0.01, 0.009], [0.7, 0.65, 0.55], 1.22),
+      nose: [0, 0.0575, 0.0895], noseR: 0.0036, legC: [0.42, 0.3, 0.17],
+      legs: [{ pts: [[0.016, 0.036, 0.018], [0.019, 0.018, 0.024], [0.018, 0.004, 0.03], [0.018, 0.002, 0.036]], r: [0.007, 0.0052, 0.004, 0.0032] },
+        { pts: [[0.023, 0.046, -0.042], [0.028, 0.024, -0.029], [0.024, 0.009, -0.05], [0.023, 0.003, -0.036], [0.022, 0.002, -0.021]], r: [0.016, 0.01, 0.0065, 0.0048, 0.0032] }],
+    });
+    const tail = build([{ geo: loft(rings([[0, 0, 0.007, 0.006], [-0.01, 0.01, 0.012, 0.007], [-0.016, 0.028, 0.015, 0.008], [-0.014, 0.05, 0.014, 0.007], [-0.007, 0.064, 0.006, 0.004]]),
+      { rad: 12, sub: 4, mottle: 0.2, mottleF: 220, color: (q) => mix3(mix3([0.2, 0.15, 0.1], dark, band(Math.abs(q.cx), 0.7, 0.14) * 0.7), [0.6, 0.48, 0.3], sstep(0.84, 0.97, Math.abs(q.cx))) }) }]);
+    return { body, tail };
+  } };
+// long ears, big dark eyes, a white powder-puff tail and long hind feet
+export const COTTONTAIL = { seed: 747, label: 'Desert Cottontail', guide: 'cottontail', scale: 2.4, hop: 0.07, sitK: 0.2,
+  where: ({ b, u }) => u > 2.6 && (b.arid > 0.3 || b.canyon > 0.4),
+  tailAt: [0, 0.066, -0.074],
+  make() {
+    const cottonC = (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = [0.25, 0.2, 0.15];
+      c = mix3(c, [0.4, 0.22, 0.11], band(z, 0.046, 0.012) * sstep(1.3, 0.3, A));        // rusty nape
+      c = mix3(c, [0.36, 0.31, 0.24], sstep(1.1, 1.7, A) * 0.8);                          // paler flanks
+      c = mix3(c, [0.42, 0.37, 0.3], sstep(0.078, 0.095, z) * 0.6);                       // paler muzzle
+      return mix3(c, [0.72, 0.68, 0.6], sstep(1.95, 2.5, A) * sstep(0.08, 0.06, z));      // white belly
+    };
+    const ear = loft([{ p: [0.011, 0.1, 0.054], w: 0.0035, h: 0.0055 }, { p: [0.015, 0.125, 0.049], w: 0.004, h: 0.0115 }, { p: [0.0195, 0.155, 0.042], w: 0.0035, h: 0.012 },
+      { p: [0.022, 0.176, 0.036], w: 0.0022, h: 0.0065 }, { p: [0.023, 0.182, 0.034], w: 0.001, h: 0.0015 }],
+    { rad: 10, sub: 3, color: (q) => mix3(mix3([0.29, 0.24, 0.18], [0.5, 0.4, 0.34], sstep(0.2, 0.9, q.cx) * 0.6), [0.06, 0.05, 0.045], sstep(0.72, 0.92, q.u) * sstep(0.55, 0.9, Math.abs(q.cy))) });
+    const body = rodent({
+      rings: rings([[-0.078, 0.052, 0.016, 0.018], [-0.066, 0.056, 0.035, 0.04, 0.038], [-0.038, 0.058, 0.041, 0.045, 0.042], [-0.006, 0.06, 0.036, 0.04, 0.035],
+        [0.024, 0.066, 0.033, 0.036, 0.034], [0.045, 0.08, 0.025, 0.026, 0.025], [0.065, 0.088, 0.027, 0.026, 0.024], [0.082, 0.086, 0.022, 0.02, 0.019],
+        [0.096, 0.08, 0.014, 0.013, 0.013], [0.104, 0.077, 0.007, 0.007, 0.007]]),
+      color: cottonC, mottle: 0.2, earLoft: ear,
+      eye: eyes(0.0225, 0.0942, 0.07, 0.0072, [0.02, 0.014, 0.01], [0.42, 0.37, 0.3], 1.14),
+      nose: [0, 0.0785, 0.106], noseR: 0.0045, legC: [0.33, 0.28, 0.21],
+      legs: [{ pts: [[0.015, 0.04, 0.03], [0.017, 0.02, 0.036], [0.016, 0.004, 0.042], [0.016, 0.002, 0.05]], r: [0.007, 0.005, 0.004, 0.0032] },
+        { pts: [[0.03, 0.032, -0.044], [0.032, 0.012, -0.055], [0.03, 0.0045, -0.064], [0.029, 0.003, -0.03]], r: [0.013, 0.008, 0.0062, 0.005], c: [0.4, 0.35, 0.28] }],
+    });
+    const tail = build([{ p: [0, 0, 0], s: [0.017, 0.018, 0.015], c: [0.88, 0.86, 0.82], seg: 10 }, { p: [0, 0.006, 0.004], s: [0.013, 0.011, 0.011], c: [0.32, 0.27, 0.21], seg: 8 }]);
+    return { body, tail };
+  } };
+
 export class Chipmunks {
-  constructor(scene, ctx, count = 7) {
-    this.ctx = ctx; this.list = [];
-    const rng = this.rng = new RNG(707);
-    const fur = [0.55, 0.32, 0.15], belly = [0.82, 0.72, 0.55], dark = [0.08, 0.06, 0.05], white = [0.88, 0.85, 0.78];
-    const geo = build([
-      { p: [0, 0.045, 0], s: [0.035, 0.034, 0.06], c: fur },
-      { p: [0, 0.035, 0.005], s: [0.03, 0.026, 0.052], c: belly },
-      { p: [0, 0.075, 0.0], s: [0.006, 0.006, 0.05], c: dark },
-      { p: [0.013, 0.073, 0.0], s: [0.004, 0.004, 0.045], c: white },
-      { p: [-0.013, 0.073, 0.0], s: [0.004, 0.004, 0.045], c: white },
-      { p: [0.02, 0.068, 0.0], s: [0.004, 0.004, 0.042], c: dark },
-      { p: [-0.02, 0.068, 0.0], s: [0.004, 0.004, 0.042], c: dark },
-      { p: [0, 0.065, 0.06], s: [0.025, 0.023, 0.028], c: fur },
-      { p: [0, 0.06, 0.085], s: [0.008, 0.008, 0.008], c: dark, seg: 6 },
-      { p: [0.015, 0.088, 0.055], s: [0.007, 0.01, 0.004], c: fur, seg: 6 },
-      { p: [-0.015, 0.088, 0.055], s: [0.007, 0.01, 0.004], c: fur, seg: 6 },
-      { p: [0.017, 0.07, 0.072], s: [0.005, 0.005, 0.005], c: dark, seg: 6 },
-      { p: [-0.017, 0.07, 0.072], s: [0.005, 0.005, 0.005], c: dark, seg: 6 },
-    ]);
-    const tailGeo = build([{ p: [0, 0.035, -0.0], s: [0.018, 0.04, 0.014], c: [0.42, 0.26, 0.13] }]);
+  constructor(scene, ctx, count = 7, spec = CHIPMUNK) {
+    this.ctx = ctx; this.list = []; this.spec = spec;
+    const rng = this.rng = new RNG(spec.seed);
+    const { body: geo, tail: tailGeo } = spec.make();
     const mat = critterMaterial({ key: 'chip', rough: 0.85 });
     for (let i = 0; i < count; i++) {
-      const s = findSpot(rng, ({ b, u }) => u > 2.2 && b.canyon < 0.6 && rng.chance(0.3 + b.forest * 0.7));
+      const s = findSpot(rng, (p) => spec.where(p, rng));
       const grp = new THREE.Group();
       const body = new THREE.Mesh(geo, mat);
-      const tail = new THREE.Mesh(tailGeo, mat); tail.position.set(0, 0.045, -0.055);
+      const tail = new THREE.Mesh(tailGeo, mat); tail.position.set(...spec.tailAt);
       const bodyPivot = new THREE.Group(); bodyPivot.add(body, tail);
       grp.add(bodyPivot);
-      grp.scale.setScalar(1.6);
+      grp.scale.setScalar(spec.scale);
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const c = { grp, body: bodyPivot, tail, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading: rng.range(0, 6.28), sit: 0, hop: 0, tx: s.x, tz: s.z,
-        pick: { r: 0.35, label: 'Least Chipmunk', guide: 'chipmunk', kind: 'chipmunk' } };
+        pick: { r: 0.35 * spec.scale / 1.6, label: spec.label, guide: spec.guide, kind: 'chipmunk', sys: this } };
       c.pick.obj = c;
       this.list.push(c);
     }
@@ -99,39 +193,78 @@ export class Chipmunks {
         if (d < 0.1 || c.timer < 0) { c.state = 'idle'; c.timer = rng.range(1.5, 5); }
       }
       const g = groundAt(c.x, c.z);
-      const hopY = c.state === 'run' ? Math.abs(Math.sin(c.hop)) * 0.04 : 0;
+      const hopY = c.state === 'run' ? Math.abs(Math.sin(c.hop)) * this.spec.hop : 0;
       c.grp.position.set(c.x, g + hopY, c.z);
       c.grp.rotation.set(0, c.heading, 0);
-      c.body.rotation.x = -c.sit * 0.9;
+      c.body.rotation.x = -c.sit * this.spec.sitK;
       c.body.position.z = -c.sit * 0.02;
     }
   }
 }
 
-// ---------------- Lizards ----------------
+// ---------------- Lizards (sagebrush lizards on the warm rocks, whiptails out on the sand) ----------------
+// One flattened skin from snout to tail tip, the tail laid in a lazy curve; elbows and knees out to the sides.
+const lizardSage = (q) => {
+  const z = q.p.z, A = Math.abs(q.a), body = sstep(0.05, 0.036, z) * sstep(-0.12, -0.06, z);
+  let c = [0.34, 0.29, 0.21];
+  // paired dark blotches down the back, between pale stripes along each side of it
+  const row = 0.5 + 0.5 * Math.sin(z * 250 + 1.0);
+  c = mix3(c, [0.11, 0.09, 0.065], body * sstep(0.45, 0.85, row) * band(A, 0.36, 0.17) * 0.85);
+  c = mix3(c, [0.6, 0.55, 0.43], body * band(A, 0.8, 0.1) * 0.8);
+  c = mix3(c, [0.13, 0.22, 0.45], band(A, 1.9, 0.28) * band(z, 0.0, 0.022));            // blue belly patches
+  c = mix3(c, [0.62, 0.6, 0.53], sstep(2.3, 2.8, A));
+  // faint bands on the tail
+  return mix3(c, [0.22, 0.19, 0.14], sstep(-0.06, -0.08, z) * sstep(0.6, 0.9, 0.5 + 0.5 * Math.sin(z * 160)) * 0.5);
+};
+const lizardWhip = (q) => {
+  const z = q.p.z, A = Math.abs(q.a), body = sstep(0.05, 0.036, z) * sstep(-0.075, -0.045, z);
+  let c = mix3([0.11, 0.09, 0.07], [0.32, 0.3, 0.24], sstep(-0.04, -0.09, z));              // dark body, grey-olive tail
+  c = mix3(c, [0.62, 0.58, 0.45], body * Math.max(band(A, 0.16, 0.06), band(A, 0.58, 0.06), band(A, 1.02, 0.065)) * 0.9);
+  const spot = sstep(0.55, 0.8, 0.5 + 0.5 * Math.sin(z * 330) * Math.sin(A * 11));
+  c = mix3(c, [0.55, 0.52, 0.42], body * spot * 0.5);
+  return mix3(c, [0.58, 0.58, 0.52], sstep(2.2, 2.7, A));
+};
+const LIZARD = { seed: 5151, label: 'Sagebrush Lizard', guide: 'lizard', tail: 1, rocks: 0.7, dash: 0.75, color: lizardSage, lid: [0.4, 0.34, 0.25] };
+export const WHIPTAIL = { seed: 5353, label: 'Western Whiptail', guide: 'whiptail', tail: 1.6, rocks: 0.15, dash: 0.6, color: lizardWhip, lid: [0.3, 0.26, 0.2] };
+function lizardGeo(spec) {
+  const tl = 0.13 * spec.tail;
+  const r = [
+    { p: [0, 0.011, 0.088], w: 0.003, h: 0.002 },
+    { p: [0, 0.012, 0.08], w: 0.0068, hu: 0.0045, hd: 0.0035 },
+    { p: [0, 0.0135, 0.066], w: 0.0105, hu: 0.0068, hd: 0.0052 },
+    { p: [0, 0.014, 0.053], w: 0.0118, hu: 0.0075, hd: 0.006 },
+    { p: [0, 0.014, 0.043], w: 0.0098, hu: 0.0068, hd: 0.0058 },
+    { p: [0, 0.0145, 0.028], w: 0.0135, hu: 0.0078, hd: 0.0068 },
+    { p: [0, 0.0145, 0.002], w: 0.0165, hu: 0.0085, hd: 0.0075 },
+    { p: [0, 0.014, -0.026], w: 0.0138, hu: 0.0078, hd: 0.0068 },
+    { p: [0, 0.012, -0.042], w: 0.009, hu: 0.006, hd: 0.0052 },
+  ].reverse();
+  const tailR = [];
+  for (let i = 7; i >= 1; i--) {
+    const t = i / 7;
+    tailR.push({ p: [0.016 * Math.sin(t * 2.4) * t, 0.012 - 0.0065 * t, -0.042 - tl * t], w: Math.max(0.0012, 0.009 * (1 - t * 0.9)), hu: Math.max(0.001, 0.006 * (1 - t * 0.88)), hd: Math.max(0.0009, 0.0052 * (1 - t * 0.88)) });
+  }
+  const skin = loft([...tailR, ...r], { rad: 30, sub: 5, color: spec.color, mottle: 0.14, mottleF: 260, cap: [0.5, 0.7] });
+  const sand = spec.color({ p: { z: 0.02 }, a: 1.4 });
+  const leg = (pts, rr) => pair(limb(pts, rr, { c: sand, rad: 7 }));
+  return build([
+    { geo: skin },
+    ...leg([[0.011, 0.013, 0.03], [0.024, 0.013, 0.027], [0.029, 0.004, 0.036], [0.035, 0.0015, 0.042]], [0.0038, 0.003, 0.0024, 0.0013]),
+    ...leg([[0.011, 0.012, -0.028], [0.028, 0.014, -0.02], [0.033, 0.004, -0.036], [0.044, 0.0015, -0.047]], [0.0048, 0.0034, 0.0026, 0.0013]),
+    ...eyes(0.0089, 0.0165, 0.064, 0.0021, [0.02, 0.016, 0.01], spec.lid, 1.45),
+  ]);
+}
+
 export class Lizards {
-  constructor(scene, ctx, rocks, count = 6) {
-    this.ctx = ctx; this.list = [];
-    const rng = this.rng = new RNG(5151);
-    const sand = [0.55, 0.45, 0.32], dark = [0.25, 0.2, 0.15], blue = [0.2, 0.35, 0.65];
-    const geo = build([
-      { p: [0, 0.018, 0], s: [0.022, 0.012, 0.055], c: sand },
-      { p: [0, 0.012, 0], s: [0.02, 0.008, 0.05], c: blue },
-      { p: [0, 0.02, 0.065], s: [0.014, 0.01, 0.022], c: sand },
-      { type: 'cone', p: [0, 0.014, -0.11], s: [0.012, 0.13, 0.008], r: [-Math.PI / 2, 0, 0], c: sand, seg: 6 },
-      { p: [0.008, 0.028, 0.02], s: [0.006, 0.004, 0.01], c: dark, seg: 5 },
-      { p: [-0.008, 0.028, -0.01], s: [0.006, 0.004, 0.01], c: dark, seg: 5 },
-      { p: [0.0, 0.028, -0.035], s: [0.006, 0.004, 0.01], c: dark, seg: 5 },
-      { type: 'box', p: [0.028, 0.008, 0.035], s: [0.03, 0.005, 0.006], r: [0, 0.6, 0], c: sand },
-      { type: 'box', p: [-0.028, 0.008, 0.035], s: [0.03, 0.005, 0.006], r: [0, -0.6, 0], c: sand },
-      { type: 'box', p: [0.028, 0.008, -0.03], s: [0.03, 0.005, 0.006], r: [0, -0.6, 0], c: sand },
-      { type: 'box', p: [-0.028, 0.008, -0.03], s: [0.03, 0.005, 0.006], r: [0, 0.6, 0], c: sand },
-    ]);
+  constructor(scene, ctx, rocks, count = 6, spec = LIZARD) {
+    this.ctx = ctx; this.list = []; this.spec = spec;
+    const rng = this.rng = new RNG(spec.seed);
+    const geo = lizardGeo(spec);
     const mat = critterMaterial({ key: 'lizard', rough: 0.6 });
     const basking = rocks.filter((r) => r.kind === 0 && !r.stream && r.r > 0.8 && !r.hoodoo);
     for (let i = 0; i < count; i++) {
       let s;
-      if (basking.length && rng.chance(0.7)) { const r = basking[rng.int(0, basking.length - 1)]; s = { x: r.cx, z: r.cz, y: rockTopAt(r, r.cx, r.cz), rock: r }; }
+      if (basking.length && rng.chance(spec.rocks)) { const r = basking[rng.int(0, basking.length - 1)]; s = { x: r.cx, z: r.cz, y: rockTopAt(r, r.cx, r.cz), rock: r }; }
       else { const p = findSpot(rng, ({ b, u }) => b.canyon > 0.5 && u > 3); s = { ...p, y: groundAt(p.x, p.z) }; }
       const grp = new THREE.Group();
       const m = new THREE.Mesh(geo, mat); grp.add(m);
@@ -139,7 +272,7 @@ export class Lizards {
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const L = { grp, m, x: s.x, z: s.z, y: s.y, rock: s.rock, heading: rng.range(0, 6.28), state: 'bask', timer: rng.range(2, 6), push: 0,
-        pick: { r: 0.35, label: 'Sagebrush Lizard', guide: 'lizard', kind: 'lizard' } };
+        pick: { r: 0.35, label: spec.label, guide: spec.guide, kind: 'lizard', sys: this } };
       L.pick.obj = L;
       this.list.push(L);
     }
@@ -167,7 +300,7 @@ export class Lizards {
         if (L.timer < 0) {
           const r = rng.next();
           if (r < 0.45) { L.push = 1; L.timer = rng.range(2, 6); this.ctx.onEvent && this.ctx.onEvent('pushup', L); }
-          else if (r < 0.75) { L.state = 'dash'; L.timer = rng.range(0.2, 0.5); L.heading += rng.range(-1.5, 1.5); }
+          else if (r < this.spec.dash) { L.state = 'dash'; L.timer = rng.range(0.2, 0.5); L.heading += rng.range(-1.5, 1.5); }
           else L.timer = rng.range(2, 6);
         }
         L.push = Math.max(0, L.push - dt * 0.8);
@@ -185,32 +318,82 @@ export class Lizards {
   }
 }
 
-// ---------------- Frogs ----------------
+// ---------------- Frogs (and toads) ----------------
+// Sitting up on the bank: the body tilted up at the front, the hind legs folded in a Z beside it, bulging eyes.
+const FROG = { seed: 6161, label: 'Boreal Chorus Frog', guide: 'frog', call: 'chorusfrog', gap: [1.5, 6], scale: 2.2, warts: 0 };
+export const TOAD = { seed: 6363, label: 'Woodhouse\u2019s Toad', guide: 'toad', call: 'toad', gap: [6, 20], scale: 2.9, warts: 60 };
+function frogGeo(spec, rng) {
+  const toad = spec.warts > 0, W = toad ? 1.14 : 1, legK = toad ? 0.82 : 1;
+  const eyeA = (z) => 1.25 - 0.55 * sstep(0.0, 0.034, z); // the eye stripe climbs from the flank to the eye
+  const chorus = (q) => {
+    const z = q.p.z, A = Math.abs(q.a);
+    let c = [0.21, 0.21, 0.13];
+    const brk = sstep(0.25, 0.6, 0.5 + 0.5 * Math.sin(z * 320 + A * 4));
+    c = mix3(c, [0.06, 0.06, 0.035], Math.max(band(A, 0, 0.1), band(A, 0.5, 0.09)) * brk * sstep(0.034, 0.022, z) * 0.85);
+    c = mix3(c, [0.045, 0.04, 0.025], band(A, eyeA(z), 0.13) * 0.9);
+    c = mix3(c, [0.72, 0.7, 0.58], band(A, eyeA(z) + 0.42, 0.12) * sstep(0.012, 0.03, z));
+    return mix3(c, [0.62, 0.6, 0.48], sstep(1.9, 2.4, A));
+  };
+  const toadC = (q) => {
+    const z = q.p.z, A = Math.abs(q.a);
+    let c = [0.26, 0.2, 0.12];
+    c = mix3(c, [0.11, 0.085, 0.05], sstep(0.35, 0.8, Math.sin(z * 210 + 0.5) * Math.sin(A * 6.5)) * sstep(1.7, 1.2, A) * 0.8);
+    c = mix3(c, [0.55, 0.48, 0.3], band(A, 0, 0.07) * sstep(0.04, 0.03, z));
+    return mix3(c, [0.6, 0.56, 0.45], sstep(1.8, 2.4, A));
+  };
+  const color = toad ? toadC : chorus;
+  const body = loft([
+    { p: [0, 0.016, -0.037], w: 0.009 * W, h: 0.007 },
+    { p: [0, 0.019, -0.031], w: 0.019 * W, hu: 0.014, hd: 0.011 },
+    { p: [0, 0.025, -0.014], w: 0.025 * W, hu: 0.017 * W, hd: 0.014 },
+    { p: [0, 0.03, 0.006], w: 0.026 * W, hu: 0.016 * W, hd: 0.014 },
+    { p: [0, 0.033, 0.024], w: 0.024 * W, hu: 0.012, hd: 0.012 },
+    { p: [0, 0.033, 0.038], w: 0.018 * W, hu: 0.0095, hd: 0.0085 },
+    { p: [0, 0.031, 0.049], w: 0.0095 * W, hu: 0.0065, hd: 0.0055 },
+    { p: [0, 0.03, 0.054], w: 0.003, h: 0.003 },
+  ], { rad: 36, sub: 5, color, mottle: toad ? 0.25 : 0.12, mottleF: 300, cap: [0.8, 0.8] });
+  const legC = color({ p: { z: -0.02 }, a: 1.5 }), barC = toad ? [0.13, 0.1, 0.06] : [0.06, 0.06, 0.035];
+  const legColor = (q) => mix3(legC, barC, sstep(0.4, 0.75, Math.sin((q.p.x + q.p.z) * 330)) * 0.7);
+  const L = (p) => [p[0], p[1], -0.03 + (p[2] + 0.03) * legK];
+  const parts = [{ geo: body }];
+  const hind = [[0.014 * W, 0.018, -0.028], [0.031 * W, 0.012, -0.004], [0.027 * W, 0.007, -0.036], [0.035 * W, 0.003, -0.014], [0.042 * W, 0.002, 0.0]].map(L);
+  parts.push(...pair(limb(hind, [0.0085, 0.0062, 0.0045, 0.0032, 0.0022], { color: legColor, rad: 9 })));
+  const f = hind[4];
+  for (const [dx, dz] of [[0.009, 0.006], [0.005, 0.011], [0.0, 0.012]]) parts.push(...pair(limb([f, [f[0] + dx, 0.0015, f[2] + dz]], [0.0018, 0.0012], { c: legC, rad: 5 })));
+  parts.push(...pair(limb([[0.016 * W, 0.025, 0.018], [0.023 * W, 0.015, 0.021], [0.021 * W, 0.004, 0.03], [0.025 * W, 0.002, 0.037]], [0.0048, 0.0038, 0.003, 0.002], { color: legColor, rad: 8 })));
+  // eyes: a bronze ball set into the head with a dark horizontal pupil on its outer face
+  for (const s of [1, -1]) {
+    parts.push({ p: [s * 0.0142 * W, 0.0425, 0.034], s: [0.0056, 0.0056, 0.0058], c: toad ? [0.36, 0.27, 0.1] : [0.42, 0.33, 0.1], seg: 12 });
+    parts.push({ p: [s * 0.0192 * W, 0.0432, 0.0352], s: [0.0008, 0.0016, 0.003], r: [0, s * 0.35, 0], c: [0.01, 0.01, 0.01], seg: 10 });
+  }
+  if (toad) {
+    // the parotoid glands behind the eyes, and warts over the back, picked from the skin itself
+    for (const s of [1, -1]) parts.push({ p: [s * 0.016, 0.042, 0.016], s: [0.0055, 0.0038, 0.011], r: [0, s * 0.3, 0], c: [0.32, 0.24, 0.13], seg: 8 });
+    const P = body.attributes.position;
+    for (let k = 0, n = 0; k < 400 && n < spec.warts; k++) {
+      const i = rng.int(0, P.count - 1), x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+      if (y < 0.026 || z > 0.03 || z < -0.034) continue;
+      const r = rng.range(0.0011, 0.0022);
+      const sc = color({ p: { x, y, z }, a: Math.atan2(x, y - 0.025) });
+      parts.push({ p: [x, y, z], s: [r, r * 0.7, r], c: rng.chance(0.3) ? mix3(sc, [0.36, 0.2, 0.09], 0.5) : sc.map((v) => v * 0.8), seg: 6 });
+      n++;
+    }
+  }
+  return build(parts);
+}
+
 export class Frogs {
-  constructor(scene, ctx, count = 7) {
-    this.ctx = ctx; this.list = [];
-    const rng = this.rng = new RNG(6161);
-    const green = [0.28, 0.36, 0.12], dark = [0.08, 0.1, 0.04], belly = [0.75, 0.72, 0.55], gold = [0.8, 0.6, 0.1];
-    const geo = build([
-      { p: [0, 0.025, 0], s: [0.03, 0.022, 0.04], r: [-0.3, 0, 0], c: green },
-      { p: [0, 0.018, 0.0], s: [0.027, 0.016, 0.036], c: belly },
-      { p: [0, 0.035, 0.035], s: [0.024, 0.016, 0.022], c: green },
-      { p: [0.014, 0.046, 0.04], s: [0.008, 0.008, 0.008], c: gold, seg: 6 },
-      { p: [-0.014, 0.046, 0.04], s: [0.008, 0.008, 0.008], c: gold, seg: 6 },
-      { p: [0.006, 0.042, 0.0], s: [0.005, 0.003, 0.03], c: dark, seg: 5 },
-      { p: [-0.006, 0.042, 0.0], s: [0.005, 0.003, 0.03], c: dark, seg: 5 },
-      { p: [0.03, 0.012, -0.02], s: [0.012, 0.01, 0.03], c: green, seg: 6 },
-      { p: [-0.03, 0.012, -0.02], s: [0.012, 0.01, 0.03], c: green, seg: 6 },
-      { p: [0.022, 0.01, 0.03], s: [0.005, 0.012, 0.005], c: green, seg: 5 },
-      { p: [-0.022, 0.01, 0.03], s: [0.005, 0.012, 0.005], c: green, seg: 5 },
-    ]);
-    const mat = critterMaterial({ key: 'frog', rough: 0.35 });
+  constructor(scene, ctx, count = 7, spec = FROG) {
+    this.ctx = ctx; this.list = []; this.spec = spec;
+    const rng = this.rng = new RNG(spec.seed);
+    const geo = frogGeo(spec, rng);
+    const mat = critterMaterial({ key: 'frog', rough: spec.warts ? 0.75 : 0.35 });
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
-      grp.scale.setScalar(2.2);
+      grp.scale.setScalar(spec.scale);
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const f = { grp, state: 'sit', timer: 0, croak: rng.range(2, 20), pick: { r: 0.3, label: 'Boreal Chorus Frog', guide: 'frog', kind: 'frog' } };
+      const f = { grp, state: 'sit', timer: 0, croak: rng.range(2, 20), pick: { r: 0.3, label: spec.label, guide: spec.guide, kind: 'frog', sys: this } };
       f.pick.obj = f;
       this.place(f);
       this.list.push(f);
@@ -247,12 +430,12 @@ export class Frogs {
         if (cursor && cursor.active && Math.hypot(cursor.x - f.x, cursor.z - f.z) < 1.0) this.jump(f);
         f.croak -= dt;
         if (U.uNight.value > 0.4 && f.croak < 0) {
-          f.croak = 1.5 + Math.random() * 6;
-          this.ctx.audio && this.ctx.audio.play('chorusfrog', { x: f.x, y: f.y, z: f.z, gain: 0.6 });
+          f.croak = this.spec.gap[0] + Math.random() * (this.spec.gap[1] - this.spec.gap[0]);
+          this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: f.x, y: f.y, z: f.z, gain: 0.6 });
           f.puff = 1;
         }
         f.puff = Math.max(0, (f.puff || 0) - dt * 2);
-        f.grp.scale.setScalar(2.2 * (1 + Math.sin((f.puff || 0) * 20) * 0.05 * (f.puff > 0 ? 1 : 0)));
+        f.grp.scale.setScalar(this.spec.scale * (1 + Math.sin((f.puff || 0) * 20) * 0.05 * (f.puff > 0 ? 1 : 0)));
       } else if (f.state === 'jump') {
         f.vy -= 9.8 * dt;
         f.x += f.vx * dt; f.z += f.vz * dt; f.y += f.vy * dt;
@@ -321,6 +504,239 @@ export class Grasshoppers {
       }
       h.g.position.set(h.x, h.y, h.z);
       h.g.rotation.set(0, Math.atan2(h.vx, h.vz), 0);
+    }
+  }
+}
+
+// ---------------- Mule deer ----------------
+// A few browse the meadows: heads down, then up to look about with those big ears; they amble on a few steps,
+// and anything that comes too close sends them off in stiff-legged bounds.
+export class Deer {
+  constructor(scene, ctx, count = 4) {
+    this.ctx = ctx; this.list = [];
+    const rng = this.rng = new RNG(8383);
+    const coat = [0.19, 0.145, 0.1], white = [0.7, 0.67, 0.6], black = [0.025, 0.022, 0.02], leg = [0.3, 0.24, 0.17];
+    const R = (z, y, w, hu, hd) => ({ p: [0, y, z], w, hu, hd });
+    // the barrel, deep in the chest, tucked up at the flank, a level back rising to the withers
+    const bodyC = (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = mix3(coat, [0.12, 0.09, 0.065], band(A, 0, 0.3) * 0.45);
+      c = mix3(c, [0.34, 0.29, 0.22], sstep(1.7, 2.3, A));
+      c = mix3(c, [0.5, 0.46, 0.4], sstep(2.4, 2.9, A) * sstep(-0.3, -0.1, z) * sstep(0.35, 0.2, z) * 0.6);
+      return mix3(c, white, sstep(-0.45, -0.53, z) * sstep(2.3, 1.7, A)); // the white rump patch
+    };
+    const body = build([
+      { geo: loft([R(-0.6, 1.0, 0.03, 0.04, 0.04), R(-0.55, 0.96, 0.115, 0.135, 0.14), R(-0.44, 0.92, 0.17, 0.2, 0.21), R(-0.28, 0.9, 0.185, 0.22, 0.24),
+        R(-0.06, 0.88, 0.2, 0.235, 0.26), R(0.14, 0.89, 0.195, 0.245, 0.275), R(0.3, 0.9, 0.165, 0.255, 0.275), R(0.43, 0.94, 0.125, 0.22, 0.22),
+        R(0.51, 1.0, 0.08, 0.14, 0.13), R(0.55, 1.03, 0.03, 0.05, 0.05)], { rad: 20, sub: 4, color: bodyC, mottle: 0.08, mottleF: 9 }) },
+      // a narrow white tail with a black tip, hanging over the rump patch
+      { geo: loft([R(-0.585, 1.06, 0.022, 0.018, 0.018), R(-0.625, 1.01, 0.03, 0.02, 0.02), R(-0.64, 0.93, 0.024, 0.017, 0.017), R(-0.635, 0.86, 0.012, 0.01, 0.01)].map((r) => ({ ...r })),
+        { rad: 10, sub: 3, color: (q) => (q.p.y < 0.91 ? black : white) }) },
+    ]);
+    // neck (built rising up and forward from its pivot in the chest) and head (built about the top of the neck)
+    const neck = build([{ geo: loft([R(-0.07, -0.05, 0.095, 0.13, 0.13), R(0.03, 0.1, 0.082, 0.1, 0.11), R(0.1, 0.24, 0.066, 0.08, 0.085), R(0.145, 0.34, 0.058, 0.07, 0.072)],
+      { rad: 16, sub: 4, mottle: 0.08, mottleF: 12, color: (q) => mix3(mix3(coat, [0.3, 0.25, 0.19], sstep(1.6, 2.6, Math.abs(q.a))), white, sstep(2.3, 2.7, Math.abs(q.a)) * band(q.p.y, 0.3, 0.06)) }) }]);
+    const headC = (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = [0.24, 0.2, 0.15];
+      c = mix3(c, [0.09, 0.075, 0.06], band(z, 0.05, 0.05) * sstep(0.9, 0.2, A) * 0.8);        // dark brow
+      c = mix3(c, white, sstep(0.165, 0.2, z));                                               // white muzzle
+      c = mix3(c, black, band(z, 0.215, 0.022) * sstep(1.2, 2.0, A));                         // dark chin band
+      c = mix3(c, black, sstep(0.238, 0.252, z) * sstep(1.7, 0.6, A));                        // black nose
+      return mix3(c, [0.6, 0.56, 0.48], sstep(2.3, 2.8, A) * sstep(0.12, 0.03, z));           // pale throat
+    };
+    const ear = loft([{ p: [0.04, 0.07, -0.02], w: 0.012, h: 0.028 }, { p: [0.1, 0.12, -0.04], w: 0.012, h: 0.058 }, { p: [0.17, 0.155, -0.05], w: 0.01, h: 0.064 },
+      { p: [0.225, 0.172, -0.052], w: 0.006, h: 0.03 }, { p: [0.24, 0.175, -0.052], w: 0.002, h: 0.004 }],
+    { rad: 12, sub: 3, side: [0, 0, 1], color: (q) => mix3(mix3([0.22, 0.19, 0.15], [0.55, 0.5, 0.44], sstep(0.1, 0.8, q.cx) * 0.8), black, sstep(0.82, 0.97, Math.abs(q.cy)) * sstep(0.35, 0.7, q.u)) });
+    const head = build([
+      { geo: loft([R(-0.065, 0.035, 0.05, 0.045, 0.045), R(0.0, 0.035, 0.066, 0.06, 0.055), R(0.06, 0.02, 0.06, 0.05, 0.05), R(0.13, -0.01, 0.043, 0.038, 0.042),
+        R(0.2, -0.04, 0.032, 0.03, 0.035), R(0.245, -0.055, 0.025, 0.025, 0.028), R(0.262, -0.06, 0.012, 0.012, 0.012)], { rad: 18, sub: 4, color: headC, mottle: 0.06, mottleF: 14 }) },
+      ...pair(ear),
+      ...eyes(0.054, 0.034, 0.062, 0.013, [0.02, 0.015, 0.012], [0.12, 0.1, 0.08], 1.3),
+    ]);
+    // legs: the upper leg on the shoulder / hip pivot, the cannon below the knee / hock on its own joint
+    const legC = (top, hoof = false) => (q) => mix3(mix3(coat, leg, sstep(top, top - 0.22, q.p.y)), black, hoof ? sstep(-0.355, -0.375, q.p.y) : 0);
+    const fUp = build([{ geo: loft([R(0.0, 0.1, 0.04, 0.08, 0.08), R(0.0, -0.05, 0.055, 0.085, 0.085), R(-0.03, -0.2, 0.05, 0.065, 0.065), R(0.0, -0.33, 0.034, 0.042, 0.042), R(0.005, -0.44, 0.027, 0.031, 0.031)],
+      { rad: 12, sub: 3, color: legC(-0.1) }) }]);
+    const fLo = build([{ geo: loft([R(0.0, 0.01, 0.026, 0.03, 0.03), R(0.0, -0.17, 0.017, 0.021, 0.021), R(0.0, -0.3, 0.021, 0.025, 0.025), R(0.025, -0.355, 0.017, 0.019, 0.019), R(0.045, -0.388, 0.02, 0.022, 0.016), R(0.062, -0.398, 0.01, 0.008, 0.004)],
+      { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
+    const hUp = build([{ geo: loft([R(-0.02, 0.1, 0.05, 0.11, 0.11), R(0.03, -0.08, 0.065, 0.13, 0.13), R(0.07, -0.24, 0.05, 0.07, 0.07), R(-0.04, -0.36, 0.034, 0.05, 0.05), R(-0.11, -0.46, 0.027, 0.034, 0.034)],
+      { rad: 12, sub: 3, color: legC(-0.2) }) }]);
+    const hLo = build([{ geo: loft([R(0.0, 0.01, 0.025, 0.033, 0.033), R(0.05, -0.2, 0.017, 0.021, 0.021), R(0.07, -0.33, 0.021, 0.025, 0.025), R(0.09, -0.38, 0.017, 0.019, 0.019), R(0.105, -0.41, 0.019, 0.021, 0.016), R(0.12, -0.42, 0.01, 0.008, 0.004)],
+      { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
+    const mat = critterMaterial({ key: 'deer', rough: 0.9 });
+    const herd = findSpot(rng, ({ b, u }) => u > 5 && b.canyon < 0.4 && b.arid < 0.3 && b.forest < 0.85);
+    for (let i = 0; i < count; i++) {
+      const grp = new THREE.Group(), rig = new THREE.Group();
+      rig.add(new THREE.Mesh(body, mat));
+      const neckG = new THREE.Group(); neckG.position.set(0, 1.0, 0.44); neckG.add(new THREE.Mesh(neck, mat)); rig.add(neckG);
+      const headJ = new THREE.Group(); headJ.position.set(0, 0.34, 0.145); headJ.add(new THREE.Mesh(head, mat)); neckG.add(headJ);
+      const legs = [[0.1, 0.84, 0.33, 1], [-0.1, 0.84, 0.33, 1], [0.11, 0.88, -0.38, 0], [-0.11, 0.88, -0.38, 0]].map(([x, y, z, front]) => {
+        const g = new THREE.Group(); g.position.set(x, y, z);
+        g.add(new THREE.Mesh(front ? fUp : hUp, mat));
+        const j = new THREE.Group(); j.position.set(0, front ? -0.44 : -0.46, front ? 0.005 : -0.11); j.add(new THREE.Mesh(front ? fLo : hLo, mat)); g.add(j);
+        g.userData.j = j; g.userData.front = !!front;
+        rig.add(g); return g;
+      });
+      grp.add(rig);
+      grp.scale.setScalar(rng.range(0.85, 1.05));
+      grp.traverse((o) => { o.castShadow = true; });
+      scene.add(grp);
+      const x = herd.x + rng.range(-5, 5), z = herd.z + rng.range(-5, 5);
+      const d = { grp, rig, neck: neckG, headJ, legs, x, z, home: { x, z }, heading: rng.range(0, 6.28), state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
+        pick: { r: 0.9, label: 'Mule Deer', guide: 'deer', kind: 'deer', sys: this } };
+      d.pick.obj = d;
+      this.list.push(d);
+    }
+  }
+  pickables() { return this.list.map((d) => { d.pick.x = d.x; d.pick.y = groundAt(d.x, d.z) + 1.0; d.pick.z = d.z; return d.pick; }); }
+  scare(x, z, r) {
+    for (const d of this.list) {
+      if (d.state === 'flee' || Math.hypot(d.x - x, d.z - z) > r + 6) continue;
+      d.state = 'flee'; d.timer = this.rng.range(3, 4.5); d.heading = Math.atan2(d.x - x, d.z - z) + this.rng.range(-0.4, 0.4);
+    }
+  }
+  update(dt, cursor, camPos) {
+    const rng = this.rng;
+    for (const d of this.list) {
+      d.timer -= dt;
+      if (cursor && cursor.active && Math.hypot(cursor.x - d.x, cursor.z - d.z) < 4) this.scare(cursor.x, cursor.z, 0);
+      if (camPos && Math.hypot(camPos.x - d.x, camPos.z - d.z) < 7) this.scare(camPos.x, camPos.z, 0);
+      let headT = 0, speedT = 0;
+      if (d.state === 'browse') {
+        headT = 1.9;
+        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(1.5, 4); }
+      } else if (d.state === 'look') {
+        headT = -0.1;
+        if (d.timer < 0) {
+          if (rng.chance(0.5)) {
+            d.state = 'walk'; d.timer = 6;
+            const a = rng.range(0, 6.28), r = rng.range(2, 6);
+            d.tx = d.home.x + Math.sin(a) * r; d.tz = d.home.z + Math.cos(a) * r;
+          } else { d.state = 'browse'; d.timer = rng.range(3, 9); }
+        }
+      } else if (d.state === 'walk') {
+        headT = 0.5; speedT = 0.7;
+        const dx = d.tx - d.x, dz = d.tz - d.z;
+        d.heading = lerpAngle(d.heading, Math.atan2(dx, dz), Math.min(1, dt * 2));
+        if (Math.hypot(dx, dz) < 0.4 || d.timer < 0) { d.state = 'browse'; d.timer = rng.range(3, 9); }
+      } else if (d.state === 'flee') {
+        headT = -0.25; speedT = 6;
+        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(3, 6); d.home.x = d.x; d.home.z = d.z; }
+      }
+      d.speed += (speedT - d.speed) * Math.min(1, dt * 3);
+      if (d.speed > 0.05) {
+        const nx = d.x + Math.sin(d.heading) * d.speed * dt, nz = d.z + Math.cos(d.heading) * d.speed * dt;
+        if (isWater(nx, nz) || normalAt(nx, nz).y < 0.8 || Math.abs(nx) > BOUNDS || Math.abs(nz) > BOUNDS) d.heading += Math.PI * 0.5 * (d.state === 'flee' ? 1 : -1) * dt * 4;
+        else { d.x = nx; d.z = nz; }
+      }
+      d.head += (headT - d.head) * Math.min(1, dt * 2.5);
+      // the neck swings down to graze and up to look; the head stays nearer level, down to vertical when grazing
+      d.neck.rotation.x = d.head * 1.1;
+      d.headJ.rotation.x = -0.58 * d.neck.rotation.x;
+      const bound = d.state === 'flee';
+      d.phase += dt * (bound ? 9 : d.speed * 7);
+      let hop = 0;
+      const air = bound ? Math.abs(Math.sin(d.phase * 0.5)) : 0;
+      d.legs.forEach((l, i) => {
+        const front = l.userData.front, sgn = front ? 1 : -1;
+        if (bound) {
+          // stotting: all four legs together, tucked under in the air and straight to land
+          l.rotation.x = (front ? -1 : 1) * 0.3 * air;
+          l.userData.j.rotation.x = sgn * 1.0 * sstep(0.3, 0.9, air);
+        } else {
+          const ph = d.phase + (i === 0 || i === 3 ? 0 : Math.PI) + (front ? 0 : 0.6), k = Math.min(1, d.speed);
+          l.rotation.x = Math.sin(ph) * 0.38 * k;
+          l.userData.j.rotation.x = sgn * Math.max(0, Math.sin(ph + 1.7)) * 0.75 * k;
+        }
+      });
+      if (bound) hop = air * 0.55;
+      d.rig.rotation.x = d.head > 1 ? 0.03 : 0;
+      d.grp.position.set(d.x, groundAt(d.x, d.z) + hop, d.z);
+      d.grp.rotation.set(0, d.heading, 0);
+    }
+  }
+}
+
+// ---------------- Garter snakes ----------------
+// Bask on the warm bank by the water in loose S-curves; disturbed, they pour away into the grass and are gone
+// for a while.
+export class Snakes {
+  constructor(scene, ctx, count = 4) {
+    this.ctx = ctx; this.list = [];
+    const rng = this.rng = new RNG(9191);
+    // one skin from snout to tail tip: a yellow stripe down the back and one low on each side, a double row of
+    // dark checks between them on olive brown, a grey belly; the head a touch wider than the neck
+    const sn = [{ p: [0, 0.0085, 0.338], w: 0.0035, hu: 0.0025, hd: 0.002 }, { p: [0, 0.009, 0.332], w: 0.0085, hu: 0.0055, hd: 0.0045 },
+      { p: [0, 0.0095, 0.318], w: 0.0128, hu: 0.0072, hd: 0.0058 }, { p: [0, 0.0095, 0.304], w: 0.0118, hu: 0.0072, hd: 0.0062 },
+      { p: [0, 0.0095, 0.29], w: 0.0098, hu: 0.0078, hd: 0.0075 }];
+    for (let i = 1; i <= 12; i++) {
+      const k = i / 12, z = 0.29 - k * 0.61, r = 0.0118 * (0.85 + 0.15 * Math.sin(Math.min(1, k * 1.6) * Math.PI)) * (1 - Math.pow(Math.max(0, k - 0.5) / 0.5, 1.3) * 0.9);
+      sn.push({ p: [0, r * 0.95, z], w: r * 1.1, hu: r * 0.95, hd: r * 0.92 });
+    }
+    const snakeC = (q) => {
+      const z = q.p.z, A = Math.abs(q.a), head = sstep(0.292, 0.3, z);
+      let c = [0.15, 0.14, 0.09];
+      const chk = sstep(0.2, 0.7, Math.sin(z * 150 + (q.a > 0 ? 0 : 1.6)));
+      c = mix3(c, [0.035, 0.035, 0.025], (band(A, 0.55, 0.14) + band(A, 1.08, 0.12)) * chk * (1 - head) * 0.85);
+      c = mix3(c, [0.72, 0.62, 0.28], band(A, 0, 0.13) * (1 - head));
+      c = mix3(c, [0.66, 0.6, 0.38], band(A, 1.62, 0.15) * (1 - head));
+      c = mix3(c, [0.48, 0.47, 0.4], sstep(2.0, 2.5, A));
+      return mix3(c, [0.62, 0.56, 0.38], head * band(A, 1.5, 0.2)); // pale lips
+    };
+    const geo = build([{ geo: loft(sn.reverse(), { rad: 28, sub: 5, color: snakeC, mottle: 0.1, mottleF: 300, cap: [0.6, 0.6] }) },
+      ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01])]);
+    for (let i = 0; i < count; i++) {
+      const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 } };
+      const mat = critterMaterial({ key: 'snake', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
+        vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);' } });
+      const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
+      grp.scale.setScalar(1.3);
+      grp.traverse((o) => { o.castShadow = true; });
+      scene.add(grp);
+      const s = { grp, u, state: 'bask', timer: 0, speed: 0, pick: { r: 0.3, label: 'Western Terrestrial Garter Snake', guide: 'gartersnake', kind: 'snake', sys: this } };
+      s.pick.obj = s;
+      this.place(s);
+      this.list.push(s);
+    }
+  }
+  place(s) {
+    const rng = this.rng;
+    for (let k = 0; k < 200; k++) {
+      const z = rng.range(-BOUNDS + 5, BOUNDS - 5), side = rng.chance(0.5) ? 1 : -1;
+      const x = streamCenter(z) + side * streamHalfW(z) * rng.range(1.15, 1.7) * Math.sqrt(1 + streamSlope(z) ** 2);
+      const g = groundAt(x, z), wl = waterLevel(z);
+      if (g < wl + 0.05 || g > wl + 0.6 || normalAt(x, z).y < 0.85) continue;
+      s.x = x; s.z = z; s.heading = rng.range(0, 6.28); s.state = 'bask'; s.timer = rng.range(4, 12);
+      return;
+    }
+  }
+  pickables() { return this.list.filter((s) => s.grp.visible).map((s) => { s.pick.x = s.x; s.pick.y = groundAt(s.x, s.z) + 0.03; s.pick.z = s.z; return s.pick; }); }
+  scare(x, z, r) {
+    for (const s of this.list) if (s.state !== 'gone' && s.state !== 'flee' && Math.hypot(s.x - x, s.z - z) < r) {
+      s.state = 'flee'; s.timer = this.rng.range(2, 3); s.heading = Math.atan2(s.x - x, s.z - z);
+      this.ctx.audio && this.ctx.audio.play('rustle', { x: s.x, y: groundAt(s.x, s.z), z: s.z, gain: 0.25, size: 0.3 });
+    }
+  }
+  update(dt, cursor) {
+    const rng = this.rng, warm = U.uNight.value < 0.5 && U.uSeason.value < 1.6 && U.uRain.value < 0.6;
+    for (const s of this.list) {
+      s.timer -= dt;
+      if (s.state === 'gone') { if (s.timer < 0) this.place(s); s.grp.visible = false; continue; }
+      s.grp.visible = warm;
+      if (!warm) continue;
+      if (cursor && cursor.active && Math.hypot(cursor.x - s.x, cursor.z - s.z) < 0.9) this.scare(cursor.x, cursor.z, 1.5);
+      let speedT = 0;
+      if (s.state === 'bask') { if (s.timer < 0) { s.state = 'go'; s.timer = rng.range(1, 2.5); s.heading += rng.range(-1, 1); } }
+      else if (s.state === 'go') { speedT = 0.3; if (s.timer < 0) { s.state = 'bask'; s.timer = rng.range(5, 14); } }
+      else if (s.state === 'flee') { speedT = 1.1; if (s.timer < 0) { s.state = 'gone'; s.timer = rng.range(20, 45); } }
+      s.speed += (speedT - s.speed) * Math.min(1, dt * 4);
+      const nx = s.x + Math.sin(s.heading) * s.speed * dt, nz = s.z + Math.cos(s.heading) * s.speed * dt;
+      if (isWater(nx, nz, -0.02)) s.heading += dt * 4; else { s.x = nx; s.z = nz; }
+      // the wave stays put on the ground as the body slides through it
+      s.u.uPhase.value += s.speed * 16 * dt / 1.3;
+      s.grp.position.set(s.x, groundAt(s.x, s.z), s.z);
+      s.grp.rotation.set(0, s.heading, 0);
     }
   }
 }

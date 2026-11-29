@@ -3,9 +3,13 @@ export const GUIDE = [
   { id: 'rainbow', name: 'Rainbow Trout', latin: 'Oncorhynchus mykiss', cat: 'Fish', fact: 'Holds facing upstream, letting the current deliver drifting insects. That pink stripe flushes brighter in spawning season.' },
   { id: 'brown', name: 'Brown Trout', latin: 'Salmo trutta', cat: 'Fish', fact: 'Wary and nocturnal-leaning; red spots ringed in pale halos. Look for them tucked under cut banks and boulders.' },
   { id: 'cutthroat', name: 'Cutthroat Trout', latin: 'Oncorhynchus clarkii', cat: 'Fish', fact: 'Named for the crimson slash under its jaw. Colorado’s state fish, native to these cold mountain waters.' },
+  { id: 'brook', name: 'Brook Trout', latin: 'Salvelinus fontinalis', cat: 'Fish', fact: 'Really a char: pale worm-tracks on an olive back and red spots ringed in blue. An eastern fish, stocked in Colorado’s high creeks since the 1870s.' },
+  { id: 'whitefish', name: 'Mountain Whitefish', latin: 'Prosopium williamsoni', cat: 'Fish', fact: 'A silvery, small-mouthed cousin of the trout with big scales. Schools in the deeper runs and noses insects off the bottom, even through winter.' },
   { id: 'dipper', name: 'American Dipper', latin: 'Cinclus mexicanus', cat: 'Birds', fact: 'North America’s only aquatic songbird. It bobs on rocks, then walks underwater along the streambed hunting larvae.' },
   { id: 'heron', name: 'Great Blue Heron', latin: 'Ardea herodias', cat: 'Birds', fact: 'Stands motionless in the shallows, then strikes in a blink. Flies with its neck folded into an S.' },
+  { id: 'kingfisher', name: 'Belted Kingfisher', latin: 'Megaceryle alcyon', cat: 'Birds', fact: 'Shaggy-crested and big-billed, it watches from a rock or hovers over the water, then plunges headfirst for small fish. Announces itself with a loud, dry rattle.' },
   { id: 'raven', name: 'Common Raven', latin: 'Corvus corax', cat: 'Birds', fact: 'Rides canyon thermals for fun as much as travel; known to roll and tumble mid-air. Listen for the deep croak.' },
+  { id: 'hawk', name: 'Red-tailed Hawk', latin: 'Buteo jamaicensis', cat: 'Birds', fact: 'Circles on broad wings over open ground, hunting from height. Its hoarse, falling scream is the “eagle” cry in nearly every film.' },
   { id: 'canyonwren', name: 'Canyon Wren', latin: 'Catherpes mexicanus', cat: 'Birds', fact: 'Heard far more than seen: a cascade of clear notes falling down the scale, echoing off sandstone walls.', heard: true },
   { id: 'chickadee', name: 'Mountain Chickadee', latin: 'Poecile gambeli', cat: 'Birds', fact: 'Its “fee-bee-bee” whistle carries through aspen and spruce. Caches thousands of seeds each fall.', heard: true },
   { id: 'woodpecker', name: 'Red-naped Sapsucker', latin: 'Sphyrapicus nuchalis', cat: 'Birds', fact: 'Drums in a stuttering rhythm that slows at the end. Drills neat rows of sap wells in aspen bark.', heard: true },
@@ -16,7 +20,13 @@ export const GUIDE = [
   { id: 'meadowhawk', name: 'Variegated Meadowhawk', latin: 'Sympetrum corruptum', cat: 'Insects', fact: 'A scarlet dragonfly that patrols the water’s edge and perches on reed tips between darting hunts.' },
   { id: 'darner', name: 'Blue-eyed Darner', latin: 'Rhionaeschna multicolor', cat: 'Insects', fact: 'A big, restless flier with sky-blue eyes; it rarely rests while hunting midges over the creek.' },
   { id: 'chipmunk', name: 'Least Chipmunk', latin: 'Neotamias minimus', cat: 'Mammals', fact: 'Five dark stripes, tail held high. Stuffs its cheek pouches with seeds to stash for winter.' },
+  { id: 'groundsquirrel', name: 'Golden-mantled Ground Squirrel', latin: 'Callospermophilus lateralis', cat: 'Mammals', fact: 'Often taken for a big chipmunk, but its stripes stop at the neck: none on the face. Fattens all summer, then hibernates until spring.' },
+  { id: 'cottontail', name: 'Desert Cottontail', latin: 'Sylvilagus audubonii', cat: 'Mammals', fact: 'Feeds at dawn and dusk and freezes when watched; the white tail only flashes when it bolts. It rarely drinks, getting its water from plants.' },
+  { id: 'deer', name: 'Mule Deer', latin: 'Odocoileus hemionus', cat: 'Mammals', fact: 'Named for its huge, mule-like ears. Startled, it bounds off stiff-legged on all four feet at once (“stotting”), which lets it change direction in rough country.' },
+  { id: 'elk', name: 'Elk', latin: 'Cervus canadensis', cat: 'Mammals', fact: 'In the autumn rut the bulls bugle: a rising, eerie whistle that breaks into grunts, carrying for miles across the valleys from dusk to dawn.', heard: true },
   { id: 'lizard', name: 'Sagebrush Lizard', latin: 'Sceloporus graciosus', cat: 'Reptiles', fact: 'Basks on warm sandstone and does push-ups to signal rivals. Males show blue belly patches.' },
+  { id: 'whiptail', name: 'Western Whiptail', latin: 'Aspidoscelis tigris', cat: 'Reptiles', fact: 'Restless and jerky, it forages out in the open, flicking its tongue and poking under shrubs. Its tail is nearly twice the length of its body.' },
+  { id: 'gartersnake', name: 'Western Terrestrial Garter Snake', latin: 'Thamnophis elegans', cat: 'Reptiles', fact: 'Harmless and common near water: a pale stripe down the back and one along each side. Swims well, and hunts frogs, small fish and slugs along the creek.' },
   { id: 'salamander', name: 'Western Tiger Salamander', latin: 'Ambystoma mavortium', cat: 'Amphibians', fact: 'Colorado’s state amphibian. Spends most of the year under logs, stones and in burrows, and walks to ponds on rainy spring nights to breed.' },
   { id: 'sculpin', name: 'Mottled Sculpin', latin: 'Cottus bairdii', cat: 'Fish', fact: 'A big-headed bottom fish with no swim bladder. It hides under stones by day and holds so still it vanishes against the gravel.' },
   { id: 'stonefly', name: 'Stonefly Nymph', latin: 'Plecoptera', cat: 'Insects', fact: 'Needs cold, clean, oxygen-rich water, so finding one means the creek is healthy. Clings flat to the undersides of stones in fast riffles.' },
@@ -24,6 +34,7 @@ export const GUIDE = [
   { id: 'beetle', name: 'Ground Beetle', latin: 'Carabidae', cat: 'Insects', fact: 'A night hunter that spends the day under stones and logs. Lift its roof and it sprints for the nearest dark gap.' },
   { id: 'millipede', name: 'Millipede', latin: 'Diplopoda', cat: 'Insects', fact: 'Two pairs of legs on most segments and no hurry at all. It recycles leaf litter into soil and coils into a tight spiral when touched.' },
   { id: 'frog', name: 'Boreal Chorus Frog', latin: 'Pseudacris maculata', cat: 'Amphibians', fact: 'A tiny frog with a huge voice — like running a thumb along a comb. Calls at dusk near quiet water.' },
+  { id: 'toad', name: 'Woodhouse’s Toad', latin: 'Anaxyrus woodhousii', cat: 'Amphibians', fact: 'Warty, with a pale stripe down its back. On warm nights the males call from the shallows with a nasal “waaah”, like a bleating lamb.' },
   { id: 'coyote', name: 'Coyote', latin: 'Canis latrans', cat: 'Mammals', fact: 'Yips and wavering howls echo across the mesas at night. Rarely seen, often heard.', heard: true },
   { id: 'aspen', name: 'Quaking Aspen', latin: 'Populus tremuloides', cat: 'Plants', fact: 'Flattened leaf stems make leaves tremble in the slightest breeze. A grove is often one clone sharing roots.' },
   { id: 'spruce', name: 'Engelmann Spruce', latin: 'Picea engelmannii', cat: 'Plants', fact: 'A dark spire of the subalpine forest. Its drooping branches shed heavy snow.' },
@@ -31,6 +42,8 @@ export const GUIDE = [
   { id: 'sage', name: 'Big Sagebrush', latin: 'Artemisia tridentata', cat: 'Plants', fact: 'Rub a leaf: that sharp, clean smell is the scent of the high desert after rain.' },
   { id: 'rabbit', name: 'Rubber Rabbitbrush', latin: 'Ericameria nauseosa', cat: 'Plants', fact: 'Bursts into gold flowers in late summer and fall, buzzing with the last bees of the year.' },
   { id: 'willow', name: 'Red-osier Dogwood & Willow', latin: 'Cornus sericea / Salix', cat: 'Plants', fact: 'Streamside thickets whose roots hold the banks together. Dogwood stems glow red in winter.' },
+  { id: 'oak', name: 'Gambel Oak', latin: 'Quercus gambelii', cat: 'Plants', fact: 'Grows in dense thickets on dry foothill slopes; its acorns feed deer, bears, jays and wild turkeys. The leaves turn rusty red and gold in autumn.' },
+  { id: 'pricklypear', name: 'Plains Prickly Pear', latin: 'Opuntia polyacantha', cat: 'Plants', fact: 'Flat, jointed pads armed with long spines and tiny barbed hairs. Silky yellow or pink flowers in June ripen into red fruits.' },
   { id: 'columbine', name: 'Colorado Blue Columbine', latin: 'Aquilegia coerulea', cat: 'Plants', fact: 'Colorado’s state flower. Long spurs hold nectar for hawkmoths and hummingbirds.' },
   { id: 'paintbrush', name: 'Indian Paintbrush', latin: 'Castilleja', cat: 'Plants', fact: 'The scarlet “petals” are actually bracts. Its roots tap into neighbors’ roots for nutrients.' },
   { id: 'aster', name: 'Purple Aster', latin: 'Symphyotrichum', cat: 'Plants', fact: 'One of the last flowers of autumn — a vital nectar stop for migrating butterflies.' },
@@ -46,4 +59,4 @@ export const GUIDE = [
 ];
 
 export const FLOWER_IDS = ['columbine', 'paintbrush', 'aster', 'blanketflower'];
-export const TREE_IDS = { aspen: 'aspen', spruce: 'spruce', juniper: 'juniper', sage: 'sage', rabbit: 'rabbit', willow: 'willow' };
+export const TREE_IDS = { aspen: 'aspen', spruce: 'spruce', juniper: 'juniper', sage: 'sage', rabbit: 'rabbit', willow: 'willow', oak: 'oak' };

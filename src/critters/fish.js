@@ -1,4 +1,4 @@
-// Trout: rainbow, brown and cutthroat. Hold in the current facing upstream, cruise their pool,
+// Trout (rainbow, brown, cutthroat, brook) and mountain whitefish. Hold in the current facing upstream, cruise their pool,
 // dart from disturbances and sip insects from the surface.
 import * as THREE from 'three';
 import { RNG, clamp } from '../noise.js';
@@ -7,45 +7,73 @@ import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { lerpAngle } from './kit.js';
 import { splashFx } from '../fx/particles.js';
 
+// A trout: blunt head, deepest just behind it, a slim wrist before a broad, slightly forked tail; dorsal,
+// adipose, anal, paired pelvic and pectoral fins. aFin is 0 on the body, 1 + (0 at the fin's root .. 1 at
+// its edge) on a fin, so the shader can colour fins and their margins.
 function fishGeometry() {
-  const pos = [], nor = [], idx = [];
-  const R = 22, S = 14;
+  const pos = [], fin = [], idx = [];
+  // depth profile from the tail's root (t = 0) to the snout (t = 1): [t, half-height, half-width, centre y]
+  const prof = [[0, 0.032, 0.012, 0.004], [0.12, 0.036, 0.015, 0.002], [0.3, 0.074, 0.034, -0.002], [0.5, 0.1, 0.05, -0.004], [0.64, 0.106, 0.055, -0.004],
+    [0.78, 0.094, 0.053, -0.002], [0.88, 0.074, 0.045, 0.0], [0.95, 0.05, 0.033, 0.0], [1.0, 0.018, 0.013, -0.004]];
+  const at = (t, k) => {
+    let i = 0; while (i < prof.length - 2 && prof[i + 1][0] < t) i++;
+    const p0 = prof[i], p1 = prof[i + 1], u = clamp((t - p0[0]) / (p1[0] - p0[0]), 0, 1), e = u * u * (3 - 2 * u);
+    return p0[k] + (p1[k] - p0[k]) * e;
+  };
+  const R = 30, S = 18;
   for (let i = 0; i <= R; i++) {
-    const t = i / R;
-    const z = t - 0.5;
-    let r = 0.105 * Math.pow(Math.sin(Math.PI * clamp(t * 0.88 + 0.1, 0, 1)), 0.75);
-    if (t < 0.14) r = Math.max(r, 0.016);
-    const h = r * 1.15, w = r * 0.58;
-    for (let s = 0; s <= S; s++) {
-      const a = s / S * Math.PI * 2;
-      pos.push(Math.cos(a) * w, Math.sin(a) * h, z);
-      const n = new THREE.Vector3(Math.cos(a) / Math.max(w, 0.01), Math.sin(a) / Math.max(h, 0.01), 0).normalize();
-      nor.push(n.x, n.y, n.z * 0 + (t > 0.9 ? (t - 0.9) * 6 : 0));
+    const t = i / R, z = t - 0.5 + (t > 0.96 ? 0 : 0);
+    const h = at(t, 1), w = at(t, 2), cy = at(t, 3);
+    for (let s = 0; s < S; s++) {
+      const a = s / S * Math.PI * 2, sn = Math.sin(a), cs = Math.cos(a);
+      // a slightly keeled back and a fuller belly
+      const hh = h * (sn > 0 ? 1.0 : 0.95);
+      pos.push(cs * w * (1 - 0.12 * Math.max(0, sn) ** 4), cy + sn * hh, z);
+      fin.push(0);
     }
   }
-  const W = S + 1;
   for (let i = 0; i < R; i++) for (let s = 0; s < S; s++) {
-    const a = i * W + s, b = a + 1, c = a + W, d = c + 1;
+    const a = i * S + s, b = i * S + (s + 1) % S, c = a + S, d = b + S;
     idx.push(a, b, c, b, d, c);
   }
-  // nose cap
-  const tip = pos.length / 3; pos.push(0, -0.005, 0.51); nor.push(0, 0, 1);
-  for (let s = 0; s < S; s++) idx.push(R * W + s, R * W + s + 1, tip);
-  // fins (double sided triangles)
-  const fin = (pts) => {
-    const b = pos.length / 3;
-    for (const p of pts) { pos.push(...p); nor.push(1, 0, 0); }
-    idx.push(b, b + 1, b + 2, b, b + 2, b + 1);
+  // snout and tail-root caps
+  const tip = pos.length / 3; pos.push(0, -0.004, 0.512); fin.push(0);
+  for (let s = 0; s < S; s++) idx.push(R * S + s, R * S + (s + 1) % S, tip);
+  const root = pos.length / 3; pos.push(0, 0.004, -0.505); fin.push(0);
+  for (let s = 0; s < S; s++) idx.push((s + 1) % S, s, root);
+  // fins: a strip from a root line to an outer edge (both as point lists), double sided
+  const fan = (rootPts, edgePts) => {
+    const n = rootPts.length, b = pos.length / 3;
+    for (let k = 0; k < n; k++) {
+      for (let j = 0; j <= 3; j++) {
+        const f = j / 3, r = rootPts[k], e = edgePts[k];
+        pos.push(r[0] + (e[0] - r[0]) * f, r[1] + (e[1] - r[1]) * f, r[2] + (e[2] - r[2]) * f);
+        fin.push(1 + f);
+      }
+    }
+    for (let k = 0; k < n - 1; k++) for (let j = 0; j < 3; j++) {
+      const a = b + k * 4 + j, c = a + 4;
+      idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
   };
-  fin([[0, 0, -0.44], [0, 0.14, -0.62], [0, 0, -0.55]]);
-  fin([[0, 0, -0.44], [0, 0, -0.55], [0, -0.14, -0.62]]);
-  fin([[0, 0.1, 0.02], [0, 0.17, -0.06], [0, 0.1, -0.14]]);   // dorsal
-  fin([[0, -0.08, -0.12], [0, -0.13, -0.2], [0, -0.06, -0.24]]); // anal
-  fin([[0.03, -0.06, 0.24], [0.11, -0.1, 0.16], [0.03, -0.07, 0.14]]); // pectoral
-  fin([[-0.03, -0.06, 0.24], [-0.11, -0.1, 0.16], [-0.03, -0.07, 0.14]]);
+  const line = (p0, p1, n) => Array.from({ length: n }, (_, k) => p0.map((v, i) => v + (p1[i] - v) * k / (n - 1)));
+  // the tail: a broad fan, the fork shallow
+  const tailEdge = [[0, 0.142, -0.67], [0, 0.1, -0.645], [0, 0.05, -0.62], [0, 0.0, -0.61], [0, -0.05, -0.62], [0, -0.1, -0.645], [0, -0.142, -0.67]];
+  fan(line([0, 0.03, -0.48], [0, -0.026, -0.48], 7), tailEdge);
+  // dorsal: tall at the front, sloping back
+  fan(line([0, 0.098, 0.1], [0, 0.084, -0.08], 6), [[0, 0.2, 0.06], [0, 0.198, 0.03], [0, 0.185, 0.0], [0, 0.16, -0.035], [0, 0.13, -0.07], [0, 0.095, -0.1]]);
+  // the adipose fin, a small fleshy flap
+  fan(line([0, 0.056, -0.27], [0, 0.046, -0.33], 4), [[0, 0.07, -0.275], [0, 0.088, -0.3], [0, 0.084, -0.325], [0, 0.05, -0.345]]);
+  // anal
+  fan(line([0, -0.07, -0.16], [0, -0.05, -0.27], 5), [[0, -0.14, -0.18], [0, -0.14, -0.21], [0, -0.125, -0.24], [0, -0.1, -0.27], [0, -0.06, -0.29]]);
+  for (const sd of [1, -1]) {
+    // pelvic fins under the belly, pectorals low behind the gill cover, swept back
+    fan(line([sd * 0.022, -0.092, -0.0], [sd * 0.02, -0.088, -0.06], 4), [[sd * 0.045, -0.14, -0.04], [sd * 0.05, -0.14, -0.07], [sd * 0.045, -0.128, -0.095], [sd * 0.025, -0.1, -0.09]]);
+    fan(line([sd * 0.046, -0.05, 0.3], [sd * 0.044, -0.064, 0.26], 4), [[sd * 0.1, -0.075, 0.24], [sd * 0.12, -0.092, 0.19], [sd * 0.105, -0.1, 0.16], [sd * 0.06, -0.085, 0.17]]);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('aFin', new THREE.Float32BufferAttribute(fin, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   g.computeBoundingSphere();
@@ -57,15 +85,15 @@ function fishMaterial(species) {
   const uniforms = { uAmp: { value: 0.05 }, uFreq: { value: 9 }, uPhase: { value: Math.random() * 10 }, uSpecies: { value: species } };
   patchMaterial(mat, {
     uniforms,
-    vertexHead: `${commonGLSL}\nuniform float uAmp, uFreq, uPhase; varying vec3 vObj;`,
-    fragmentHead: `${commonGLSL}\nuniform float uSpecies; varying vec3 vObj;`,
+    vertexHead: `${commonGLSL}\nuniform float uAmp, uFreq, uPhase; attribute float aFin; varying vec3 vObj; varying float vFin;`,
+    fragmentHead: `${commonGLSL}\nuniform float uSpecies; varying vec3 vObj; varying float vFin;`,
     vertex: {
       begin_vertex: `$
         float ft = clamp(position.z + 0.5, 0.0, 1.0);
         float sw = sin(ft * 6.5 - uPhase);
         transformed.x += sw * uAmp * pow(1.0 - ft, 1.5);
         transformed.x += sin(uPhase * 0.5) * uAmp * 0.15;
-        vObj = position;`,
+        vObj = position; vFin = aFin;`,
     },
     fragment: {
       map_fragment: /* glsl */`
@@ -74,27 +102,52 @@ function fishMaterial(species) {
         float up = clamp(o.y / 0.12, -1.0, 1.0);
         float spots = smoothstep(0.62, 0.7, texture2D(uNoise, o.zy * vec2(2.2, 3.0) + o.x * 0.5 + uSpecies).a + texture2D(uNoise, o.zy * 5.0).b * 0.2);
         vec3 back, side, belly, stripe; float stripeW;
+        vec3 spotCol = vec3(0.04, 0.03, 0.02); float spotK = 0.85;
         if (uSpecies < 0.5) {          // rainbow
           back = vec3(0.12, 0.15, 0.08); side = vec3(0.6, 0.6, 0.55); belly = vec3(0.85, 0.85, 0.8);
           stripe = vec3(0.8, 0.28, 0.35); stripeW = 0.75;
         } else if (uSpecies < 1.5) {   // brown
           back = vec3(0.2, 0.14, 0.05); side = vec3(0.55, 0.4, 0.16); belly = vec3(0.8, 0.7, 0.4);
           stripe = vec3(0.6, 0.38, 0.12); stripeW = 0.2;
-        } else {                        // cutthroat
+        } else if (uSpecies < 2.5) {   // cutthroat
           back = vec3(0.16, 0.16, 0.06); side = vec3(0.6, 0.52, 0.3); belly = vec3(0.85, 0.75, 0.6);
           stripe = vec3(0.75, 0.4, 0.3); stripeW = 0.4;
+        } else if (uSpecies < 3.5) {   // brook: dark olive with pale worm-tracks, orange belly
+          back = vec3(0.1, 0.13, 0.07); side = vec3(0.32, 0.36, 0.2); belly = vec3(0.86, 0.46, 0.16);
+          stripe = vec3(0.5, 0.42, 0.22); stripeW = 0.15; spotCol = vec3(0.72, 0.7, 0.45); spotK = 0.7;
+        } else {                        // whitefish: plain silver under a bronze-grey back
+          back = vec3(0.22, 0.22, 0.18); side = vec3(0.68, 0.68, 0.64); belly = vec3(0.88, 0.88, 0.85);
+          stripe = side; stripeW = 0.0; spotK = 0.0;
         }
         vec3 col = mix(belly, side, smoothstep(-0.75, -0.15, up));
         col = mix(col, back, smoothstep(0.05, 0.65, up));
         col = mix(col, stripe, exp(-pow(up * 3.2, 2.0)) * stripeW * smoothstep(0.08, 0.3, t));
-        float spotZone = uSpecies > 1.5 ? smoothstep(0.7, 0.2, t) : 1.0;
-        col = mix(col, vec3(0.04, 0.03, 0.02), spots * smoothstep(-0.3, 0.3, up) * spotZone * 0.85);
-        if (uSpecies > 0.5 && uSpecies < 1.5) {
+        float spotZone = abs(uSpecies - 2.0) < 0.5 ? smoothstep(0.7, 0.2, t) : 1.0;
+        col = mix(col, spotCol, spots * smoothstep(-0.3, 0.3, up) * spotZone * spotK);
+        if ((uSpecies > 0.5 && uSpecies < 1.5) || abs(uSpecies - 3.0) < 0.5) {
           float red = smoothstep(0.7, 0.76, texture2D(uNoise, o.zy * 3.7 + 0.5).a);
           col = mix(col, vec3(0.75, 0.15, 0.08), red * smoothstep(0.4, -0.2, abs(up)) * 0.9);
         }
-        if (uSpecies > 1.5) { // throat slash
+        if (abs(uSpecies - 2.0) < 0.5) { // throat slash
           col = mix(col, vec3(0.9, 0.25, 0.1), smoothstep(0.85, 0.92, t) * smoothstep(-0.3, -0.75, up));
+        }
+        // the eye: a dark pupil in a bronze ring; the gill cover's curved edge
+        float eyeD = length(vec2(o.z - 0.425, o.y - 0.022));
+        float eyeSide = smoothstep(0.012, 0.03, abs(o.x));
+        col = mix(col, vec3(0.42, 0.33, 0.16), smoothstep(0.027, 0.022, eyeD) * eyeSide);
+        col = mix(col, vec3(0.01), smoothstep(0.017, 0.013, eyeD) * eyeSide);
+        float gill = exp(-pow((o.z - 0.335 + 2.2 * o.y * o.y) / 0.007, 2.0)) * smoothstep(0.085, 0.04, abs(o.y + 0.005));
+        col *= 1.0 - gill * 0.35;
+        if (uSpecies < 0.5) col = mix(col, vec3(0.75, 0.35, 0.38), smoothstep(0.3, 0.36, o.z) * smoothstep(0.42, 0.36, o.z) * exp(-pow((o.y + 0.01) * 18.0, 2.0)) * 0.6); // rosy cheek
+        if (vFin > 0.5) {
+          // fins: a darker, translucent-looking version of the flank, spotted on tail and dorsal for the
+          // spotted trout; the brook trout's lower fins orange with a white leading margin
+          float fe = vFin - 1.0;
+          vec3 fc = mix(side, back, 0.55) * 0.8;
+          fc = mix(fc, spotCol, spots * spotK * step(0.0, o.y) * (uSpecies > 3.5 ? 0.0 : 0.8));
+          if (abs(uSpecies - 3.0) < 0.5 && o.y < -0.04) fc = mix(mix(vec3(0.75, 0.28, 0.08), vec3(0.04), smoothstep(0.55, 0.75, fe)), vec3(0.9), smoothstep(0.8, 0.95, fe));
+          if (abs(uSpecies - 2.0) < 0.5 && o.y < -0.04) fc = mix(fc, vec3(0.65, 0.4, 0.2), 0.5);
+          col = fc;
         }
         diffuseColor.rgb = col;
       `,
@@ -108,6 +161,8 @@ const SPECIES = [
   { id: 'rainbow', label: 'Rainbow Trout' },
   { id: 'brown', label: 'Brown Trout' },
   { id: 'cutthroat', label: 'Cutthroat Trout' },
+  { id: 'brook', label: 'Brook Trout' },
+  { id: 'whitefish', label: 'Mountain Whitefish' },
 ];
 
 export class Fishes {
@@ -126,17 +181,17 @@ export class Fishes {
       const lat = rng.range(-0.6, 0.6) * hw;
       const x = streamCenter(z) + lat * Math.sqrt(1 + streamSlope(z) ** 2);
       if (waterDepthAt(x, z) < 0.5) continue;
-      const sp = rng.chance(0.15) ? 2 : rng.chance(0.4) ? 1 : 0;
+      const r = rng.next(), sp = r < 0.13 ? 2 : r < 0.36 ? 1 : r < 0.5 ? 3 : r < 0.62 ? 4 : 0;
       const mat = fishMaterial(sp);
       const mesh = new THREE.Mesh(geo, mat);
-      const L = rng.range(0.26, 0.48) * (sp === 1 ? 1.15 : 1);
+      const L = rng.range(0.26, 0.48) * (sp === 1 ? 1.15 : sp === 3 ? 0.85 : 1);
       mesh.scale.setScalar(L);
       mesh.castShadow = false; mesh.receiveShadow = true;
       scene.add(mesh);
       const f = {
         mesh, mat, x, z, y: waterLevel(z) - 0.3, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
         target: { x, z }, len: L, species: sp, vy: 0, pitch: 0, nextRise: rng.range(8, 40), nextJump: rng.range(100, 400), flee: 0,
-        pick: { r: Math.max(0.35, L), label: SPECIES[sp].label, guide: SPECIES[sp].id, kind: 'fish' },
+        pick: { r: Math.max(0.35, L), label: SPECIES[sp].label, guide: SPECIES[sp].id, kind: 'fish', sys: this },
       };
       f.pick.obj = f;
       this.list.push(f);
@@ -160,6 +215,12 @@ export class Fishes {
     const { water, parts, audio } = this.ctx;
     const rng = this.rng;
     for (const f of this.list) {
+      if (f.state === 'hooked') {
+        // on the line: Fishing moves it; here it only thrashes
+        f.mat.userData.u.uAmp.value = 0.12; f.mat.userData.u.uPhase.value += 22 * dt;
+        f.mesh.position.set(f.x, f.y, f.z); f.mesh.rotation.set(-(f.pitch || 0), f.heading, 0, 'YXZ');
+        continue;
+      }
       const fl = flowAt(f.x, f.z, this.flow);
       const flowSp = Math.hypot(fl.x, fl.z);
       const wl = waterLevel(f.z);

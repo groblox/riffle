@@ -92,6 +92,14 @@ export function layoutRocks(seed = 9) {
       const base = groundAt(at(l, zz), zz) - 0.3;
       add({ x: at(l, zz), z: zz, y: base, r, h: top - base, rot: rng.range(0, 6.28), kind: 1, moss: 0.25, stream: true, sill: true, fixed: true });
     }
+    // boulders lodged on the dry stretches of the brink, so the lip isn't a ruled shelf: a rounded buttress
+    // splitting the two jets and a pair on the right-hand shelf, set a little back from the edge (none across
+    // the flowing water). Fixed angles, so the random layout after them is unchanged.
+    for (const [l, r, above, dz, zs, rt] of [[-1.7, 0.42, 0.16, -0.08, 1.3, 0.25], [2.45, 0.58, 0.24, -0.12, 1.05, -0.4], [3.35, 0.44, 0.12, 0.0, 1.2, 0.6]]) {
+      const zz = WF_Z + dz;
+      const base = wlLip - 0.5;
+      add({ x: at(l, zz), z: zz, y: base, r, h: wlLip + above - base, rot: along + rt, zs, kind: 1, moss: 0.3, stream: true, big: true, fixed: true, ledge: true, bed: true, tint: [1.18, 1.1, 1.04] });
+    }
     // pocket water above the step: boulders breaking the surface, kept off the line into the cleft
     for (let i = 0, n = 0; i < 40 && n < 7; i++) {
       const zz = WF_Z - rng.range(1.4, 4.2);
@@ -229,14 +237,18 @@ export function layoutRocks(seed = 9) {
   // slabs that have split off it lying at its foot
   {
     const E = ERRATIC, g = groundAt(E.x, E.z);
-    // bedded down to the lowest ground round its foot, so it never stands proud on its downhill side
+    // bedded well down below the lowest ground round its foot, so the turf meets it near its widest girth: set
+    // on its narrow base it overhung a dark hollow on the downhill side
     let gmin = g;
     for (let a = 0; a < 6.28; a += 0.3) for (const d of [0.7, 0.9, 1.05]) gmin = Math.min(gmin, groundAt(E.x + Math.cos(a) * E.r * d, E.z + Math.sin(a) * E.r * d));
-    const p = add({ x: E.x, z: E.z, y: Math.min(g - E.h * 0.16, gmin - 1.6), r: E.r, h: E.h, rot: 0.7, kind: 1, moss: 0.34, big: true, fixed: true, house: true, tint: [1.14, 1.06, 1.0] });
-    for (const [a, d, r, hk] of [[0.4, 1.0, 3.0, 0.7], [2.1, 1.02, 2.2, 0.8], [3.3, 0.98, 3.6, 0.55], [4.6, 1.02, 1.8, 0.8], [5.5, 1.05, 1.2, 0.7], [1.2, 1.12, 0.8, 0.7], [2.9, 1.1, 1.0, 0.6]]) {
+    const p = add({ x: E.x, z: E.z, y: Math.min(g - E.h * 0.16, gmin - E.h * 0.36), r: E.r, h: E.h, rot: 0.7, kind: 1, moss: 0.34, big: true, fixed: true, house: true, tint: [1.14, 1.06, 1.0] });
+    // one slab split off it, lying at its foot on the creek side
+    {
+      const [a, d, r, hk] = [0.35, 1.0, 3.2, 0.62];
       const x = E.x + Math.cos(a) * E.r * d, z = E.z + Math.sin(a) * E.r * d, gg = groundAt(x, z);
-      add({ x, z, y: gg - r * hk * 0.3, r, h: r * hk, rot: rng.range(0, 6.28), kind: 1, moss: p.moss * 0.8, big: r > 1.3, house: true });
+      add({ x, z, y: gg - r * hk * 0.3, r, h: r * hk, rot: rng.range(0, 6.28), kind: 1, moss: p.moss * 0.8, big: true, house: true });
     }
+    for (let k = 0; k < 6; k++) rng.range(0, 6.28); // (the six slabs that went: keep the random layout after this the same)
   }
   // the tarn: glacier-dropped granite boulders along its shore (a few out in the shallows) and a fan of
   // talus under the headwall, where blocks prised off by frost come to rest
@@ -374,7 +386,7 @@ export class Rocks {
     defs.forEach((d, i) => { if (!d.house) (byStyle[d.style] = byStyle[d.style] || []).push(i); });
     const LODS = [5, 4, 3];
     const variants = [];
-    defs.forEach((d, vi) => LODS.forEach((det, li) => variants.push({ vi, li, style: d.style, geo: makeRockGeometry(d.seed, d.style, d.house ? [18, 10, 4][li] : det) })));
+    defs.forEach((d, vi) => LODS.forEach((det, li) => variants.push({ vi, li, style: d.style, geo: makeRockGeometry(d.seed, d.style, d.house ? [24, 12, 5][li] : det) })));
     this.variants = variants;
     const lodOf = (rk) => (rk.r >= 1.3 || rk.sill ? 0 : rk.r >= 0.45 ? 1 : 2);
     // assign rocks to variants
@@ -731,6 +743,9 @@ export class Rocks {
       const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
       const Rf = Math.max(0.3, fw), spread = (0.4 + 0.6 * Math.min(above, 2)) / rk.r;
       const str = clamp(0.45 + above * 0.4, 0.45, 0.92) * 255;
+      // a big rock bedded in a slope meets the ground along a line no round footprint fits (the erratic shows
+      // only its crown on the uphill side): trace where its top actually meets the ground instead
+      if (rk.r > 2 && rk.hull) { this.bakeContactBig(rk, D, N, cell, str, spread * rk.r); continue; }
       const ext = (Rf + spread) * Math.max(rk.r, rk.r * rk.zs);
       const i0 = Math.max(0, Math.floor((rk.cx - ext + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((rk.cx + ext + WORLD) / cell));
       const j0 = Math.max(0, Math.floor((rk.cz - ext + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((rk.cz + ext + WORLD) / cell));
@@ -748,6 +763,37 @@ export class Rocks {
       }
     }
     this.contactTex.needsUpdate = true;
+  }
+  // contact shade for a big rock: mark the texels its top stands above the ground, then darken outward from
+  // that true outline (chamfer distance) over `spreadM` metres
+  bakeContactBig(rk, D, N, cell, str, spreadM) {
+    const ext = rk.r * Math.max(1, rk.zs || 1) * 1.2 + spreadM + 1;
+    const i0 = Math.max(0, Math.floor((rk.cx - ext + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((rk.cx + ext + WORLD) / cell));
+    const j0 = Math.max(0, Math.floor((rk.cz - ext + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((rk.cz + ext + WORLD) / cell));
+    const w = i1 - i0 + 1, h = j1 - j0 + 1, dist = new Float32Array(w * h), BIG = 1e6;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const x = -WORLD + (i0 + i + 0.5) * cell, z = -WORLD + (j0 + j + 0.5) * cell;
+      dist[j * w + i] = rockTopAt(rk, x, z) > groundAt(x, z) + 0.02 ? 0 : BIG;
+    }
+    const R2 = Math.SQRT2;
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const k = j * w + i; let d = dist[k];
+      if (i > 0) d = Math.min(d, dist[k - 1] + 1);
+      if (j > 0) { d = Math.min(d, dist[k - w] + 1); if (i > 0) d = Math.min(d, dist[k - w - 1] + R2); if (i < w - 1) d = Math.min(d, dist[k - w + 1] + R2); }
+      dist[k] = d;
+    }
+    for (let j = h - 1; j >= 0; j--) for (let i = w - 1; i >= 0; i--) {
+      const k = j * w + i; let d = dist[k];
+      if (i < w - 1) d = Math.min(d, dist[k + 1] + 1);
+      if (j < h - 1) { d = Math.min(d, dist[k + w] + 1); if (i < w - 1) d = Math.min(d, dist[k + w + 1] + R2); if (i > 0) d = Math.min(d, dist[k + w - 1] + R2); }
+      dist[k] = d;
+    }
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const dm = dist[j * w + i] * cell;
+      if (dm >= spreadM) continue;
+      const f = 1 - smoothstep(0, spreadM, dm), o = str * f * Math.sqrt(f), k = (j0 + j) * N + i0 + i;
+      if (o > D[k]) D[k] = o;
+    }
   }
 
   // ---- little nudges for rocks too big to lift ----

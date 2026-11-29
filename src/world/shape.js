@@ -352,6 +352,37 @@ export function trailNear(x, z, out = _tn) {
 }
 export const trailDist = (x, z) => trailNear(x, z).d;
 
+// Across the creek a fainter path climbs onto the Utah bench from the east end of the stepping stones, runs on
+// a little way and peters out in the sage. Only a worn mark on the ground (not benched, not part of TRAIL);
+// UTAH_PATH points carry `f`, how worn it is there (1 at the water, 0 where it gives out).
+export const UTAH_PATH = [];
+{
+  const C = [[22.4, 12.1], [24.6, 11.7], [27.4, 10.8], [30.4, 9.6], [33.4, 8.4], [36.4, 7.3], [39.4, 6.4], [42.4, 5.4], [45.6, 4.4]];
+  let s = 0;
+  for (let i = 0; i < C.length - 1; i++) {
+    const [ax, az] = C[i], [bx, bz] = C[i + 1], n = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.75);
+    for (let k = 0; k < n; k++) {
+      const x = ax + (bx - ax) * k / n, z = az + (bz - az) * k / n, q = UTAH_PATH[UTAH_PATH.length - 1];
+      if (q) s += Math.hypot(x - q.x, z - q.z);
+      UTAH_PATH.push({ x, z, s });
+    }
+  }
+  const L = s;
+  for (const p of UTAH_PATH) p.f = 1 - S(L * 0.3, L, p.s);
+}
+const _sn = { d: Infinity, f: 0, s: 0 };
+export function pathNear(x, z, out = _sn) {
+  out.d = Infinity; out.f = 0;
+  if (x < 19 || x > 49 || z < 1 || z > 16) return out;
+  for (let i = 0; i < UTAH_PATH.length - 1; i++) {
+    const a = UTAH_PATH[i], b = UTAH_PATH[i + 1], vx = b.x - a.x, vz = b.z - a.z;
+    const t = clamp(((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+    const d = Math.hypot(x - a.x - vx * t, z - a.z - vz * t);
+    if (d < out.d) { out.d = d; out.f = a.f + (b.f - a.f) * t; out.s = a.s + (b.s - a.s) * t; }
+  }
+  return out;
+}
+
 // Campsites: level clearings along the way where a camp pitches cleanly (the camp can still go on any
 // flat, dry spot). Each is levelled to the mean height of its ground, blending out over a few metres.
 export const CAMPSITES = [
@@ -372,8 +403,9 @@ export function campsiteAt(x, z, pad = 0) {
   return null;
 }
 
-// The granite erratic in the meadow west of the crossing: a glacial deposit twice the size of a house (rocks.js builds it)
-export const ERRATIC = { x: -24, z: 29, r: 10.4, h: 12.4 };
+// The granite erratic in the meadow west of the crossing: a glacial deposit four times the size of a house
+// (rocks.js builds it). Doubled on 11.07.26 and moved north-west so it clears Boulder Meadow, Gravel Bar and the trail.
+export const ERRATIC = { x: -30, z: 44, r: 20.8, h: 24.8 };
 
 const _trn = { d: 0, y: 0, s: 0, x: 0, z: 0 };
 export function terrainSample(x, z, bio = _bio) {
@@ -473,7 +505,10 @@ export function waterAt(x, z) {
   const w = waterLevel(z);
   return groundAt(x, z) < w ? w : -Infinity;
 }
-export function isWater(x, z, margin = 0) { return groundAt(x, z) < waterLevel(z) - margin; }
+// how far either side of the centreline the creek's water surface is drawn (water.js builds its mesh to this)
+export function waterExt(z) { return Math.min(streamHalfW(z) * 1.55 + 1.6, 14); }
+// below the creek's level and inside its channel: low ground off to the side isn't water just for lying low
+export function isWater(x, z, margin = 0) { return groundAt(x, z) < waterLevel(z) - margin && Math.abs(lateral(x, z)) < waterExt(z); }
 export function waterDepthAt(x, z) { return Math.max(0, waterLevel(z) - groundAt(x, z)); }
 
 // ---- GPU profile texture: row0 = center, level, halfW, speed; row1 = slope, depth, turb, curv ----

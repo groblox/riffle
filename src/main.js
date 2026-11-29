@@ -14,8 +14,9 @@ import { Particles } from './fx/particles.js';
 import { Leaves } from './fx/leaves.js';
 import { Fishes } from './critters/fish.js';
 import { Butterflies, Dragonflies } from './critters/bugs.js';
-import { Ravens, Dippers, Heron } from './critters/birds.js';
-import { Chipmunks, Lizards, Frogs, Grasshoppers } from './critters/ground.js';
+import { Ravens, Dippers, Heron, HAWK, KINGFISHER } from './critters/birds.js';
+import { Chipmunks, Lizards, Frogs, Grasshoppers, Deer, Snakes, GROUND_SQUIRREL, COTTONTAIL, WHIPTAIL, TOAD } from './critters/ground.js';
+import { Fishing } from './core/fishing.js';
 import { UnderRock } from './critters/under.js';
 import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
@@ -90,6 +91,7 @@ const ui = new UI(document.getElementById('ui'), {
   toggleCamp: () => app.camp && app.camp.toggle(),
   visitCamp: () => app.visitCamp(),
   setTool: (t) => app.interact && app.interact.setTool(t),
+  toggleFly: () => app.fishing && app.fishing.toggleFly(),
   whistle: () => app.interact && app.interact.whistle(),
 });
 app.ui = ui;
@@ -148,23 +150,33 @@ async function boot() {
   ui.setProgress(0.82, 'Waking the critters…');
   await tick();
   const ctx = { water: app.water, parts: app.parts, audio, onEvent: null };
-  app.fish = new Fishes(scene, ctx, 26);
+  app.fish = new Fishes(scene, ctx, 30);
   app.butterflies = new Butterflies(scene, ctx, app.veg.flowers, 16);
   app.dragonflies = new Dragonflies(scene, ctx, 15);
   app.ravens = new Ravens(scene, ctx, 2);
+  app.hawks = new Ravens(scene, ctx, 2, HAWK);
   app.dippers = new Dippers(scene, ctx, rockData, 3);
+  app.kingfishers = new Dippers(scene, ctx, rockData, 2, KINGFISHER);
   app.herons = [new Heron(scene, ctx, 2468, 66), new Heron(scene, ctx, 1357, -8)];
   app.chipmunks = new Chipmunks(scene, ctx, 8);
+  app.squirrels = new Chipmunks(scene, ctx, 5, GROUND_SQUIRREL);
+  app.cottontails = new Chipmunks(scene, ctx, 4, COTTONTAIL);
+  app.deer = new Deer(scene, ctx, 2);
   app.lizards = new Lizards(scene, ctx, rockData, 7);
+  app.whiptails = new Lizards(scene, ctx, rockData, 5, WHIPTAIL);
+  app.snakes = new Snakes(scene, ctx, 4);
   app.frogs = new Frogs(scene, ctx, 8);
+  app.toads = new Frogs(scene, ctx, 4, TOAD);
   app.hoppers = new Grasshoppers(scene, ctx);
   app.under = new UnderRock(scene, ctx);
-  app.critterList = [app.fish, app.butterflies, app.dragonflies, app.ravens, app.dippers, ...app.herons, app.chipmunks, app.lizards, app.frogs, app.under];
+  app.critterList = [app.fish, app.butterflies, app.dragonflies, app.ravens, app.hawks, app.dippers, app.kingfishers, ...app.herons, app.chipmunks, app.squirrels, app.cottontails, app.deer,
+    app.lizards, app.whiptails, app.snakes, app.frogs, app.toads, app.under];
 
   app.pipeline = new Pipeline(renderer);
   app.controls = new Controls(camera, canvas);
   const c0 = app.controls;
   app.interact = new Interaction(app);
+  app.fishing = new Fishing(app);
   app.camp = new Camp(scene, app);
   app.fossils = new Fossils(scene, app);
   app.fossils.seed(app.rocks.rocks, (r) => app.rocks.canCarry(r));
@@ -281,7 +293,7 @@ async function boot() {
         acc.mist -= 1;
         app.falls.footPoint(fp);
         // boiling white churn right at the impact
-        app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.25, y: fp.y + 0.02, z: fp.z + Math.random() * 0.35, vx: (Math.random() - 0.5) * 0.5, vy: 0.35 + Math.random() * 0.7, vz: 0.15 + Math.random() * 0.5, life: 0.9 + Math.random() * 0.6, size: 0.18, size1: 0.75, color: [0.95, 0.97, 1, 0.22], gravity: 0.6, drag: 1.6, shape: 3 });
+        app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.25, y: fp.y + 0.02, z: fp.z + Math.random() * 0.35, vx: (Math.random() - 0.5) * 0.5, vy: 0.25 + Math.random() * 0.5, vz: 0.15 + Math.random() * 0.5, life: 0.7 + Math.random() * 0.5, size: 0.14, size1: 0.45, color: [0.95, 0.97, 1, 0.14], gravity: 0.8, drag: 1.6, shape: 3 });
         // spray thrown up and out
         for (let k = 0; k < 2; k++) {
           app.falls.footPoint(fp);
@@ -290,7 +302,7 @@ async function boot() {
         // mist rolling downstream off the pool
         if (Math.random() < 0.35) {
           app.falls.footPoint(fp);
-          app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.6, y: fp.y + 0.15 + Math.random() * 0.3, z: fp.z + 0.3 + Math.random() * 0.6, vx: (Math.random() - 0.5) * 0.25, vy: 0.12 + Math.random() * 0.2, vz: 0.35 + Math.random() * 0.4, life: 3.5, size: 0.5, size1: 2.0, color: [0.92, 0.96, 1, 0.045], gravity: -0.02, drag: 0.6, shape: 3 });
+          app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.6, y: fp.y + 0.15 + Math.random() * 0.3, z: fp.z + 0.3 + Math.random() * 0.6, vx: (Math.random() - 0.5) * 0.25, vy: 0.12 + Math.random() * 0.2, vz: 0.35 + Math.random() * 0.4, life: 3.5, size: 0.5, size1: 1.8, color: [0.92, 0.96, 1, 0.026], gravity: -0.02, drag: 0.6, shape: 3 });
         }
         // drops tearing off the sides of the jets
         if (Math.random() < 0.6) {
@@ -402,14 +414,16 @@ async function boot() {
     app.veg.update(dt, camera.position);
     const cur = app.interact.cursor;
     app.fish.update(dt);
+    app.fishing.update(dt);
     app.butterflies.update(dt, c.smoothTarget);
     app.dragonflies.update(dt);
     app.ravens.update(dt);
+    app.hawks.update(dt);
     app.dippers.update(dt);
+    app.kingfishers.update(dt);
     for (const h of app.herons) h.update(dt, camera.position);
-    app.chipmunks.update(dt, cur);
-    app.lizards.update(dt, cur);
-    app.frogs.update(dt, cur);
+    for (const s of [app.chipmunks, app.squirrels, app.cottontails, app.lizards, app.whiptails, app.snakes, app.frogs, app.toads]) s.update(dt, cur);
+    app.deer.update(dt, cur, camera.position);
     app.hoppers.update(dt);
     app.under.update(dt);
     app.camp.update(dt);

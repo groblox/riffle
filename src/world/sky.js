@@ -50,18 +50,20 @@ void main(){
     vec3 cell = floor(sp);
     float s = hash13(cell);
     vec3 cp = fract(sp) - 0.5;
-    float star = smoothstep(0.996, 1.0, s) * smoothstep(0.35, 0.0, length(cp));
-    float tw = 0.6 + 0.4 * sin(uTime * (2.0 + s * 9.0) + s * 40.0);
+    // fewer stars than cells, and most of them faint: a handful of bright ones over a scatter of dim ones
+    float star = smoothstep(0.9976, 1.0, s) * smoothstep(0.35, 0.0, length(cp));
+    float mag = pow(hash13(cell + 3.0), 3.0);
+    float tw = 0.78 + 0.22 * sin(uTime * (2.0 + s * 9.0) + s * 40.0);
     vec3 starCol = mix(vec3(0.8, 0.85, 1.0), vec3(1.0, 0.85, 0.7), hash13(cell + 7.0));
     vec3 mwN = normalize(vec3(0.35, 0.25, 0.9));
     float band = exp(-pow(dot(dir, mwN) * 4.2, 2.0));
     vec2 mwuv = vec2(atan(dir.x, dir.z), dir.y) * 0.6;
     float mw = band * (texture2D(uNoise, mwuv * 0.8).r * 0.6 + texture2D(uNoise, mwuv * 2.5).g * 0.4);
     float dust = smoothstep(0.45, 0.75, texture2D(uNoise, mwuv * 1.7 + 0.3).r) * band;
-    vec3 night = starCol * star * tw * 3.0 + vec3(0.55, 0.58, 0.75) * mw * 0.11 * (1.0 - dust * 0.8);
+    vec3 night = starCol * star * tw * (0.3 + 2.9 * mag) + vec3(0.55, 0.58, 0.75) * mw * 0.11 * (1.0 - dust * 0.8);
     // fine star dust
-    float fine = smoothstep(0.985, 1.0, hash13(floor(dir * 1400.0))) * (0.3 + band);
-    night += vec3(0.7, 0.75, 0.9) * fine * 0.5;
+    float fine = smoothstep(0.993, 1.0, hash13(floor(dir * 1400.0))) * (0.3 + band);
+    night += vec3(0.7, 0.75, 0.9) * fine * 0.3;
     col += night * uNight * smoothstep(-0.05, 0.15, h) * (1.0 - uCloud);
   }
   // moon

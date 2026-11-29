@@ -3,7 +3,7 @@
 // depth-aware refraction / absorption, sun glints with shadows, flow-mapped detail and waterfall.
 import * as THREE from 'three';
 import {
-  PZ0, PZ1, WF_Z, WF_LEN, WF_DROP, streamCenter, streamHalfW, streamSlope, waterLevel, streamSpeed, groundAt, streamTurb, profileGLSL,
+  PZ0, PZ1, WF_Z, WF_LEN, WF_DROP, streamCenter, streamHalfW, streamSlope, waterLevel, streamSpeed, groundAt, streamTurb, profileGLSL, waterExt,
 } from './shape.js';
 import { U, fogGLSL } from '../core/env.js';
 import { sharedTextures } from '../gfx/textures.js';
@@ -520,8 +520,8 @@ export class Water {
     // the brink isn't a ruler line: shift the fall profile per lateral position
     const wob = (lat) => 0.14 * Math.sin(lat * 2.1 + 0.7) + 0.07 * Math.sin(lat * 4.7 + 1.9) + 0.03 * Math.sin(lat * 9.3);
     for (const zz of zs) {
-      const c = streamCenter(zz), hw = streamHalfW(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2);
-      const ext = Math.min(hw * 1.55 + 1.6, 14);
+      const c = streamCenter(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2);
+      const ext = waterExt(zz);
       const nearF = Math.exp(-(((zz - WF_Z) / 2.5) ** 2));
       for (let i = 0; i <= cols; i++) {
         const t = i / cols * 2 - 1;

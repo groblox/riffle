@@ -56,6 +56,7 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 | **F** | skip a stone toward the cursor |
 | **G** | plant a wildflower |
 | **B** | float a leaf boat downstream |
+| **L** | fly fishing: hold on the creek to load the rod and let go to cast (the bar's tick shows the power your aim needs). Click when a fish takes, or to mend a dragging line. Hold to reel, ease off when the line is tight, steer the rod (pointer left or right) against its runs, let go when it leaps, and click to net it. **K** swaps dry fly and nymph |
 | **Space** | whistle (the birds sometimes answer) |
 
 **Camp**
@@ -85,8 +86,9 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 | **Two fingers** | drag sideways or twist to orbit, drag up or down to tilt |
 | **Tap** | the same as a click; the name of whatever you tapped shows for a moment |
 | **Hold, then drag** | carry a small stone, or trail your hand through the water. Holding still shows what's under your finger |
-| **Buttons at the left** | skip a stone, plant a flower, float a leaf (tap one, then tap where), whistle, pitch a camp, fly to a campsite |
-| **Swipe** in the field guide | turn to the next or previous entry (the thumbnail strip above scrolls sideways; the ribbons below it switch sections) |
+| **Buttons at the left** | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite. **Hide** folds them away |
+| **Tap or swipe** in the field guide | turn a leaf: the right half forward, the left half back (the ribbons switch sections) |
+| **Flick** a discovery card | send it away, up or to the side |
 
 While pitching a camp, tap to move the ghost and use the **Rotate / Pitch here / Cancel** buttons. Sitting down brings up **Get up** (and **Sleep till dawn** in the tent at night). In photo mode, the faint eye at the top right brings the interface back. Phones and tablets start on Low quality, and the view widens when the phone is held upright.
 
@@ -109,9 +111,9 @@ The panel in the lower right sets the time of day, weather (clear, cloudy, rain)
 **The land.**
 
 - **Desert side (east):** red sand, slickrock, and terraced, cross-bedded sandstone mesas with desert varnish.
-- **Colorado side (west):** rises from an aspen meadow, past a house-sized granite erratic, to a granite mountain about 170 m above the creek. The spruce forest on its slopes thins to krummholz at timberline. Above that are alpine turf and scree, with snow in the gullies.
+- **Colorado side (west):** rises from an aspen meadow, past a granite erratic four times the size of a house, to a granite mountain about 170 m above the creek. The spruce forest on its slopes thins to krummholz at timberline. Above that are alpine turf and scree, with snow in the gullies.
 - **The tarn:** a small, clear lake in a cirque near the top of the mountain.
-- **The trail:** a faint footpath leaves the stepping stones and climbs to the tarn in traverses and switchbacks. It was laid out by a grade-limited path search, so no stretch is steeper than about 22%. Six level campsites sit along the way.
+- **The trail:** a faint footpath leaves the stepping stones and climbs to the tarn in traverses and switchbacks. It was laid out by a grade-limited path search, so no stretch is steeper than about 22%. Six level campsites sit along the way. On the Utah side a fainter path climbs from the stones onto the bench and peters out in the sage.
 
 **Seasons and weather.**
 

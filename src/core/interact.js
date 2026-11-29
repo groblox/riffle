@@ -9,7 +9,7 @@ import { rockTopAt } from '../world/rocks.js';
 import { TREE_IDS, FLOWER_IDS } from '../ui/guide.js';
 import { clamp } from '../noise.js';
 
-const TREE_LABEL = { aspen: 'Quaking Aspen', spruce: 'Engelmann Spruce', juniper: 'Utah Juniper', sage: 'Big Sagebrush', rabbit: 'Rubber Rabbitbrush', willow: 'Willow & Red-osier Dogwood' };
+const TREE_LABEL = { aspen: 'Quaking Aspen', spruce: 'Engelmann Spruce', juniper: 'Utah Juniper', sage: 'Big Sagebrush', rabbit: 'Rubber Rabbitbrush', willow: 'Willow & Red-osier Dogwood', oak: 'Gambel Oak' };
 const FLOWER_LABEL = ['Colorado Blue Columbine', 'Indian Paintbrush', 'Purple Aster', 'Blanketflower'];
 
 export class Interaction {
@@ -51,6 +51,7 @@ export class Interaction {
   setTool(t) {
     this.tool = this.tool === t ? null : t;
     this.app.ui.setTool(this.tool);
+    this.app.fishing.setOn(this.tool === 'fish');
   }
 
   // ---- ray helpers ----
@@ -98,6 +99,11 @@ export class Interaction {
         t.pick = { x: t.x, y: t.y + t.h * (small ? 0.5 : 0.62), z: t.z, r: small ? Math.max(0.6, t.r * 0.7) : t.r * 1.05, label: TREE_LABEL[t.kind], guide: TREE_IDS[t.kind], kind: 'tree', obj: t, lowPri: true };
       }
       list.push(t.pick);
+    }
+    for (const s of a.veg.shrubs) {
+      if (s.kind !== 'pear') continue;
+      if (!s.pick) s.pick = { x: s.x, y: s.y + 0.25, z: s.z, r: Math.max(0.35, s.r), label: 'Plains Prickly Pear', guide: 'pricklypear', kind: 'cactus', obj: s, lowPri: true };
+      list.push(s.pick);
     }
     for (const f of a.veg.flowers) {
       if (!f.pick) f.pick = { x: f.x, y: f.y + f.s * 0.7, z: f.z, r: 0.38, label: FLOWER_LABEL[f.type], guide: FLOWER_IDS[f.type], kind: 'flower', obj: f };
@@ -190,7 +196,7 @@ export class Interaction {
     if (cur.active && !cur.water) P[0].set(cur.x, cur.y, cur.z, a.controls.leftDown ? 1.4 : 0.85);
     else P[0].set(0, -1000, 0, 0);
     // hand in the water
-    if (this.dragging && !this.carrying && !this.press && !placing && !c.seat && c.leftDown && cur.active && cur.water && c.moved > 4 && (!touch || c.held)) {
+    if (this.dragging && !this.carrying && !this.press && !placing && this.tool !== 'fish' && !c.seat && c.leftDown && cur.active && cur.water && c.moved > 4 && (!touch || c.held)) {
       this.dragAcc += dt;
       if (this.dragAcc > 0.035) {
         this.dragAcc = 0;
@@ -231,6 +237,7 @@ export class Interaction {
       if (touch) { if (hit) this.pin = hit; } else a.camp.confirm();
       return;
     }
+    if (this.tool === 'fish') { a.fishing.click(hit); return; }
     if (this.tool && hit) { this.useTool(hit); return; }
     const p = this.pickObject(ray, hit ? hit.t + 0.5 : 800);
     if (touch) { this.tapPick = p; this.tapT = p ? 1.8 : 0.5; this.lastHoverT = 0; }
@@ -267,16 +274,17 @@ export class Interaction {
         break;
       case 'butterfly': a.butterflies.scare(p.x, p.z, 1.5); a.audio.play('pop', { x: p.x, y: p.y, z: p.z, gain: 0.25 }); break;
       case 'dragonfly': a.dragonflies.scare(p.x, p.z, 1.5); break;
-      case 'raven': a.ravens.poke(o); break;
-      case 'dipper': a.dippers.flyAway(o, true); break;
+      case 'raven': p.sys.poke(o); break;
+      case 'dipper': p.sys.flyAway(o, true); break;
       case 'heron': o.takeOff(); break;
-      case 'chipmunk': a.chipmunks.scare(p.x, p.z, 1); break;
-      case 'lizard': if (o.state === 'bask' && Math.random() < 0.5) { o.push = 1; } else a.lizards.scare(p.x, p.z, 1); break;
-      case 'frog': a.frogs.jump(o); break;
+      case 'chipmunk': case 'deer': case 'snake': p.sys.scare(p.x, p.z, 1); break;
+      case 'lizard': if (o.state === 'bask' && Math.random() < 0.5) { o.push = 1; } else p.sys.scare(p.x, p.z, 1); break;
+      case 'frog': p.sys.jump(o); break;
+      case 'cactus': a.audio.play('tick', { x: p.x, y: p.y, z: p.z, gain: 0.4 }); break;
       case 'tree': {
         a.veg.shakeTree(o, ['sage', 'rabbit'].includes(o.kind) ? 0.6 : 1);
         a.audio.play('rustle', { x: o.x, y: o.y + o.h * 0.6, z: o.z, gain: 1.0, size: o.kind === 'spruce' ? 0.7 : 1 });
-        const leafy = (o.kind === 'aspen' || o.kind === 'willow') && U.uSeason.value < 1.7;
+        const leafy = (o.kind === 'aspen' || o.kind === 'willow' || o.kind === 'oak') && U.uSeason.value < 1.7;
         const n = leafy ? 26 : o.kind === 'rabbit' ? 0 : 4;
         for (let i = 0; i < n; i++) {
           const ang = Math.random() * 6.28, rr = Math.random() * o.r;
@@ -364,6 +372,7 @@ export class Interaction {
     const a = this.app;
     this.press = null;
     if ((a.camp && a.camp.placing) || a.controls.seat) return;
+    if (this.tool === 'fish') { a.fishing.press(); return; }
     const p = this.pickObject(this.setRay(), 800);
     if (p && p.kind === 'rock' && a.rocks.canCarry(p.obj) && !p.obj.moving) this.press = p.obj;
   }
@@ -371,6 +380,7 @@ export class Interaction {
   pressUp() {
     const a = this.app;
     this.press = null;
+    if (this.tool === 'fish') a.fishing.release();
     if (this.carrying) { a.rocks.release(this.carrying); this.carrying = null; }
   }
 
@@ -420,6 +430,7 @@ export class Interaction {
     // a stone set on (or taken off) the lip re-splits the falls
     if (Math.abs(from.z - WF_Z) < 2.5 || Math.abs(rk.z - WF_Z) < 2.5) a.falls.rebuild();
     a.dippers.refreshPerches();
+    a.kingfishers.refreshPerches();
   }
 
   // a cloud of silt kicked up off the bed, drifting downstream
@@ -483,6 +494,7 @@ export class Interaction {
   whistle() {
     const a = this.app, f = a.controls.smoothTarget;
     a.audio.play('whistle', { gain: 0.6, wet: 0.5 });
+    a.ui.toast('<div class="t-n">You whistle</div><div class="t-l">listen for an answer</div>', 'small', 2200);
     setTimeout(() => {
       if (U.uNight.value < 0.5) {
         if (Math.random() < 0.6) a.audio.chickadee(f.x - 15 - Math.random() * 20, f.y + 6, f.z + (Math.random() - 0.5) * 30);
@@ -491,7 +503,7 @@ export class Interaction {
     }, 1400 + Math.random() * 900);
     // chipmunks near where you're looking sit up to listen
     const cur = this.cursor.active ? this.cursor : f;
-    for (const c of a.chipmunks.list) if (Math.hypot(c.x - cur.x, c.z - cur.z) < 25) { c.state = 'idle'; c.sit = 1; c.timer = 3; }
+    for (const c of [...a.chipmunks.list, ...a.squirrels.list]) if (Math.hypot(c.x - cur.x, c.z - cur.z) < 25) { c.state = 'idle'; c.sit = 1; c.timer = 3; }
   }
 
   // ---- stones ----
@@ -569,6 +581,8 @@ export class Interaction {
     const cur = this.cursor;
     switch (e.code) {
       case 'KeyF': this.throwStone(); break;
+      case 'KeyL': this.setTool('fish'); break;
+      case 'KeyK': if (this.tool === 'fish') a.fishing.toggleFly(); break;
       case 'KeyC': if (a.camp && !this.carrying) a.camp.toggle(); break;
       case 'KeyR': if (a.camp) a.camp.rotate(); break;
       case 'KeyX': if (a.camp) a.camp.packUp(); break;

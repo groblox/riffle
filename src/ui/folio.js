@@ -7,10 +7,11 @@ import fauna from './sketches/fauna.js';
 import insects from './sketches/insects.js';
 import flora from './sketches/flora.js';
 import fossils from './sketches/fossils.js';
+import more from './sketches/more.js';
 
-const SKETCH = { ...fauna, ...insects, ...flora, ...fossils };
-// a tall, narrow screen: the book lies flat (see the matching block in style.css), so no leaf swings
-const flat = () => { try { return matchMedia('(orientation: portrait) and (max-width: 900px)').matches; } catch { return false; } };
+const SKETCH = { ...fauna, ...insects, ...flora, ...fossils, ...more };
+// a phone or tablet held upright gets the desktop spread zoomed down to fit (see the matching block in style.css)
+const upright = () => { try { return matchMedia('(orientation: portrait) and (max-width: 900px)').matches; } catch { return false; } };
 const CATS = [
   { id: 'Fish', label: 'Fish' },
   { id: 'Birds', label: 'Birds' },
@@ -76,7 +77,7 @@ export class Folio {
               <div class="pg-sub">Riffle Creek &amp; the canyon country</div>
               <div class="pg-cat"></div>
               <div class="index"></div>
-              <div class="pg-foot"><span class="for-mouse"><kbd>A</kbd> <kbd>D</kbd> turn the leaves · click what you find in the world to record it</span><span class="for-touch">swipe the page to turn the leaves</span></div>
+              <div class="pg-foot"><span class="for-mouse"><kbd>A</kbd> <kbd>D</kbd> turn the leaves · click what you find in the world to record it</span><span class="for-touch">tap or swipe the page to turn the leaves</span></div>
               <i class="dogear"></i>
             </div>
           </div>
@@ -104,7 +105,13 @@ export class Folio {
       if (!sw || e.pointerType !== 'touch') return;
       const dx = e.clientX - sw.x, dy = e.clientY - sw.y, quick = performance.now() - sw.t < 600;
       sw = null;
-      if (quick && this.isOpen() && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) this.step(dx < 0 ? 1 : -1);
+      if (!quick || !this.isOpen()) return;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) this.step(dx < 0 ? 1 : -1, true);
+      // a tap on the page turns a leaf: the right half forward, the left half back (the sketches still pick entries)
+      else if (Math.hypot(dx, dy) < 12 && !e.target.closest('.cell, .tabs, .folio-close')) {
+        const r = this.folioEl.getBoundingClientRect();
+        this.step(e.clientX > r.left + r.width / 2 ? 1 : -1, true);
+      }
     });
     this.folioEl.addEventListener('pointercancel', () => { sw = null; });
     window.addEventListener('resize', () => this.fit());
@@ -136,13 +143,9 @@ export class Folio {
     });
   }
 
-  // lying flat, the strip's cells are sized so the last one in view is cut off: a plain sign that it scrolls
+  // upright on a phone the 760 px spread (and its ribbons) is zoomed down to the screen
   fit() {
-    const idx = this.$('.index');
-    if (!flat()) { idx.style.removeProperty('--cw'); return; }
-    const W = idx.clientWidth, target = innerWidth >= 600 ? 130 : 92, gap = 8;
-    const k = Math.max(2, Math.floor((W + gap) / (target + gap)));
-    idx.style.setProperty('--cw', idx.children.length <= k ? `${target}px` : `${(W - k * gap) / (k + 0.45)}px`);
+    this.folioEl.style.setProperty('--fz', upright() ? Math.min((innerWidth - 6) / 826, innerHeight * 0.86 / 490).toFixed(3) : '1');
   }
 
   // fully open and readable (not merely on its way)
@@ -161,21 +164,20 @@ export class Folio {
     this.timers = [];
     const cl = this.el.classList, sound = (s) => this.ui.cb.bookSound && this.ui.cb.bookSound(s);
     const at = (ms, fn) => this.timers.push(setTimeout(fn, ms));
-    const quick = flat(); // lying flat nothing swings, so there is nothing to wait for
     if (want) {
       this.render();
       let t = 0;
       // the cover comes up in about 0.3 s and is held still for half a second before it opens
-      if (!cl.contains('shown')) { cl.add('shown'); t = quick ? 0 : 600; }
-      if (!cl.contains('unclasp')) { at(t, () => cl.add('unclasp')); t += quick ? 0 : 200; }
-      if (!cl.contains('open')) { at(t, () => { cl.add('open'); sound('bookOpen'); }); t += quick ? 320 : 1050; }
+      if (!cl.contains('shown')) { cl.add('shown'); t = 600; }
+      if (!cl.contains('unclasp')) { at(t, () => cl.add('unclasp')); t += 200; }
+      if (!cl.contains('open')) { at(t, () => { cl.add('open'); sound('bookOpen'); }); t += 1050; }
       at(t, () => cl.add('ready'));
     } else {
       if (this.turning) this.turning.finish();
       cl.remove('ready');
       let t = 0;
-      if (cl.contains('open')) { cl.remove('open'); at(quick ? 0 : 380, () => sound('bookShut')); t = quick ? 200 : 760; }
-      if (cl.contains('unclasp')) { at(t, () => cl.remove('unclasp')); t += quick ? 0 : 240; }
+      if (cl.contains('open')) { cl.remove('open'); at(380, () => sound('bookShut')); t = 760; }
+      if (cl.contains('unclasp')) { at(t, () => cl.remove('unclasp')); t += 240; }
       at(t, () => cl.remove('shown'));
     }
   }
@@ -188,11 +190,12 @@ export class Folio {
     if (g) { this.cat = catOf(g).id; this.sel = id; }
   }
 
-  // next / previous entry, running on into the neighbouring category at either end
-  step(dir) {
+  // next / previous entry, running on into the neighbouring category at either end. A leaf turns when the
+  // category changes, or always when `turn` is set (a finger's tap or swipe)
+  step(dir, turn) {
     const i = ORDER.findIndex((g) => g.id === this.sel);
     const g = ORDER[(i + dir + ORDER.length) % ORDER.length];
-    if (catOf(g).id === this.cat) this.show(g.id, dir);
+    if (catOf(g).id === this.cat && !turn) this.show(g.id, dir);
     else this.go(() => { this.sel = g.id; this.cat = catOf(g).id; }, dir);
   }
   stepCat(dir) {
@@ -206,14 +209,14 @@ export class Folio {
     if (this.turning) this.turning.finish();
     this.sel = id;
     this.render();
-    this.swap(dir);
+    this.swap();
   }
 
-  // the study on the right page changes: a fade, or (lying flat) a short slide the way the page was moved
-  swap(dir = 0) {
+  // the study on the right page changes with a fade
+  swap() {
     const entry = this.$('.entry');
     entry.classList.remove('swap', 'swap-fwd', 'swap-back'); void entry.offsetWidth;
-    entry.classList.add(flat() && dir ? (dir > 0 ? 'swap-fwd' : 'swap-back') : 'swap');
+    entry.classList.add('swap');
     entry.scrollTop = 0;
   }
 
@@ -221,7 +224,6 @@ export class Folio {
   // in from the left carrying the earlier page
   go(change, dir) {
     if (this.turning) { this.turning.finish(); }
-    if (flat()) { change(); this.render(); this.swap(dir); this.ui.cb.pageSound && this.ui.cb.pageSound(); return; }
     const entry = this.$('.entry');
     const oldHTML = entry.innerHTML;
     change();
@@ -255,17 +257,24 @@ export class Folio {
 
   entryHTML(g) {
     const f = this.ui.found.has(g.id), m = this.meta[g.id];
-    const how = m ? (m.how === 'heard' ? 'heard' : m.how === 'found' ? 'found under a stone' : 'observed') : (g.heard ? 'heard' : 'observed');
+    const how = m ? (m.how === 'heard' ? 'heard' : m.how === 'found' ? 'found under a stone' : m.how === 'caught' ? 'caught on a fly' : 'observed') : (g.heard ? 'heard' : 'observed');
     return f ? `
       <div class="plate">${sketchSVG(g.id, 'big')}<i class="tape a"></i><i class="tape b"></i></div>
       <h3>${g.name}</h3>
       <div class="latin">${g.latin}</div>
       <p class="note">${g.fact}</p>
-      <div class="when">${how}${m && m.when ? ` · ${m.when}` : ''}</div>
+      <div class="when">${how}${m && m.when ? ` · ${m.when}` : ''}${this.best(g.id)}</div>
       <div class="stamp">${g.cat}</div>` : `
       <div class="plate empty"><div class="q">?</div></div>
       <h3 class="unk">${g.heard ? 'A sound of the canyon' : 'Not yet recorded'}</h3>
       <p class="note dim">${g.heard ? 'Something out there calls at certain hours. Listen, and note it down when you hear it.' : 'Somewhere along the creek. Keep your eyes open and ' + (this.ui.touch ? 'tap' : 'click') + ' what you find.'}</p>`;
+  }
+
+  // your biggest of this kind on the fly rod, if you've landed one
+  best(id) {
+    let b = {};
+    try { b = JSON.parse(this.ui.load('riffle.bestCatch') || '{}'); } catch { /* none yet */ }
+    return b[id] ? ` · best on the fly ${b[id]} cm` : '';
   }
 
   render(_turn, keepEntry) {
@@ -295,7 +304,7 @@ export class Folio {
         <span class="cn">${f ? g.name : g.heard ? 'listen…' : '· · ·'}</span>
       </button>`;
     }).join('');
-    // lying flat the index is a strip that scrolls sideways: it stays where it was, and the chosen one is kept in view
+    // the index keeps its scroll, and the chosen one is kept in view
     idx.dataset.cat = this.cat;
     this.fit();
     idx.scrollLeft = keep;

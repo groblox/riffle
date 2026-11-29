@@ -3,3 +3,12 @@ dist/
 .playwright-mcp/
 shots/
 *# Edit conflict*
+docs/sound-report.html
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
+Thumbs.db
+

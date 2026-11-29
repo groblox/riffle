@@ -113,7 +113,7 @@ export class AudioEngine {
       folioOpen: ['folio-open'], page: ['page-turn'],
       thudS: ['thud-small-1', 'thud-small-2'], thudL: ['thud-large-1', 'thud-large-2'], stoke: ['stoke-1', 'stoke-2'],
       raven: ['raven-1', 'raven-2'], frogTrill: ['frog-trill'], frogEep: ['frog-eep'], whistle: ['whistle'],
-      wren: ['wren'], chickadee: ['chickadee'], woodpecker: ['woodpecker'], owl: ['owl-toot'], coyote: ['coyote'],
+      wren: ['wren'], chickadee: ['chickadee'], woodpecker: ['woodpecker'], owl: ['owl-1', 'owl-2'], coyote: ['coyote'], hawk: ['hawk-1', 'hawk-2'],
     };
     for (const [key, names] of Object.entries(files)) {
       Promise.all(names.map((n) => fetch(base + n + '.mp3').then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
@@ -380,8 +380,7 @@ export class AudioEngine {
         break;
       }
       case 'raven': {
-        // rook caws dropped in pitch for a raven's depth
-        if (this.sample('raven', out, t, { rate: rand(0.76, 0.88), gain: 0.7, fade: 0.25 })) { this.heard('raven'); break; }
+        if (this.sample('raven', out, t, { rate: rand(0.95, 1.05), gain: 0.7, fade: 0.25 })) { this.heard('raven'); break; }
         const n = Math.random() < 0.5 ? 2 : 3;
         for (let i = 0; i < n; i++) {
           const tt = t + i * rand(0.38, 0.5);
@@ -394,6 +393,37 @@ export class AudioEngine {
           o1.connect(ws).connect(bp).connect(bp2).connect(g).connect(out); o1.start(tt); o1.stop(tt + 0.4);
         }
         this.heard('raven');
+        break;
+      }
+      case 'hawk': {
+        // the red-tail's long, hoarse scream, falling away
+        if (!this.sample('hawk', out, t, { rate: rand(0.96, 1.04), gain: 0.8, fade: 0.3 })) {
+          const o1 = ctx.createOscillator(); o1.type = 'sawtooth';
+          o1.frequency.setValueAtTime(3000, t); o1.frequency.exponentialRampToValueAtTime(1900, t + 1.6);
+          const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 1.2;
+          const g = ctx.createGain(); this.env(g.gain, t, 0.08, 0.16, 1.6);
+          o1.connect(bp).connect(g).connect(out); o1.start(t); o1.stop(t + 1.8);
+          this.burst(out, t, 1.6, 0.08, 'bandpass', 2600, 1.5, 1900);
+        }
+        this.heard('hawk');
+        break;
+      }
+      case 'rattle': {
+        // a kingfisher's dry, wooden rattle
+        const n = Math.floor(rand(14, 22));
+        for (let i = 0; i < n; i++) this.burst(out, t + i * rand(0.038, 0.046), 0.018, 0.22 * (1 - i / n * 0.4), 'bandpass', rand(2900, 3500), 4);
+        break;
+      }
+      case 'toad': {
+        // Woodhouse's toad: a nasal, buzzing "waaah" a second or two long
+        const d = rand(1.2, 2.0), f0 = rand(210, 250);
+        const o1 = ctx.createOscillator(); o1.type = 'sawtooth';
+        o1.frequency.setValueAtTime(f0 * 0.9, t); o1.frequency.linearRampToValueAtTime(f0, t + 0.2); o1.frequency.linearRampToValueAtTime(f0 * 0.85, t + d);
+        const am = ctx.createOscillator(); am.frequency.value = rand(28, 36); const ag = ctx.createGain(); ag.gain.value = 0.5;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1300; bp.Q.value = 1.6;
+        const trem = ctx.createGain(); trem.gain.value = 0.5; am.connect(ag).connect(trem.gain);
+        const g = ctx.createGain(); this.env(g.gain, t, 0.12, 0.3, d);
+        o1.connect(bp).connect(trem).connect(g).connect(out); o1.start(t); am.start(t); o1.stop(t + d + 0.2); am.stop(t + d + 0.2);
         break;
       }
       case 'heron': {
@@ -513,12 +543,7 @@ export class AudioEngine {
     this.heard('woodpecker');
   }
   owl(x, y, z) {
-    if (this.samples && this.samples.owl) {
-      // a run of toots, slowing and sinking a little
-      const n = Math.floor(rand(4, 8)); let d = 0, r = rand(0.92, 1.05);
-      for (let i = 0; i < n; i++) { this.voice('owl', x, y, z, { ref: 40, roll: 0.7, gain: 1.1, wet: 0.6, rate: r, delay: d, fade: 0.1 }); d += rand(0.5, 0.75) + i * 0.04; r *= 0.985; }
-      this.heard('owl'); return;
-    }
+    if (this.voice('owl', x, y, z, { ref: 40, roll: 0.7, gain: 1.0, wet: 0.6, rate: rand(0.97, 1.03), fade: 0.3 })) { this.heard('owl'); return; }
     const sp = this.spatial(x, y, z, 40, 0.7);
     const out = this.out(sp.pan, 0.9 * sp.g, 0.6);
     const t = this.ctx.currentTime + 0.05;
@@ -545,6 +570,29 @@ export class AudioEngine {
       }
     }
     this.heard('coyote');
+  }
+  // a bull elk bugling across the valley in the autumn rut: a rising whistle that holds, breaks, then a few grunts
+  elk(x, y, z) {
+    const sp = this.spatial(x, y, z, 70, 0.6);
+    const out = this.out(sp.pan, 0.5 * sp.g, 0.85);
+    const ctx = this.ctx, t = ctx.currentTime + 0.05, top = rand(1300, 1600);
+    for (const [k, a] of [[1, 0.16], [2, 0.04], [0.5, 0.05]]) {
+      const o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(330 * k, t); o.frequency.exponentialRampToValueAtTime(top * k, t + 0.9);
+      o.frequency.setValueAtTime(top * k, t + 2.0); o.frequency.exponentialRampToValueAtTime(top * 0.55 * k, t + 2.6);
+      const vib = ctx.createOscillator(); vib.frequency.value = 6; const vg = ctx.createGain(); vg.gain.value = 14 * k; vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain(); this.env(g.gain, t, 0.5, a, 2.2);
+      o.connect(g).connect(out); o.start(t); vib.start(t); o.stop(t + 2.9); vib.stop(t + 2.9);
+    }
+    this.burst(out, t, 2.4, 0.03, 'bandpass', 1400, 1.2, 900, this.pink); // breath through the whistle
+    for (let i = 0; i < 3; i++) {
+      const tt = t + 3.0 + i * rand(0.45, 0.6);
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(rand(95, 120), tt); o.frequency.linearRampToValueAtTime(70, tt + 0.25);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
+      const g = ctx.createGain(); this.env(g.gain, tt, 0.02, 0.25, 0.25);
+      o.connect(lp).connect(g).connect(out); o.start(tt); o.stop(tt + 0.35);
+    }
+    this.heard('elk');
   }
   cricket(pan, gain, rate) {
     const out = this.out(pan, gain, 0.2, this.ambBus);
@@ -640,7 +688,7 @@ export class AudioEngine {
       this.amb.bed = { g, p, w: 1, wT: 1, next: 0, take: 0 };
     }
     this.cricketAcc = 0; this.dripAcc = 0;
-    this.next = { wren: rand(6, 20), chick: rand(4, 15), wood: rand(20, 50), owl: rand(10, 40), coyote: rand(40, 120), thunder: rand(15, 40) };
+    this.next = { wren: rand(6, 20), chick: rand(4, 15), wood: rand(20, 50), owl: rand(10, 40), coyote: rand(40, 120), elk: rand(30, 90), thunder: rand(15, 40) };
     this.crickets = Array.from({ length: 5 }, () => ({ pan: rand(-0.9, 0.9), gain: rand(0.25, 0.7), period: rand(0.45, 0.7), acc: Math.random() }));
   }
 
@@ -845,10 +893,13 @@ export class AudioEngine {
     const nx = this.next;
     for (const key in nx) nx[key] -= dt;
     const L2 = st.focus;
-    if (nx.wren < 0) { nx.wren = rand(25, 70); if (day > 0.6 && st.rain < 0.4) this.canyonWren(L2.x + rand(40, 70), L2.y + rand(15, 35), L2.z + rand(-40, 40)); }
-    if (nx.chick < 0) { nx.chick = rand(15, 45); if (day > 0.6 && st.rain < 0.4) this.chickadee(L2.x - rand(15, 40), L2.y + 6, L2.z + rand(-30, 30)); }
-    if (nx.wood < 0) { nx.wood = rand(40, 100); if (day > 0.6) this.woodpecker(L2.x - rand(20, 50), L2.y + 8, L2.z + rand(-40, 40)); }
-    if (nx.owl < 0) { nx.owl = rand(30, 80); if (st.night > 0.6) this.owl(L2.x - rand(30, 60), L2.y + 15, L2.z + rand(-50, 50)); }
+    // (the birds' gaps are stretched by 1 / 0.3: 40% fewer calls, then half as many again)
+    if (nx.wren < 0) { nx.wren = rand(25, 70) / 0.3; if (day > 0.6 && st.rain < 0.4) this.canyonWren(L2.x + rand(40, 70), L2.y + rand(15, 35), L2.z + rand(-40, 40)); }
+    if (nx.chick < 0) { nx.chick = rand(15, 45) / 0.3; if (day > 0.6 && st.rain < 0.4) this.chickadee(L2.x - rand(15, 40), L2.y + 6, L2.z + rand(-30, 30)); }
+    if (nx.wood < 0) { nx.wood = rand(40, 100) / 0.3; if (day > 0.6) this.woodpecker(L2.x - rand(20, 50), L2.y + 8, L2.z + rand(-40, 40)); }
+    if (nx.owl < 0) { nx.owl = rand(30, 80) / 0.3; if (st.night > 0.6) this.owl(L2.x - rand(30, 60), L2.y + 15, L2.z + rand(-50, 50)); }
+    // elk bugle only in the autumn rut, from dusk through the night to dawn
+    if (nx.elk < 0) { nx.elk = rand(80, 180); if (st.season > 0.6 && st.season < 1.4 && st.night > 0.25) this.elk(L2.x - rand(50, 110), L2.y + 20, L2.z + rand(-80, 80)); }
     if (nx.coyote < 0) { nx.coyote = rand(90, 220); if (st.night > 0.7) this.coyotes(L2.x + rand(60, 140), L2.y + 30, L2.z + rand(-100, 100)); }
     if (nx.thunder < 0) { nx.thunder = rand(18, 45); if (st.rain > 0.6) { this.play('thunder', { gain: 0.8, wet: 0.5 }); if (st.onThunder) st.onThunder(); } }
 

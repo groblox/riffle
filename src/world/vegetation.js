@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RNG, Simplex, clamp, smoothstep } from '../noise.js';
 import {
-  groundAt, waterLevel, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, WF_Z, WF_LEN, trailNear, campsiteAt, inLake, outcropBand,
+  groundAt, waterLevel, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, WF_Z, WF_LEN, trailNear, pathNear, campsiteAt, inLake, outcropBand,
 } from './shape.js';
 import { U, commonGLSL, patchMaterial, contactGLSL } from '../core/env.js';
 import {
@@ -263,6 +263,7 @@ function buildShrub(seed, kind) {
   if (kind === 'willow') { R = 1.3; Hh = 2.6; n = 60; cs = 0.75; }
   if (kind === 'rabbit') { R = 0.6; Hh = 0.8; n = 22; cs = 0.45; }
   if (kind === 'sage') { R = 0.75; Hh = 0.85; n = 26; cs = 0.48; }
+  if (kind === 'oak') { R = 1.1; Hh = 1.9; n = 50; cs = 0.6; }
   if (kind === 'willow') {
     for (let s = 0; s < 9; s++) {
       const a = rng.range(0, 6.28), sp = rng.range(0.2, 0.6);
@@ -844,10 +845,14 @@ export class Vegetation {
 
   buildRockIndex() {
     this.rockGrid = new Map();
+    // a rock goes in every cell its footprint reaches (the erratic spans several), so a tree can't take root on it
     for (const r of this.rocks) {
-      const k = `${Math.floor(r.x / 6)},${Math.floor(r.z / 6)}`;
-      if (!this.rockGrid.has(k)) this.rockGrid.set(k, []);
-      this.rockGrid.get(k).push(r);
+      const e = Math.max(0, r.r - 4);
+      for (let i = Math.floor((r.x - e) / 6); i <= Math.floor((r.x + e) / 6); i++) for (let j = Math.floor((r.z - e) / 6); j <= Math.floor((r.z + e) / 6); j++) {
+        const k = `${i},${j}`;
+        if (!this.rockGrid.has(k)) this.rockGrid.set(k, []);
+        this.rockGrid.get(k).push(r);
+      }
     }
   }
   // within a rock's footprint (k scales its radius: grass tufts may lean against the stone)
@@ -879,6 +884,8 @@ export class Vegetation {
       const w = test({ x, z, g, above, n, b, u, rng });
       if (w <= 0 || rng.next() > w) continue;
       if (trailNear(x, z).d < (opts.trailPad ?? 1.6) || campsiteAt(x, z, opts.trailPad ?? 1.6)) continue;
+      const sp = pathNear(x, z);
+      if (sp.d < (opts.trailPad ?? 1.6) * sp.f) continue;
       if (opts.rockPad !== undefined && this.nearRock(x, z, opts.rockPad)) continue;
       if (opts.spacing && out.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < opts.spacing ** 2)) continue;
       out.push({ x, z, y: g, n, b, u });
@@ -931,10 +938,10 @@ export class Vegetation {
     const rng = this.rng;
     const grove = (x, z) => noise.fbm2(x * 0.018, z * 0.018, 3);
     // Aspens: groves (clones) on the forest side & meadow edges
-    const aspens = this.scatter(Math.round(230 * this.quality + 40), ({ x, z, g, n, b, u, above }) => {
+    const aspens = this.scatter(Math.round(380 * this.quality + 60), ({ x, z, g, n, b, u, above }) => {
       if (n.y < 0.82 || u < 1.9 || above < 0.5) return 0;
       const gv = grove(x, z);
-      return (b.forest * 0.9 + 0.12) * smoothstep(0.0, 0.25, gv) * (1 - b.canyon) * (1 - b.arid) * (1 - smoothstep(26, 48, g));
+      return (b.forest * 0.9 + 0.12) * smoothstep(-0.1, 0.22, gv) * (1 - b.canyon) * (1 - b.arid) * (1 - smoothstep(26, 48, g));
     }, { rockPad: 0.8, spacing: 2.6 });
     const aspenTex = makeLeafClusterTexture('aspen', 11);
     this.makeTreeSet('aspen', [buildAspen.bind(null, 1), buildAspen.bind(null, 2), buildAspen.bind(null, 3), buildAspen.bind(null, 4)], aspens, {
@@ -994,6 +1001,9 @@ export class Vegetation {
         test: ({ n, b, u }) => (n.y < 0.8 || u < 2.2) ? 0 : (b.canyon * 0.4 + b.arid * 0.6 + (1 - b.forest) * 0.12) },
       { kind: 'willow', count: 170, tex: makeLeafClusterTexture('willow', 43), colors: { sA: [0.18, 0.32, 0.08], sB: [0.3, 0.4, 0.12], aA: [0.85, 0.5, 0.08], aB: [0.92, 0.72, 0.2] },
         test: ({ n, b, u, above }) => (n.y < 0.75 || u < 1.25 || u > 3.2 - b.arid * 0.9 || above > 2.2) ? 0 : 1, deciduous: true },
+      // Gambel oak: dense clumps on the dry slopes between the sage and the forest, rusty red in autumn
+      { kind: 'oak', count: 170, tex: makeLeafClusterTexture('aspen', 44), colors: { sA: [0.14, 0.24, 0.07], sB: [0.24, 0.32, 0.1], aA: [0.5, 0.18, 0.05], aB: [0.72, 0.36, 0.1] },
+        test: ({ n, b, u }) => (n.y < 0.78 || u < 2.6) ? 0 : (b.canyon * 0.45 + b.forest * 0.25) * (1 - b.arid * 0.8), deciduous: true },
     ];
     const rng = this.rng;
     for (const set of sets) {
@@ -1118,6 +1128,8 @@ export class Vegetation {
       // the trail: a thinly grassed tread in the middle, grass closing in at the edges
       const td = trailNear(x, z).d;
       if (td < 0.8 && rng.next() > 0.3 + smoothstep(0.2, 0.8, td) * 0.7) continue;
+      const sp = pathNear(x, z);
+      if (sp.d < 0.7 && rng.next() < sp.f * 0.6 * (1 - smoothstep(0.15, 0.7, sp.d))) continue;
       if (this.nearRock(x, z, 0, 0.8)) continue;
       const c = getChunk(x, z);
       const tall = b.riparian;

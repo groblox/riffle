@@ -27,6 +27,7 @@ const ICONS = {
   flower: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="2"/><path d="M12 6c-.4-2.6 2.4-3.6 3.3-1.6.9 2-1.3 3.2-1.3 3.2s2.4-.4 2.5 1.8c.1 2.2-2.6 2-3.3.7M12 6c.4-2.6-2.4-3.6-3.3-1.6-.9 2 1.3 3.2 1.3 3.2s-2.4-.4-2.5 1.8c-.1 2.2 2.6 2 3.3.7M12 10.5V21M12 16c-2.5-2.2-5-1.8-6-.5 2 1.4 4 1.6 6 .5zM12 18c2-2 4.5-2 5.5-.8-2 1.4-3.8 1.6-5.5.8z"/></svg>',
   boat: '<svg viewBox="0 0 24 24"><path d="M5 13.5c4-6.5 10-8 14-8-.5 4-2.5 9-9.5 10.5z"/><path d="M8.5 14.5l7-6"/><path d="M2.5 19c2.2 1.2 4.3 1.2 6.5 0s4.3-1.2 6.5 0 4.3 1.2 6.5 0"/></svg>',
   whistle: '<svg viewBox="0 0 24 24"><path d="M4.5 13.5c0-3.2 2.6-5.5 5.6-5.5 2 0 3.5.9 4.4 2.1L20 8l1 2.6-5 2.2c0 3.4-2.6 5.7-5.7 5.7-3.2 0-5.8-2-5.8-5z"/><circle cx="10.2" cy="13.3" r="1.5"/><path d="M15.5 4.5l1.2-1.6M18.5 6l1.8-1"/></svg>',
+  rod: '<svg viewBox="0 0 24 24"><path d="M3.5 20.5L19 4"/><path d="M19 4c1.5 4 1.5 9-1.5 13.5"/><path d="M17.5 17.5c-.6 1.6-2.2 2.4-3.4 1.5"/><circle cx="6.2" cy="17.8" r="1.6"/></svg>',
   eye: '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 
@@ -108,15 +109,15 @@ export class UI {
             <div class="sep"></div>
             <div class="row slider-row">
               <button class="ib mute" title="Mute everything (M)">${ICONS.sound}</button><span class="name">Effects</span>
-              <input type="range" class="vol" min="0" max="1" step="0.01" value="0.9"><span class="val vol-val">90</span>
+              <input type="range" class="vol" min="0" max="1" step="0.01" value="0.7"><span class="val vol-val">70</span>
             </div>
             <div class="row slider-row">
               <span class="lbl" title="The creek and the falls">${ICONS.water}</span><span class="name">River</span>
-              <input type="range" class="wvol" min="0" max="1" step="0.01" value="0.9"><span class="val wvol-val">90</span>
+              <input type="range" class="wvol" min="0" max="1" step="0.01" value="0.7"><span class="val wvol-val">70</span>
             </div>
             <div class="row slider-row">
               <button class="ib music on" title="Music on / off (N)">${ICONS.music}</button><span class="name">Music</span>
-              <input type="range" class="mvol" min="0" max="1" step="0.01" value="0.3"><span class="val mvol-val">30</span>
+              <input type="range" class="mvol" min="0" max="1" step="0.01" value="0.7"><span class="val mvol-val">70</span>
               <button class="ib skip" title="Next piece of music">${ICONS.skip}</button>
             </div>
             <div class="sep"></div>
@@ -124,6 +125,7 @@ export class UI {
               <div class="seg quality" title="Graphics quality">
                 <button data-q="0">Low</button><button data-q="1" class="on">High</button><button data-q="2">Ultra</button>
               </div>
+              <button class="ib fish-d" title="Fly fishing (L)">${ICONS.rod}</button>
               <button class="ib camp" title="Pitch a camp (C)">${ICONS.tent}</button>
               <button class="ib visit" title="Fly to a campsite (V)">${ICONS.pin}</button>
               <button class="ib photo" title="Hide interface (H)">${ICONS.camera}</button>
@@ -136,15 +138,22 @@ export class UI {
           <div class="hint"><b>Two fingers</b> turn and tilt the view</div>
           <div class="hint"><b>Tap</b> creatures, trees, flowers, rocks, water</div>
           <div class="hint"><b>Hold</b>, then drag, to carry a stone or trail a hand</div>
-          <div class="hint"><b>Buttons</b> at the left: skip a stone, plant, float a leaf, whistle, camp, fly to a campsite</div>
+          <div class="hint"><b>Buttons</b> at the left: skip a stone, plant, float a leaf, fish, whistle, camp, fly to a campsite</div>
         </div>
         <div class="tray">
-          <button class="tb" data-tool="stone" aria-label="Skip a stone">${ICONS.stone}</button>
-          <button class="tb" data-tool="flower" aria-label="Plant a flower">${ICONS.flower}</button>
-          <button class="tb" data-tool="leaf" aria-label="Float a leaf boat">${ICONS.boat}</button>
-          <button class="tb whistle" aria-label="Whistle">${ICONS.whistle}</button>
-          <button class="tb camp-t" aria-label="Pitch a camp">${ICONS.tent}</button>
-          <button class="tb visit-t" aria-label="Fly to a campsite">${ICONS.pin}</button>
+          <button class="tb" data-tool="stone">${ICONS.stone}<span>Skip a stone</span></button>
+          <button class="tb" data-tool="flower">${ICONS.flower}<span>Plant</span></button>
+          <button class="tb" data-tool="leaf">${ICONS.boat}<span>Leaf boat</span></button>
+          <button class="tb" data-tool="fish">${ICONS.rod}<span>Fish</span></button>
+          <button class="tb whistle">${ICONS.whistle}<span>Whistle</span></button>
+          <button class="tb camp-t">${ICONS.tent}<span>Camp</span></button>
+          <button class="tb visit-t">${ICONS.pin}<span>Campsites</span></button>
+          <button class="tb fold-t" aria-expanded="true">${ICONS.chevron}<span>Hide</span></button>
+        </div>
+        <div class="fish-hud glass">
+          <div class="fh-row"><div class="fh-t"></div><button class="fh-fly" type="button" title="Change the fly (K)"></button></div>
+          <div class="fh-bar"><i></i><b></b></div>
+          <div class="fh-steer"><span class="fh-run"></span><i class="fh-rod"></i></div>
         </div>
         <div class="tool-chip glass"></div>
         <div class="ctx"></div>
@@ -156,6 +165,7 @@ export class UI {
           <div class="hint"><kbd>Drag</kbd> through water to trail your hand</div>
           <div class="hint"><kbd>Drag</kbd> a small stone to carry, stack or throw it · <kbd>Click</kbd> one to turn it over</div>
           <div class="hint"><kbd>F</kbd> skip a stone · <kbd>G</kbd> plant a flower · <kbd>B</kbd> float a leaf</div>
+          <div class="hint"><kbd>L</kbd> fly fishing</div>
           <div class="hint"><kbd>C</kbd> pitch a camp · <kbd>R</kbd> rotate it · <kbd>X</kbd> pack it up · <kbd>V</kbd> fly to a campsite</div>
           <div class="hint"><kbd>Space</kbd> whistle · <kbd>H</kbd> hide UI · <kbd>?</kbd> hints</div>
         </div>
@@ -191,14 +201,15 @@ export class UI {
 
   setTool(t) {
     this.root.querySelectorAll('.tray [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+    this.$('.fish-d').classList.toggle('on', t === 'fish');
     const chip = this.$('.tool-chip');
-    if (t) {
+    if (t && t !== 'fish') { // (fishing has its own readout)
       const r = this.$(`.tray [data-tool="${t}"]`).getBoundingClientRect();
       chip.textContent = TOOLS[t];
-      chip.style.top = `${r.top + r.height / 2}px`;
-      this.tool = t;
-    } else this.tool = null;
-    chip.classList.toggle('on', !!t);
+      chip.style.top = `${r.top + r.height / 2}px`; chip.style.left = `${r.right + 10}px`;
+    }
+    this.tool = t || null;
+    chip.classList.toggle('on', !!t && t !== 'fish');
   }
 
   // the context bar: buttons for whatever you're in the middle of (pitching a camp, sitting by the fire),
@@ -249,7 +260,8 @@ export class UI {
     this.root.querySelectorAll('.season button').forEach((b) => b.addEventListener('click', () => { this.setSeg('.season', b); cb.setSeason(parseFloat(b.dataset.s)); }));
     this.root.querySelectorAll('.quality button').forEach((b) => b.addEventListener('click', () => { this.setSeg('.quality', b); cb.setQuality(parseInt(b.dataset.q, 10)); }));
     const wind = this.$('.wind'); wind.addEventListener('input', () => cb.setWind(parseFloat(wind.value)));
-    // the three levels (effects, river, music), remembered between visits
+    // the three levels (effects, river, music), remembered between visits. Each slider starts at 70, which plays
+    // at the owner's preferred mix (effects 94, river 36, music 15 on the old scale), hence the factors below
     const level = (sel, key, set, max = 1) => {
       const el = this.$(sel), out = this.$(`${sel}-val`);
       const saved = parseFloat(this.load(key));
@@ -258,9 +270,9 @@ export class UI {
       el.addEventListener('input', () => { apply(); this.save(key, el.value); });
       apply();
     };
-    level('.vol', 'riffle.vol', (v) => cb.setVolume(v));
-    level('.mvol', 'riffle.musicVol', (v) => cb.setMusicVolume(v));
-    level('.wvol', 'riffle.waterVol', (v) => cb.setWaterVolume(v));
+    level('.vol', 'riffle.fxLevel', (v) => cb.setVolume(v * 0.94 / 0.7));
+    level('.mvol', 'riffle.musicLevel', (v) => cb.setMusicVolume(v * 0.15 / 0.7));
+    level('.wvol', 'riffle.riverLevel', (v) => cb.setWaterVolume(v * 0.36 / 0.7));
     // the panel folds down to its header (remembered too)
     const dock = this.$('.dock');
     const fold = (on) => {
@@ -282,6 +294,17 @@ export class UI {
     // the touch tray
     this.root.querySelectorAll('.tray [data-tool]').forEach((b) => b.addEventListener('click', () => cb.setTool && cb.setTool(b.dataset.tool)));
     this.$('.tray .whistle').addEventListener('click', () => cb.whistle && cb.whistle());
+    this.$('.fish-d').addEventListener('click', () => cb.setTool && cb.setTool('fish'));
+    this.$('.fh-fly').addEventListener('click', () => cb.toggleFly && cb.toggleFly());
+    // the tray folds down to its last button (remembered)
+    const tray = this.$('.tray'), foldTray = (on) => {
+      tray.classList.toggle('folded', on);
+      this.$('.fold-t span').textContent = on ? 'Tools' : 'Hide';
+      this.$('.fold-t').setAttribute('aria-expanded', String(!on));
+      this.save('riffle.trayFolded', on ? '1' : '0');
+    };
+    foldTray(this.load('riffle.trayFolded') === '1');
+    this.$('.fold-t').addEventListener('click', () => foldTray(!tray.classList.contains('folded')));
     this.$('.tray .camp-t').addEventListener('click', () => cb.toggleCamp && cb.toggleCamp());
     for (const b of [this.$('.visit'), this.$('.tray .visit-t')]) b.addEventListener('click', () => cb.visitCamp && cb.visitCamp());
     this.$('.tool-chip').addEventListener('click', () => this.tool && cb.setTool && cb.setTool(this.tool));
@@ -363,7 +386,7 @@ export class UI {
     this.found.add(id);
     this.save('riffle.found', JSON.stringify([...this.found]));
     this.folio.record(id, how, this.clockStr);
-    this.discQueue.push(`${sketchSVG(id, 'toast-sk')}<div class="t-k">${how === 'heard' ? 'Heard' : 'New'} · ${e.cat} <span class="t-c">${this.found.size}/${GUIDE.length}</span></div><div class="t-n">${e.name}</div><div class="t-l">${e.latin}</div><div class="t-f">${e.fact}</div>`);
+    this.discQueue.push(`${sketchSVG(id, 'toast-sk')}<div class="t-k">${how === 'heard' ? 'Heard' : how === 'caught' ? 'Caught' : 'New'} · ${e.cat} <span class="t-c">${this.found.size}/${GUIDE.length}</span></div><div class="t-n">${e.name}</div><div class="t-l">${e.latin}</div><div class="t-f">${e.fact}</div>`);
     this.pumpDiscoveries();
     this.renderGuide();
     this.$('.guide-btn').classList.add('pulse');
@@ -379,10 +402,31 @@ export class UI {
     el.innerHTML = this.discQueue.shift();
     this.disc.appendChild(el);
     requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
-    setTimeout(() => {
-      el.classList.remove('in'); el.classList.add('out');
-      setTimeout(() => { el.remove(); this.discBusy = false; this.pumpDiscoveries(); }, 700);
-    }, 6500);
+    let gone = false;
+    const done = (ms) => { if (gone) return; gone = true; clearTimeout(timer); setTimeout(() => { el.remove(); this.discBusy = false; this.pumpDiscoveries(); }, ms); };
+    const timer = setTimeout(() => { el.classList.remove('in'); el.classList.add('out'); done(700); }, 6500);
+    // flick it away: up, or off to either side
+    let p = null;
+    el.addEventListener('pointerdown', (e) => { p = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); el.style.transition = 'none'; });
+    el.addEventListener('pointermove', (e) => {
+      if (!p) return;
+      const dx = e.clientX - p.x, dy = Math.min(0, e.clientY - p.y);
+      el.style.transform = `translate(${dx}px, ${dy}px)`;
+      el.style.opacity = String(1 - Math.min(0.7, Math.hypot(dx, dy) / 250));
+    });
+    const up = (e) => {
+      if (!p) return;
+      const dx = e.clientX - p.x, dy = Math.min(0, e.clientY - p.y);
+      p = null;
+      el.style.transition = 'transform .25s ease-out, opacity .25s ease-out';
+      if (Math.abs(dx) > 60 || dy < -40) {
+        const k = 400 / (Math.hypot(dx, dy) || 1);
+        el.style.transform = `translate(${dx * k}px, ${dy * k}px)`; el.style.opacity = '0';
+        done(260);
+      } else { el.style.transform = ''; el.style.opacity = ''; }
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
   }
 
   renderGuide() {
@@ -394,8 +438,36 @@ export class UI {
     if (open === this.folio.want) return;
     this.folio.setOpen(open);
     document.body.classList.toggle('guide-open', open);
+    if (open && this.touch && innerHeight > innerWidth && innerWidth < 900) this.toast('Turn your phone sideways for a bigger book', 'small', 2600);
     // the book has the keyboard while it's open (A / D turn its pages instead of walking)
     this.cb.setControls && this.cb.setControls(!open);
+  }
+
+  // the fly-fishing readout: what is happening; a bar (the cast's power, with a tick at the power your aim needs, or
+  // the line's tension); the rod and the fish's run while playing one; and the fly on the line. No text hides it.
+  setFishHud(text, bar, o = {}) {
+    const el = this.$('.fish-hud');
+    el.classList.toggle('on', !!text);
+    if (!text) return;
+    if (this.fhText !== text) { this.fhText = text; this.$('.fh-t').textContent = this.touch ? touchText(text) : text; }
+    const fb = this.$('.fh-fly');
+    fb.textContent = o.fly === 'nymph' ? 'Nymph' : 'Dry fly'; fb.disabled = !o.canSwap;
+    this.$('.fh-bar').style.display = bar == null ? 'none' : '';
+    if (bar != null) {
+      const i = this.$('.fh-bar i'), b = this.$('.fh-bar b'), cast = o.mark != null;
+      i.style.width = `${Math.round(Math.min(1, bar) * 100)}%`;
+      i.classList.toggle('hot', cast ? bar > o.mark + 0.25 : bar > 0.8);
+      b.style.display = cast ? '' : 'none';
+      if (cast) b.style.left = `${Math.round(o.mark * 100)}%`;
+    }
+    const st = this.$('.fh-steer');
+    st.style.display = o.steer ? '' : 'none';
+    if (o.steer) {
+      this.$('.fh-rod').style.left = `${50 + o.steer.side * 45}%`;
+      const r = this.$('.fh-run');
+      r.textContent = o.steer.run < 0 ? '◀ fish' : o.steer.run > 0 ? 'fish ▶' : '';
+      r.className = `fh-run ${o.steer.run < 0 ? 'l' : 'r'}`;
+    }
   }
 
   flash(strength = 1) {

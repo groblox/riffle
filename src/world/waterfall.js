@@ -64,9 +64,10 @@ vec3 skyCol(vec3 R){
   return c;
 }
 float ropes(float X, float s){
-  return texture2D(uNoise, vec2(X * 0.45, (s - uTime * 2.0) * 0.09)).b * 0.5
-       + texture2D(uNoise, vec2(X * 1.15 + 0.31, (s - uTime * 2.6) * 0.2)).g * 0.32
-       + texture2D(uNoise, vec2(X * 2.9 + 0.71, (s - uTime * 3.1) * 0.42)).b * 0.18;
+  // narrow ropes of aerated water a few centimetres across, drawn out along the fall and racing down it
+  return texture2D(uNoise, vec2(X * 1.35, (s - uTime * 2.1) * 0.075)).b * 0.46
+       + texture2D(uNoise, vec2(X * 3.4 + 0.31, (s - uTime * 2.6) * 0.15)).g * 0.32
+       + texture2D(uNoise, vec2(X * 8.2 + 0.71, (s - uTime * 3.2) * 0.34)).b * 0.22;
 }
 
 void main(){
@@ -81,7 +82,11 @@ void main(){
   float streak = ropes(X, s);
   float pulse = texture2D(uNoise, vec2(seed * 0.37 + X * 0.05, (s - uTime * 2.3) * 0.13)).r;
   float edgeK = 1.0 - smoothstep(0.0, 0.22, edge);
-  float cov = mix(0.06, 0.94, pow(fall, 0.8)) + edgeK * 0.5 * smoothstep(-0.05, 0.12, s) + (pulse - 0.5) * 0.4 * smoothstep(0.05, 0.3, fall);
+  // each rope goes white at its own point below the brink: some straight off the lip, some a hand-span down,
+  // so the line where the glassy tongue breaks is ragged rather than ruled
+  float onset = texture2D(uNoise, vec2(X * 0.8 + seed * 0.37, 0.31)).r;
+  float cov = mix(0.04, 0.94, pow(fall, 0.8)) + edgeK * 0.5 * smoothstep(-0.05, 0.12, s) + (pulse - 0.5) * 0.4 * smoothstep(0.05, 0.3, fall);
+  cov += (onset - 0.45) * 0.9 * (1.0 - smoothstep(0.1, 0.6, fall)) * smoothstep(-0.02, 0.1, s);
   cov += smoothstep(0.72, 1.0, fall) * 0.5; // fully aerated by the time it hits the pool
   cov += core * (0.18 + 0.2 * fall);         // the inner core is mostly white water
   cov *= 1.0 - thin * 0.55;
@@ -92,7 +97,7 @@ void main(){
   float dX = (ropes(X + e, s) - streak) / e;
   vec3 N = normalize(vN);
   N = gl_FrontFacing ? N : -N;
-  N = normalize(N - vTan * dX * 0.085);
+  N = normalize(N - vTan * dX * 0.05);
   vec3 V = normalize(cameraPosition - wp);
   float NdV = abs(dot(N, V));
   float F = clamp(0.02 + 0.98 * pow(1.0 - NdV, 5.0), 0.0, 0.9);
@@ -111,7 +116,7 @@ void main(){
   vec2 ruv = clamp(suv + (N.xy * 0.04 + vec2(dX * 0.016, (streak - 0.5) * 0.04)) * (1.0 - white), vec2(0.001), vec2(0.999));
   vec3 refr = texture2D(tScene, ruv).rgb;
   // a sheet a few centimetres thick: the view through it is dimmed, green, and milky with bubbles
-  float milk = smoothstep(0.02, 0.5, fall) * 0.45 + edgeK * 0.2;
+  float milk = smoothstep(0.08, 0.6, fall) * 0.4 + edgeK * 0.15;
   vec3 glass = refr * vec3(0.55, 0.74, 0.68) + vec3(0.03, 0.1, 0.085) * uSkyAmb;
   glass = mix(glass, vec3(0.75, 0.86, 0.85) * (uSkyAmb * 0.8 + uSunColor * uSunIntensity * 0.06 * sunVis), milk * 0.6);
   vec3 R = reflect(-V, N); R.y = abs(R.y);
@@ -119,26 +124,29 @@ void main(){
   vec3 H = normalize(L + V);
   glass += uSunColor * uSunIntensity * (pow(max(dot(N, H), 0.0), 320.0) * 3.0) * sunVis * (0.3 + F);
   // the bending tongue at the brink catches the sky in a bright rolling line
-  float rim = exp(-pow((s - 0.05 - (pulse - 0.5) * 0.06) / 0.07, 2.0)) * (1.0 - white) * (0.4 + 0.6 * texture2D(uNoise, vec2(X * 0.3, uTime * 0.05)).g);
+  float rim = exp(-pow((s - 0.04 - (pulse - 0.5) * 0.08 - (onset - 0.5) * 0.06) / 0.05, 2.0)) * (1.0 - white) * smoothstep(0.35, 0.75, texture2D(uNoise, vec2(X * 0.9, uTime * 0.04)).g);
   glass += skyCol(vec3(0.0, 0.6, 0.8)) * 0.25 * rim;
 
   // ---- white water: lit foam, glowing when the sun is behind it ----
   vec3 foamLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(dot(N, L), 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
   foamLight += uSunColor * uSunIntensity * pow(max(dot(-V, L), 0.0), 4.0) * sunVis * 0.18;
   // rope crests catch the light, the valleys between them and the inner core sit in shade
-  vec3 foamCol = vec3(0.92, 0.95, 0.96) * foamLight * (0.72 + 0.32 * streak) * mix(1.0, 0.72, core);
+  vec3 foamCol = vec3(0.9, 0.93, 0.94) * foamLight * (0.58 + 0.5 * streak) * mix(1.0, 0.7, core);
+  // the grooves between ropes, and the thin veil where the dark rock shows through, stay grey-green
+  foamCol = mix(foamCol, glass * 1.1, smoothstep(0.42, 0.25, streak) * 0.35 * (1.0 - fall * 0.6));
   // the jet's underside, where it curls toward the rock, is darker
   foamCol *= 1.0 - 0.18 * smoothstep(0.2, 0.0, s) * smoothstep(-0.2, 0.0, s);
   vec3 col = mix(glass, foamCol, white * 0.95);
   col = applyFog(col, cameraPosition, wp, uSunDir);
 
   // ---- coverage: fades in over the lip, ragged edges, breaking into ropes and drops lower down ----
-  float a0 = smoothstep(-0.34, -0.12, s);
+  // rounded shoulders: the thin water at a chute's sides comes over the lip later than the middle
+  float a0 = smoothstep(-0.34, -0.12, s) * smoothstep(0.0, 0.08, s + 0.06 - 0.7 * max(0.0, 0.22 - edge) * (0.6 + 0.8 * texture2D(uNoise, vec2(seed * 0.3, X * 0.2)).r));
   float rag = texture2D(uNoise, vec2(X * 1.7, (s - uTime * 2.4) * 0.3)).r;
   // ragged sides: thin edge water tears into strands, more so as it falls
   float rag2 = texture2D(uNoise, vec2(X * 4.1 + 0.4, (s - uTime * 2.8) * 0.7)).g;
-  float cut = smoothstep(0.0, 0.04, edge - (rag - 0.35) * (0.06 + fall * 0.34) - (rag2 - 0.5) * 0.04);
-  float holes = smoothstep(0.3, 0.44, streak + 0.35 * (1.0 - fall));
+  float cut = smoothstep(0.0, 0.035, edge - (rag - 0.35) * (0.09 + fall * 0.5) - (rag2 - 0.5) * (0.05 + fall * 0.08));
+  float holes = smoothstep(0.3, 0.42, streak + 0.3 * (1.0 - fall));
   float breakup = mix(1.0, holes, smoothstep(0.35, 0.9, fall) * 0.85);
   float glassA = mix(0.5, 0.86, smoothstep(0.0, 0.25, edge)) + F * 0.3;
   float alpha = a0 * cut * breakup * mix(glassA, 1.0, white);
@@ -234,7 +242,9 @@ export class Waterfall {
         const u = i / nu;
         const lat0 = mid + (cu.a + u * cu.w - mid) * squeeze;
         const z0 = WF_Z + brinkWobble(lat0) - layer * 0.03;
-        const y0 = waterLevel(z0) - layer * 0.025;
+        // the brink dips a few centimetres where the water finds the low spots between the lip's knobs
+        const dip = 0.045 * (0.5 + 0.5 * Math.sin(lat0 * 4.3 + 1.1) * Math.sin(lat0 * 1.7 + 0.4));
+        const y0 = waterLevel(z0) - layer * 0.025 - dip;
         const centre = 1 - (2 * u - 1) ** 2;
         // thin water at the chute's sides clings to the rocks; the thick middle bows outward
         const v0 = v0Base * (0.82 + 0.22 * Math.sqrt(centre) + 0.1 * centre * thick + 0.05 * Math.sin(lat0 * 3.1 + seed)) * (layer ? 0.9 : 1) * (1 - thin * 0.62);
@@ -248,10 +258,13 @@ export class Waterfall {
           const t = tStart + (tEnd - tStart) * Math.pow(f, 1.25);
           const fall = clamp(t / tEnd, 0, 1);
           // the jet necks in as it accelerates, then flares as it breaks apart
-          const spread = 1 - 0.1 * fall + (layer ? 0.3 : 0.24) * fall * fall;
-          const lat = mid + (lat0 - mid) * spread;
+          const spread = 1 - 0.16 * fall + (layer ? 0.32 : 0.28) * fall * fall;
+          // the thin water at the sides pulls in and wavers as it falls, so the edges aren't plumb lines
+          const side = Math.sign(u - 0.5) * Math.pow(Math.abs(2 * u - 1), 3);
+          const waver = side * (0.05 * Math.sin(fall * 6.5 + seed * 3.1 + side * 1.7) + 0.03 * Math.sin(fall * 15 + seed * 5.3)) * Math.min(1, fall * 4) * Math.min(1, cu.w);
+          const lat = mid + (lat0 - mid) * spread + waver;
           const z = z0 + v0 * t;
-          const y = t < 0 ? waterLevel(z) + 0.012 - layer * 0.02 : y0 + 0.012 - 0.5 * G * t * t;
+          const y = t < 0 ? waterLevel(z) + 0.012 - layer * 0.02 - dip * smoothstep(tStart, 0, t) : y0 + 0.012 - 0.5 * G * t * t;
           const sl = Math.sqrt(1 + streamSlope(z) ** 2);
           const x = streamCenter(z) + lat * sl;
           // arc length from the brink (the approach over the sill counts negative)
@@ -309,7 +322,7 @@ export class Waterfall {
     const e = cu.edges[Math.random() < 0.5 ? 0 : 1];
     const t = e.tEnd * (0.15 + Math.random() * 0.7);
     const fall = t / e.tEnd;
-    const lat = e.mid + (e.lat0 - e.mid) * (1 - 0.1 * fall + 0.24 * fall * fall);
+    const lat = e.mid + (e.lat0 - e.mid) * (1 - 0.16 * fall + 0.28 * fall * fall);
     const z = e.z0 + e.v0 * t, sl = Math.sqrt(1 + streamSlope(z) ** 2);
     out.x = streamCenter(z) + lat * sl; out.y = e.y0 - 0.5 * G * t * t; out.z = z;
     out.vx = e.side * (0.15 + Math.random() * 0.35); out.vy = -G * t; out.vz = e.v0 * (0.9 + Math.random() * 0.2);

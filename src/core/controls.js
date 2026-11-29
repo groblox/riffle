@@ -13,6 +13,7 @@ import { clamp, smoothstep, lerp } from '../noise.js';
 const FINE = 0.28; // Shift: precision movement
 const SLOP = 10;    // px a finger may wander and still count as a tap or a hold
 const HOLD = 0.32;  // s of stillness before a press becomes a hold
+const PACE = 0.6;   // walking and zooming run at 60% of their old speed (orbiting is unchanged)
 
 export class Controls {
   constructor(camera, dom) {
@@ -115,7 +116,7 @@ export class Controls {
     dom.addEventListener('wheel', (e) => {
       if (!this.enabled) return;
       e.preventDefault();
-      const k = Math.exp(Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120) * 0.0016 * (e.shiftKey ? FINE : 1));
+      const k = Math.exp(Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120) * 0.0016 * PACE * (e.shiftKey ? FINE : 1));
       if (this.seat) this.seat.fovT = clamp(this.seat.fovT * k, this.baseFov * 0.36, this.baseFov * Math.max(1.1, this.seat.wide)); // seated: scroll narrows the view, like field glasses
       else this.distT = clamp(this.distT * k, 3.5, VIEW.maxDist);
     }, { passive: false });
@@ -192,7 +193,8 @@ export class Controls {
         return;
       }
       if (this.held) return;
-      if (!this.panning && (this.multi || this.moved > SLOP)) { this.panning = true; this.holdT = -1; }
+      // (fly fishing locks the one-finger pan while you load the rod or play a fish: the finger steers instead)
+      if (!this.panning && !this.noPan && (this.multi || this.moved > SLOP)) { this.panning = true; this.holdT = -1; }
       if (this.panning) this.panBy(this.panFrom.x, this.panFrom.y, e.clientX, e.clientY);
       this.panFrom.set(e.clientX, e.clientY);
     } else if (this.touches.size === 2 && this.gest) {
@@ -374,10 +376,10 @@ export class Controls {
       if (k.has('KeyD') || k.has('ArrowRight')) fx += 1;
       if (k.has('KeyQ')) this.yawT += dt * 1.4 * fine;
       if (k.has('KeyE')) this.yawT -= dt * 1.4 * fine;
-      if (k.has('Equal') || k.has('NumpadAdd')) this.distT = clamp(this.distT * Math.exp(-dt * 1.5 * fine), 3.5, VIEW.maxDist);
-      if (k.has('Minus') || k.has('NumpadSubtract')) this.distT = clamp(this.distT * Math.exp(dt * 1.5 * fine), 3.5, VIEW.maxDist);
+      if (k.has('Equal') || k.has('NumpadAdd')) this.distT = clamp(this.distT * Math.exp(-dt * 1.5 * PACE * fine), 3.5, VIEW.maxDist);
+      if (k.has('Minus') || k.has('NumpadSubtract')) this.distT = clamp(this.distT * Math.exp(dt * 1.5 * PACE * fine), 3.5, VIEW.maxDist);
     }
-    const speed = (4 + this.dist * 0.55) * fine;
+    const speed = (4 + this.dist * 0.55) * PACE * fine;
     const len = Math.hypot(fx, fz);
     const want = new THREE.Vector3();
     if (len > 0) {

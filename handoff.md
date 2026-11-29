@@ -2,7 +2,7 @@
 
 Notes for whoever picks this project up next, whether a person or an agent. `README.md` covers what Riffle is and how to play it. This file covers how it is built, where things live, what to watch out for, and how to check your work.
 
-*As of 2026-10-21. Repo: https://github.com/groblox/riffle (public, `main`).*
+*As of 2026-10-22. Repo: https://github.com/groblox/riffle (public, `main`).*
 
 ---
 
@@ -18,19 +18,28 @@ Notes for whoever picks this project up next, whether a person or an agent. `REA
 
 ### Recent work (newest first)
 
-1. **Audio:**
+1. **10.22.26 batch:**
+   - fly fishing (`core/fishing.js`, the L key, the rod button and a tray button)
+   - 13 new species (see §3, *Critter specs*)
+   - more aspens; walking and zooming 40% slower (`PACE` in `controls.js`)
+   - fewer, more varied stars; ravens call 30% less
+   - recorded coyote, great horned owl, raven and red-tailed hawk
+   - the volume sliders start at 70, mapped onto the owner's mix (see §4)
+   - camping fix: `isWater` only counts the creek's channel (`waterExt`), and a camp item's edges may overhang the waterline
+   - phones: a labelled, foldable tray, and the desktop folio zoomed down to fit when upright
+2. **Audio:**
    - separate Effects, River and Music sliders (music starts at 30%); a skip button for the music
    - the dipper call and chipmunk chip sounds removed
    - leftover folio sounds removed, leaving only the recorded open and shut
-2. **Control dock:** rebuilt to be collapsible, with its settings remembered in localStorage.
-3. **Folio:** picking an entry in the same category swaps the right page without turning a leaf; changing category turns one.
-4. **Look:**
+3. **Control dock:** rebuilt to be collapsible, with its settings remembered in localStorage.
+4. **Folio:** picking an entry in the same category swaps the right page without turning a leaf; changing category turns one.
+5. **Look:**
    - the trail made fainter and half-grassed
    - the tarn rewritten: deeper, with refraction, absorption, caustics and a planar mirror
    - sunrise and sunset split-toning
    - winter snow cover over the whole Colorado side
-5. **Assets:** recorded sound effects and six music tracks added in `public/audio`. `Launch Riffle.bat` added.
-6. **Earlier passes:**
+6. **Assets:** recorded sound effects and six music tracks added in `public/audio`. `Launch Riffle.bat` added.
+7. **Earlier passes:**
    - granite waterfall rebuilt from scratch
    - mountain, trail and switchbacks, tarn, spruce variety
    - campsites with sitting and tent views
@@ -124,11 +133,17 @@ This is the single source of truth for the land, and everything else samples it.
 | Sky | `world/sky.js` | sun and moon, time-of-day key frames with separate morning and evening tints, clouds, rain, stars |
 | Camp | `world/camp.js` | placement ghost and validity check (`camp.check`), tent, chairs, fire, lantern, sitting and tent views |
 | Fossils | `world/fossils.js` | six fossil types under about 3% of liftable stones; collected via `riffle.fossils` |
-| Critters | `critters/*.js` | `kit.js` has shared helpers; `under.js` is life under turned stones (about 50%) |
+| Critters | `critters/*.js` | `kit.js` has shared helpers; `model.js` builds the bodies (`loft` sweeps a painted skin along a spine, with a `color(q)` callback that gets the angle `q.a` around the body, 0 on the spine; `limb`, `pair`, `eyes`, `wingGeo` for feathered wings with separated primaries). Thin markings need a high `rad` (30–40) or they fall between vertices; `under.js` is life under turned stones (about 50%); see *Critter specs* below |
+| Fly fishing | `core/fishing.js` | armed as the `fish` tool (`Interaction.setTool`). Input: `Interaction.pressDown/pressUp` call `Fishing.press/release` (hold to load, `FULL` s for full power), and taps go to `Fishing.click` (set the hook, mend, net). States idle → cast → drift → take → fight → net. Interest and takes depend on `KIND` (each species' taste for dry fly / nymph, pull and leaping), `hatch()` (hour and season), distance, coming from upstream, drag and size. A hooked trout gets `state = 'hooked'` and `Fishes.update` leaves it to `Fishing`; `spookT` on a fish keeps it off the fly for a while. The angler stands at the camera's focus (`placeGrip`). Rod and line are tubes rebuilt each frame. While loading or fighting, `controls.noPan` stops a finger from panning, so it can aim and steer |
 | Interaction | `core/interact.js` | picking, hover tooltips, clicks, drags, stone skipping, planting, leaf boats |
 | Camera | `core/controls.js` | orbit and walk, Shift for fine movement, soft bounds (`VIEW`), `sit(eye, yaw, pitch)` / `stand()`, touch gestures (see §5), `setAspect` widens the FOV on portrait screens (`baseFov`) |
 | Audio | `audio/audio.js` | see §4 |
 | UI | `ui/ui.js`, `ui/folio.js`, `ui/guide.js`, `ui/sketches/*`, `style.css` | dock, toasts, tooltips, hints, the touch tray and context bar; the folio field guide; entry data; SVG ink-and-wash sketches |
+
+### Critter specs
+Close relatives share one class with a spec object: `Ravens` (+`HAWK`), `Dippers` (+`KINGFISHER`), `Chipmunks` (+`GROUND_SQUIRREL`, `COTTONTAIL`), `Lizards` (+`WHIPTAIL`), `Frogs` (+`TOAD`). `Deer` and `Snakes` are new classes in `ground.js`. Every pick carries `sys` (the system it belongs to), and `Interaction.clickObject` calls `p.sys.scare / poke / flyAway / jump`, so a new species needs no new case. Brook trout and whitefish are species 3 and 4 in the fish shader. The elk is heard only (`AudioEngine.elk`, autumn nights). Gambel oak is a shrub set (`oak`); prickly pear was already growing and is now clickable (`kind: 'cactus'`). Sketches for all of these are in `ui/sketches/more.js` (recoloured relatives plus a few drawn or generated ones).
+
+Vertex colours are linear: values around 0.5 render nearly white. Match the existing critters (fur around 0.2–0.3).
 
 ### Persisted state (localStorage)
 
@@ -136,21 +151,23 @@ This is the single source of truth for the land, and everything else samples it.
 |---|---|
 | `riffle.found`, `riffle.foundMeta` | field-guide discoveries and when and how they were made |
 | `riffle.fossils` | collected fossils |
-| `riffle.vol`, `riffle.waterVol`, `riffle.musicVol` | the sound, creek (0–1.5) and music levels |
-| `riffle.dockFolded` | whether the dock is folded |
+| `riffle.fxLevel`, `riffle.riverLevel`, `riffle.musicLevel` | the slider positions (0–1); the old `riffle.vol` / `waterVol` / `musicVol` keys are no longer read |
+| `riffle.dockFolded`, `riffle.trayFolded` | whether the dock and the touch tray are folded |
+| `riffle.catches`, `riffle.bestCatch`, `riffle.fly` | fish landed, the best (cm) per species (shown in the field guide), the fly on the line |
 
 ---
 
 ## 4. Audio
 
 - **Graph:** `sfx`, `ambBus`, `musicBus` and `reverb` feed `master` and a compressor.
+  - The sliders start at 70. 70 plays the owner's preferred mix (effects 0.94, river 0.36, music 0.15 on the engine's scale); the factors are in `UI.bindControls`.
   - The **Effects** slider sets the `sfx` and `ambBus` gains (one-shots, birds, wind, rain, fire).
   - The **River** slider sets `waterBus`, which feeds `master` directly, so it is independent of Effects: the bubble loops, the recorded bed, rumble/babble/sparkle and the falls all route through it.
   - The **Music** slider sets `musicBus` to `musicVolume × 1.8`.
   - **Mute** sets `master` to 0.
   - `skipTrack()` jumps to the next piece now (the skip button in the Music row).
 - **Samples:** `public/audio/sfx/*.mp3` are decoded at start (the `files` map in `loadSamples()`). `onsets()` finds individual hits inside the rock recordings, and `knock()` plays a single onset pitched by the stone's size (large stones drop to 0.4×; only `large-rocks-1` is used).
-- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), raven (rook caws played at ~0.8×), frog, whistle, the five scheduled calls (wren, chickadee, woodpecker, owl, coyote). `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: `G:\Music\Sounds of Nature` (frogs, owl, wolves, cardinal whistles, woodpecker-like drum), `D:\sfx` (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
+- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), frog, whistle, wren, chickadee, woodpecker. The raven, great horned owl, coyote and red-tailed hawk are the owner's own recordings (`G:\PD\My files\_temp\sounds`, phone videos), cut and loudness-normalised to about −14 LUFS. Synthesized only: the kingfisher's `rattle`, the `toad` and the `elk` bugle. `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: `G:\Music\Sounds of Nature` (frogs, owl, wolves, cardinal whistles, woodpecker-like drum), `D:\sfx` (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
 - **Creek bed:** two recorded creek takes play as an equal-power crossfade loop (`updateBed`), under the synthesized bubble model.
 - **Music:**
   - Tracks stream through an `HTMLAudioElement` into `createMediaElementSource`. The list is `tracks` in `setupMusic()`.
@@ -163,7 +180,7 @@ This is the single source of truth for the land, and everything else samples it.
   - There are deliberately no strap, clasp or set-down sounds.
 - **Removed on request (don't bring them back):** the dipper call, the chipmunk chip and the old synthesized folio sounds.
 - **Sound report** (`docs/sound-report.html`, untracked, local only):
-  - Lists every sound in use: 23 recorded sfx and 8 music tracks with `<audio>` players, and all synthesized one-shots, songs and ambience layers with the source lines that fire them.
+  - Lists every sound in use: 26 recorded sfx and 8 music tracks with `<audio>` players, and all synthesized one-shots, songs and ambience layers with the source lines that fire them.
   - The synthesized rows have ▶ buttons that run the real `AudioEngine`, so it must be opened through the dev server (`http://localhost:5199/docs/sound-report.html`), not as a file. Its module script imports `/src/audio/audio.js` and `/src/world/shape.js`; without the dev server the buttons grey out and a notice shows.
   - One-shots call `play(name, opts)`. Songs call `canyonWren`, `chickadee`, `woodpecker`, `owl`, `coyotes` at a fixed spot near the listener. The cricket and raindrop-bubble rows loop `cricket()` and `bubble()` themselves.
   - Ambience buttons set a fake state (listener position, wind, rain) and call `update(0.05, st)` every 50 ms.
@@ -200,6 +217,7 @@ These cost real time before. Read them before touching the related code.
 - The creek's water mesh runs to z = ±340 (the stream is defined to ±340) and the far terrain's valley corridor is wide (`valley` in `farHeight`), so the ends of the world are lost in haze, not a visible edge or a slit.
 
 **The trail**
+- `UTAH_PATH` / `pathNear` in `shape.js` is a separate short path on the Utah bench east of the stepping stones. It is only a mark on the ground (the trail texture and thinner grass), not benched and not part of `TRAIL`, and each point's `f` fades it out toward its end.
 - `TRAIL` is a list of control points that was routed offline once:
   - a Dijkstra search over 0.5 m cells × 32 headings
   - a hard 20% grade on each leg, teardrop switchbacks (≤ 32%, ≤ 1.3 m of cut and fill)
@@ -216,8 +234,7 @@ These cost real time before. Read them before touching the related code.
 - A finger has no hover: `Interaction.update` keeps the cursor live only while `held` or for `tapT` after a tap. Carrying a stone and the hand in the water need `held` on touch, so a quick drag always pans.
 - The touch tray arms `Interaction.tool` (stone, flower, leaf); the next tap calls `useTool` there. While placing a camp, taps move `Interaction.pin` instead of pitching; the context bar (`syncContext` in `main.js`, `UI.setContext`) has the Rotate / Pitch here / Cancel / Get up / Sleep buttons.
 - `touchText()` in `ui.js` rewrites toasts and tooltip hints for touch ("click" to "tap", key shortcuts dropped). New hint strings with key names should fit its patterns.
-- **Folio layouts** (`style.css`, `folio.js`): wide screens get the two-page spread. Portrait screens up to 900 px (phones and tablets upright, `flat()` in `folio.js` mirrors the media query) get a flat stack: a short page with one heading row and a sideways-scrolling strip of thumbnails (`.index`, cells sized by `Folio.fit()` so a half cell always peeks out), the entry filling the page below, and the ribbons as a scrolling row under the book. Short landscape phones keep the spread but trim the left page (two-column index, no stamp). When flat, `setOpen` skips the cover choreography (ready in about 0.3 s) and `go()` swaps the page directly, because the `.flip` leaf is `display: none` there and would otherwise leave the old page up for 0.9 s. `body.guide-open` hides the game's touch buttons behind the book.
-- Specificity trap: `.index { touch-action: pan-y }` is defined late in the file; the phone layout needs `.guide .index { touch-action: pan-x }` to beat it, or a sideways swipe on the strip turns the page instead of scrolling it.
+- **Folio layouts** (`style.css`, `folio.js`): every screen gets the two-page spread (the owner asked for the phone book to match the desktop). Upright phones and tablets lay it out at 760 px and zoom it down with CSS `zoom` (`--fz`, set in `Folio.fit()`); opening it there toasts a hint to turn the phone sideways. Short landscape phones keep the spread but trim the left page (two-column index, no stamp) and size the book to the screen's height. On touch, a tap on the book's right half turns a leaf forward and on the left half back (sketch cells still pick entries), and a swipe does the same; both always turn a leaf (`step(dir, true)`). Discovery cards can be flicked away up or sideways. `body.guide-open` hides the game's touch buttons behind the book.
 - A finger fires `pointerleave` on every lift, so `app.pointerInside` ignores touch pointers.
 - To test in headless Chrome, open a Playwright context with `hasTouch: true, isMobile: true` and send `Input.dispatchTouchEvent` through a CDP session (Playwright's `tap` only does single taps).
 

@@ -1,9 +1,12 @@
-// Birds: ravens soaring over the canyon, American dippers on stream rocks, a great blue heron.
+// Birds: ravens and red-tailed hawks soaring over the canyon, American dippers and belted kingfishers on
+// stream rocks, a great blue heron.
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, waterDepthAt, isWater, streamCenter, streamHalfW, streamSlope, BOUNDS, WF_Z } from '../world/shape.js';
 import { U } from '../core/env.js';
 import { build, critterMaterial, shapeGeo, lerpAngle, angleDiff } from './kit.js';
+import { loft, limb, pair, eyes, mix3, sstep, band, wingGeo as featherWing } from './model.js';
+const R = (z, y, w, hu, hd = hu) => ({ p: [0, y, z], w, hu, hd });
 import { splashFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
 
@@ -28,22 +31,57 @@ function colorGeo(g, c) {
   g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g;
 }
 
-// ---------------- Ravens ----------------
+// ---------------- Ravens (and hawks: the same soaring bird in other colours) ----------------
+// Seen mostly from below: the raven all black with a heavy bill, a wedge tail and long fingered primaries;
+// the red-tail pale underneath with a dark belly band and dark bars on the leading edge of the wing, a rusty
+// fan of a tail.
+const black = [0.025, 0.025, 0.035];
+const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven', scale: 1.25, alt: [30, 55], flaps: 0.05, rough: 0.35,
+  body: [R(-0.24, 0, 0.03, 0.02, 0.018), R(-0.17, 0, 0.07, 0.06, 0.055), R(-0.06, 0, 0.092, 0.08, 0.075), R(0.06, 0, 0.09, 0.075, 0.08), R(0.16, 0.012, 0.062, 0.058, 0.07),
+    R(0.23, 0.025, 0.058, 0.055, 0.055), R(0.28, 0.024, 0.045, 0.045, 0.04), R(0.31, 0.018, 0.027, 0.031, 0.029), R(0.36, 0.008, 0.014, 0.017, 0.015), R(0.395, -0.006, 0.004, 0.006, 0.004)],
+  bodyC: (q) => (q.p.z > 0.3 ? [0.02, 0.02, 0.022] : mix3(black, [0.045, 0.045, 0.06], sstep(0.2, 0.9, q.cy) * 0.5)),
+  tail: [R(-0.2, 0.0, 0.035, 0.009), R(-0.28, -0.004, 0.07, 0.008), R(-0.38, -0.008, 0.095, 0.007), R(-0.43, -0.01, 0.085, 0.006)], tailCap: 1.4,
+  tailC: () => black, eye: [0.035, 0.035, 0.255, 0.008, [0.03, 0.025, 0.02]],
+  arm: (u, v) => mix3(black, [0.06, 0.06, 0.07], sstep(0.45, 0.1, v) * (0.5 + 0.5 * Math.sin(u * 60))),
+  hand: (u, v) => mix3(black, [0.06, 0.06, 0.07], sstep(0.6, 0.2, v) * 0.6), fingers: 5, fingerLen: 0.11 };
+export const HAWK = { seed: 7171, label: 'Red-tailed Hawk', guide: 'hawk', call: 'hawk', scale: 1.4, alt: [45, 80], flaps: 0.02, rough: 0.7,
+  body: [R(-0.22, 0, 0.03, 0.02, 0.018), R(-0.15, 0, 0.075, 0.065, 0.06), R(-0.04, 0, 0.095, 0.08, 0.085), R(0.07, 0, 0.09, 0.075, 0.085), R(0.16, 0.012, 0.065, 0.06, 0.062),
+    R(0.22, 0.02, 0.058, 0.055, 0.052), R(0.265, 0.02, 0.045, 0.042, 0.04), R(0.29, 0.012, 0.022, 0.024, 0.022), R(0.315, 0.0, 0.012, 0.014, 0.012), R(0.33, -0.016, 0.004, 0.005, 0.004)],
+  bodyC: (q) => {
+    const z = q.p.z, A = Math.abs(q.a);
+    let c = mix3([0.3, 0.2, 0.12], [0.68, 0.6, 0.48], sstep(1.2, 2.0, A));                 // brown above, pale below
+    c = mix3(c, [0.2, 0.13, 0.08], sstep(1.9, 2.3, A) * band(z, -0.03, 0.035) * sstep(0.3, 0.7, 0.5 + 0.5 * Math.sin(z * 180 + A * 9))); // streaked belly band
+    c = mix3(c, [0.32, 0.22, 0.14], sstep(0.17, 0.2, z) * sstep(2.5, 1.5, A));            // brown head
+    c = mix3(c, [0.62, 0.5, 0.16], band(z, 0.29, 0.012));                                   // yellow cere
+    return mix3(c, [0.08, 0.07, 0.06], sstep(0.3, 0.315, z));
+  },
+  tail: [R(-0.2, 0.0, 0.04, 0.009), R(-0.3, -0.004, 0.08, 0.008), R(-0.39, -0.008, 0.115, 0.007), R(-0.43, -0.01, 0.1, 0.006), R(-0.448, -0.01, 0.045, 0.005)], tailCap: 0.4,
+  tailC: (q) => mix3(mix3([0.6, 0.28, 0.12], [0.72, 0.52, 0.4], sstep(0.2, -0.4, q.cy) * 0.6), [0.15, 0.08, 0.05], band(q.p.z, -0.405, 0.012) * 0.8),
+  eye: [0.034, 0.03, 0.245, 0.009, [0.12, 0.06, 0.03], [0.4, 0.3, 0.2], 1.2],
+  arm: (u, v) => {
+    let c = mix3([0.7, 0.63, 0.53], [0.25, 0.17, 0.11], sstep(0.82, 0.92, v) * sstep(0.05, 0.25, u)); // the dark patagial bar
+    return mix3(c, [0.45, 0.4, 0.35], sstep(0.35, 0.05, v) * (0.5 + 0.5 * Math.sin(u * 90)) * 0.4);   // barred flight feathers
+  },
+  hand: (u, v) => {
+    let c = mix3([0.7, 0.63, 0.53], [0.18, 0.12, 0.08], band(u, 0.05, 0.07) * sstep(0.5, 0.85, v)); // the dark comma at the wrist
+    c = mix3(c, [0.45, 0.4, 0.35], sstep(0.35, 0.05, v) * (0.5 + 0.5 * Math.sin(u * 90)) * 0.4);
+    return mix3(c, [0.1, 0.08, 0.06], sstep(0.55, 0.85, u));                                       // dark tips
+  }, fingers: 5, fingerLen: 0.06 };
+
 export class Ravens {
-  constructor(scene, ctx, count = 3) {
-    this.ctx = ctx; this.list = [];
-    const rng = this.rng = new RNG(31337);
-    const black = [0.025, 0.025, 0.035];
+  constructor(scene, ctx, count = 3, spec = RAVEN) {
+    this.ctx = ctx; this.list = []; this.spec = spec;
+    const rng = this.rng = new RNG(spec.seed);
     const bodyGeo = build([
-      { p: [0, 0, 0], s: [0.09, 0.08, 0.26], c: black },
-      { p: [0, 0.03, 0.24], s: [0.065, 0.065, 0.07], c: black },
-      { type: 'cone', p: [0, 0.02, 0.33], s: [0.025, 0.09, 0.03], r: [Math.PI / 2, 0, 0], c: [0.04, 0.04, 0.04] },
-      { type: 'box', p: [0, 0, -0.32], s: [0.16, 0.015, 0.18], c: black },
+      { geo: loft(spec.body, { rad: 24, sub: 4, color: spec.bodyC, mottle: 0.08, mottleF: 40 }) },
+      { geo: loft(spec.tail, { rad: 14, sub: 3, color: spec.tailC, cap: [0.5, spec.tailCap] }) },
+      ...eyes(...spec.eye),
     ]);
-    const mat = critterMaterial({ key: 'raven', rough: 0.35 });
-    const inner = colorGeo(wingPanel(0.32, 0.26), black);
-    const outer = colorGeo(wingPanel(0.36, 0.24, 5, 0.8), black);
-    const wmat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.45 });
+    const mat = critterMaterial({ key: 'raven', rough: spec.rough });
+    const inner = featherWing({ len: 0.32, le: (u) => 0.13 - 0.012 * u, te: (u) => -0.13 - 0.018 * Math.sin(Math.PI * u), nu: 24, nv: 6, color: spec.arm });
+    const outer = featherWing({ len: 0.28, le: (u) => 0.126 - 0.078 * Math.pow(u, 1.4), te: (u) => -0.14 + 0.155 * u, nu: 16, nv: 6, color: spec.hand,
+      fingers: { n: spec.fingers, from: 0.5, len: spec.fingerLen, w: 0.014 } });
+    const wmat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 });
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group();
       grp.add(new THREE.Mesh(bodyGeo, mat));
@@ -51,25 +89,25 @@ export class Ravens {
       for (const side of [1, -1]) {
         const sh = new THREE.Group(); sh.position.set(0.06 * side, 0.02, 0.03);
         const m1 = new THREE.Mesh(inner, wmat); m1.scale.x = side;
-        const el = new THREE.Group(); el.position.x = 0.32 * side;
+        const el = new THREE.Group(); el.position.x = 0.312 * side;
         const m2 = new THREE.Mesh(outer, wmat); m2.scale.x = side;
         el.add(m2); sh.add(m1, el); grp.add(sh);
         wings.push({ sh, el, side });
       }
       grp.traverse((o) => { o.castShadow = true; });
-      grp.scale.setScalar(1.25);
+      grp.scale.setScalar(spec.scale);
       scene.add(grp);
       const r = {
         grp, wings, cx: rng.range(20, 70), cz: rng.range(-80, 80), R: rng.range(25, 55), ang: rng.range(0, 6.28), angV: rng.range(0.12, 0.22) * (rng.chance(0.5) ? 1 : -1),
-        alt: rng.range(30, 55), flap: 0, flapT: 0, bank: 0, heading: 0, nextCall: rng.range(5, 30),
-        pick: { r: 2.2, label: 'Common Raven', guide: 'raven', kind: 'raven' }, x: 0, y: 0, z: 0,
+        alt: rng.range(...spec.alt), flap: 0, flapT: 0, bank: 0, heading: 0, nextCall: rng.range(5, 30),
+        pick: { r: 2.2, label: spec.label, guide: spec.guide, kind: 'raven', sys: this }, x: 0, y: 0, z: 0,
       };
       r.pick.obj = r;
       this.list.push(r);
     }
   }
   pickables() { return this.list.map((r) => { r.pick.x = r.x; r.pick.y = r.y; r.pick.z = r.z; return r.pick; }); }
-  poke(r) { r.flapT = 3; r.angV *= -1; this.ctx.audio && this.ctx.audio.play('raven', { x: r.x, y: r.y, z: r.z, gain: 1.4 }); r.nextCall = 6; }
+  poke(r) { r.flapT = 3; r.angV *= -1; this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.4 }); r.nextCall = 6; }
   update(dt) {
     const t = U.uTime.value;
     for (const r of this.list) {
@@ -86,7 +124,7 @@ export class Ravens {
       r.x = x; r.y = lerp(r.y || y, y, Math.min(1, dt)); r.z = z;
       r.bank = lerp(r.bank, -Math.sign(r.angV) * 0.35, dt);
       r.flapT -= dt;
-      if (Math.random() < dt * 0.05) r.flapT = 1.5 + Math.random() * 2;
+      if (Math.random() < dt * this.spec.flaps) r.flapT = 1.5 + Math.random() * 2;
       const flapping = r.flapT > 0;
       r.flap += dt * (flapping ? 7 : 0);
       for (const w of r.wings) {
@@ -98,33 +136,71 @@ export class Ravens {
       r.grp.rotation.set(0, r.heading, r.bank, 'YXZ');
       r.nextCall -= dt;
       if (r.nextCall < 0) {
-        r.nextCall = 12 + Math.random() * 40;
-        if (U.uNight.value < 0.5) this.ctx.audio && this.ctx.audio.play('raven', { x: r.x, y: r.y, z: r.z, gain: 1.0 });
+        r.nextCall = (12 + Math.random() * 40) / 0.7 / 0.6 / 0.5; // 30% fewer calls, 40% fewer again, then half
+        if (U.uNight.value < 0.5) this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.0 });
       }
     }
   }
 }
 
-// ---------------- American Dipper ----------------
+// ---------------- American Dipper (and the belted kingfisher, which hunts from the same rocks) ----------------
+const slate = [0.2, 0.215, 0.235];
+function perchBird(o) {
+  const parts = [{ geo: loft(o.body, { rad: 32, sub: 4, color: o.color, mottle: 0.08, mottleF: 200 }) },
+    { geo: loft(o.tail, { rad: 10, sub: 3, c: o.tailC, cap: [0.5, 0.5] }) },
+    ...eyes(...o.eye)];
+  if (o.crest) parts.push({ geo: loft(o.crest, { rad: 10, sub: 3, c: o.tailC }) });
+  for (const leg of [o.leg]) {
+    parts.push(...pair(limb(leg.pts, leg.r, { c: leg.c, rad: 7 })));
+    const f = leg.pts[leg.pts.length - 1];
+    for (const [dx, dz] of [[0.006, 0.016], [0.0, 0.019], [-0.006, 0.015], [0.0, -0.013]]) parts.push(...pair(limb([f, [f[0] + dx, 0.001, f[2] + dz]], [0.0022, 0.0014], { c: leg.c, rad: 5 })));
+  }
+  return build(parts);
+}
+// a plump, short-tailed slate-grey bird, the head a shade browner, pale legs
+const DIPPER = { seed: 4545, label: 'American Dipper', guide: 'dipper', scale: 2.1, under: [2, 4.5], wing: slate,
+  make: () => perchBird({
+    body: [R(-0.068, 0.09, 0.018, 0.011), R(-0.048, 0.084, 0.038, 0.034, 0.032), R(-0.012, 0.077, 0.047, 0.044, 0.046), R(0.024, 0.088, 0.044, 0.041, 0.044), R(0.046, 0.108, 0.032, 0.031),
+      R(0.06, 0.124, 0.035, 0.033, 0.03), R(0.078, 0.128, 0.025, 0.022, 0.02), R(0.09, 0.126, 0.008, 0.008, 0.007), R(0.112, 0.122, 0.0015, 0.0015)],
+    color: (q) => {
+      let c = mix3(slate, [0.27, 0.24, 0.21], sstep(0.045, 0.06, q.p.z));
+      c = mix3(c, [0.15, 0.16, 0.18], sstep(0.55, 0.8, Math.abs(q.cx)) * sstep(-0.3, 0.2, q.cy) * sstep(0.035, 0.015, q.p.z)); // folded wings
+      return mix3(c, [0.04, 0.035, 0.03], sstep(0.088, 0.092, q.p.z));
+    },
+    tail: [R(-0.056, 0.09, 0.018, 0.005), R(-0.082, 0.108, 0.017, 0.004), R(-0.1, 0.12, 0.012, 0.003)], tailC: [0.15, 0.16, 0.18],
+    eye: [0.0255, 0.129, 0.07, 0.0048, [0.02, 0.016, 0.014], [0.45, 0.44, 0.43], 1.18],
+    leg: { pts: [[0.016, 0.05, 0.0], [0.017, 0.025, 0.004], [0.018, 0.003, 0.01]], r: [0.0055, 0.0036, 0.003], c: [0.6, 0.47, 0.43] },
+  }) };
+// a big shaggy-crested head and a dagger bill; blue-grey above, a white collar, a blue-grey band across the white breast
+const kb = [0.15, 0.21, 0.29], kw = [0.8, 0.8, 0.76], kd = [0.05, 0.05, 0.06];
+export const KINGFISHER = { seed: 9292, label: 'Belted Kingfisher', guide: 'kingfisher', call: 'rattle', scale: 2.3, under: [0.25, 0.5], wing: kb,
+  make: () => perchBird({
+    body: [R(-0.07, 0.09, 0.018, 0.012), R(-0.05, 0.083, 0.038, 0.034), R(-0.015, 0.074, 0.048, 0.046, 0.048), R(0.022, 0.088, 0.047, 0.044, 0.046), R(0.045, 0.112, 0.038, 0.036),
+      R(0.062, 0.13, 0.044, 0.044, 0.036), R(0.082, 0.132, 0.034, 0.032, 0.026), R(0.097, 0.128, 0.012, 0.011), R(0.13, 0.124, 0.006, 0.006), R(0.155, 0.12, 0.0012, 0.0012)],
+    color: (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = mix3(kb, kw, sstep(1.45, 1.9, A) * sstep(0.07, 0.05, z));                       // white underparts
+      c = mix3(c, kw, band(z, 0.044, 0.009) * sstep(0.25, 0.6, A));                            // the white collar
+      c = mix3(c, kb, sstep(1.5, 1.9, A) * band(z, 0.012, 0.011));                             // the breast band
+      c = mix3(c, kw, band(z, 0.084, 0.006) * band(A, 1.25, 0.25));                            // a white spot before the eye
+      c = mix3(c, [0.1, 0.13, 0.18], sstep(0.55, 0.8, Math.abs(q.cx)) * sstep(-0.3, 0.2, q.cy) * sstep(0.03, 0.01, z)); // folded wings
+      return mix3(c, kd, sstep(0.095, 0.1, z));
+    },
+    tail: [R(-0.064, 0.09, 0.016, 0.004), R(-0.09, 0.096, 0.017, 0.004), R(-0.115, 0.1, 0.014, 0.003)], tailC: kb,
+    crest: [R(0.07, 0.168, 0.008, 0.006), R(0.05, 0.178, 0.013, 0.012), R(0.03, 0.172, 0.011, 0.014), R(0.016, 0.155, 0.006, 0.008)],
+    eye: [0.031, 0.138, 0.078, 0.0048, [0.02, 0.016, 0.014]],
+    leg: { pts: [[0.014, 0.05, 0.0], [0.016, 0.02, 0.006], [0.016, 0.003, 0.012]], r: [0.0045, 0.0032, 0.0026], c: kd },
+  }) };
+
 export class Dippers {
-  constructor(scene, ctx, rocks, count = 3) {
-    this.ctx = ctx; this.list = [];
-    const rng = this.rng = new RNG(4545);
+  constructor(scene, ctx, rocks, count = 3, spec = DIPPER) {
+    this.ctx = ctx; this.list = []; this.spec = spec;
+    const rng = this.rng = new RNG(spec.seed);
     this.rockList = rocks;
     this.refreshPerches();
-    const slate = [0.24, 0.26, 0.28], head = [0.3, 0.27, 0.24];
-    const geo = build([
-      { p: [0, 0.075, 0], s: [0.055, 0.05, 0.075], c: slate },
-      { p: [0, 0.115, 0.06], s: [0.035, 0.034, 0.036], c: head },
-      { type: 'cone', p: [0, 0.112, 0.103], s: [0.007, 0.025, 0.007], r: [Math.PI / 2, 0, 0], c: [0.08, 0.07, 0.06] },
-      { type: 'box', p: [0, 0.1, -0.075], s: [0.04, 0.008, 0.05], r: [-0.7, 0, 0], c: slate },
-      { type: 'cyl', p: [0.018, 0.02, 0.0], s: [0.004, 0.045, 0.004], c: [0.75, 0.6, 0.55], seg: 5 },
-      { type: 'cyl', p: [-0.018, 0.02, 0.0], s: [0.004, 0.045, 0.004], c: [0.75, 0.6, 0.55], seg: 5 },
-      { p: [0.026, 0.122, 0.078], s: [0.006, 0.006, 0.006], c: [0.02, 0.02, 0.02], seg: 6 },
-      { p: [-0.026, 0.122, 0.078], s: [0.006, 0.006, 0.006], c: [0.02, 0.02, 0.02], seg: 6 },
-    ]);
+    const geo = spec.make();
     const mat = critterMaterial({ key: 'dipper', rough: 0.6 });
-    const wingGeo = colorGeo(wingPanel(0.1, 0.06), slate);
+    const wingGeo = featherWing({ len: 0.1, le: (u) => 0.032 - 0.02 * u * u, te: (u) => -0.03 + 0.03 * u, nu: 8, nv: 4, color: (u, v) => mix3(spec.wing, [0.06, 0.06, 0.07], sstep(0.5, 0.9, u) * 0.7) });
     const wmat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 });
     for (let i = 0; i < count && this.perches.length; i++) {
       const grp = new THREE.Group();
@@ -136,14 +212,14 @@ export class Dippers {
         const m = new THREE.Mesh(wingGeo, wmat); m.scale.x = side; p.add(m); p.visible = false;
         grp.add(p); wings.push({ p, side });
       }
-      grp.scale.setScalar(2.1);
+      grp.scale.setScalar(spec.scale);
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const perch = this.perches[rng.int(0, this.perches.length - 1)];
       const d = {
         grp, body, wings, x: perch.x, y: perch.y, z: perch.z, perch, state: 'perch', timer: rng.range(2, 6), bob: 0, heading: rng.range(0, 6.28),
         from: null, to: null, t: 0, nextBob: 0.5, nextCall: rng.range(4, 15),
-        pick: { r: 0.45, label: 'American Dipper', guide: 'dipper', kind: 'dipper' },
+        pick: { r: 0.45, label: spec.label, guide: spec.guide, kind: 'dipper', sys: this },
       };
       d.pick.obj = d;
       this.list.push(d);
@@ -178,6 +254,7 @@ export class Dippers {
     if (!best) return;
     d.state = 'fly'; d.from = { x: d.x, y: d.y, z: d.z }; d.to = best; d.t = 0;
     d.dur = Math.hypot(best.x - d.x, best.z - d.z) / 5.5;
+    if (this.spec.call && Math.random() < 0.18) this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: d.x, y: d.y, z: d.z, gain: 0.8 });
   }
   scare(x, z, r) { for (const d of this.list) if (d.state === 'perch' && Math.hypot(d.x - x, d.z - z) < r) this.flyAway(d, true); }
   update(dt) {
@@ -218,7 +295,7 @@ export class Dippers {
         d.x += Math.sin(d.heading) * dt * 0.5; d.z += Math.cos(d.heading) * dt * 0.5;
         d.y -= dt * 0.8;
         if (d.y < wl) {
-          d.state = 'under'; d.t = 0; d.timer = rng.range(2, 4.5);
+          d.state = 'under'; d.t = 0; d.timer = rng.range(...this.spec.under);
           splashFx(this.ctx.parts, d.x, wl, d.z, 0.25); this.ctx.water.disturb(d.x, d.z, 0.3, 0.03);
           this.ctx.audio && this.ctx.audio.play('plop', { x: d.x, y: wl, z: d.z, gain: 0.5 });
         }
@@ -247,16 +324,28 @@ export class Dippers {
 // wings (arm and hand articulate: the hand lags the arm and sweeps back on the upstroke), with glides.
 // It lifts off with a few hard strokes, follows the creek a few metres up, then flares and lands.
 function heronWing(arm, hand, armCol, edgeCol, tipCol) {
-  const paint = (g, fn) => {
-    const p = g.attributes.position, c = new Float32Array(p.count * 3);
-    for (let i = 0; i < p.count; i++) c.set(fn(p.getX(i), p.getZ(i)), i * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(c, 3));
-    return g;
-  };
-  const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
-  const inner = paint(wingPanel(arm, 0.42, 0, 0.9), (x, z) => mixc(armCol, edgeCol, smoothstep(0.08, 0.2, z)));
-  const outer = paint(wingPanel(hand, 0.38, 6, 0.75), (x, z) => mixc(mixc(armCol, tipCol, smoothstep(0.05, 0.3, x)), edgeCol, smoothstep(0.1, 0.19, z) * 0.6));
+  const inner = featherWing({ len: arm, le: (u) => 0.21 - 0.01 * u, te: (u) => -0.21 - 0.025 * Math.sin(Math.PI * u), nu: 20, nv: 7,
+    color: (u, v) => mix3(mix3(armCol, [0.2, 0.23, 0.28], sstep(0.35, 0.05, v) * (0.75 + 0.25 * Math.sin(u * 70))), edgeCol, sstep(0.82, 0.95, v)) });
+  const outer = featherWing({ len: hand, le: (u) => 0.19 - 0.06 * u * u, te: (u) => -0.19 + 0.2 * u, nu: 16, nv: 7,
+    color: (u, v) => mix3(mix3(armCol, tipCol, sstep(0.05, 0.35, u)), edgeCol, sstep(0.85, 0.97, v) * (1 - u) * 0.6),
+    fingers: { n: 6, from: 0.55, len: 0.13, w: 0.024 } });
   return { inner, outer };
+}
+// the head about the crown: white face, a black stripe over the eye running back into a plume, a yellow dagger
+function heronHead() {
+  const white = [0.85, 0.86, 0.84], black = [0.04, 0.04, 0.05], yellow = [0.8, 0.6, 0.18];
+  return build([
+    { geo: loft([R(-0.045, -0.012, 0.028, 0.026), R(-0.012, 0.0, 0.036, 0.032, 0.03), R(0.022, -0.003, 0.026, 0.023, 0.021), R(0.05, -0.006, 0.014, 0.013, 0.012),
+      R(0.12, -0.011, 0.008, 0.008), R(0.19, -0.016, 0.001, 0.001)], { rad: 20, sub: 4, color: (q) => {
+      const z = q.p.z, A = Math.abs(q.a);
+      let c = mix3(white, black, band(A, 0.75, 0.22) * sstep(0.03, 0.01, z));
+      c = mix3(c, [0.55, 0.6, 0.66], sstep(2.2, 2.8, A) * sstep(0.0, -0.03, z));
+      return mix3(c, mix3(yellow, [0.3, 0.27, 0.2], sstep(0.6, 0.2, A) * 0.6), sstep(0.044, 0.05, z));
+    } }) },
+    { geo: loft([R(-0.02, 0.022, 0.008, 0.006), R(-0.07, 0.016, 0.006, 0.004), R(-0.13, -0.004, 0.003, 0.002), R(-0.17, -0.02, 0.001, 0.001)], { rad: 6, sub: 3, c: black }) },
+    ...eyes(0.026, 0.006, 0.018, 0.006, [0.85, 0.7, 0.15]),
+    ...eyes(0.0305, 0.006, 0.019, 0.0028, [0.01, 0.01, 0.01]),
+  ]);
 }
 
 export class Heron {
@@ -267,44 +356,43 @@ export class Heron {
     const leg = [0.35, 0.28, 0.2];
     // body (origin at the feet; the rig pivots it about its middle)
     const body = build([
-      { p: [0, 0.86, 0], s: [0.13, 0.14, 0.3], r: [0.22, 0, 0], c: blue },
-      { p: [0, 0.9, 0.12], s: [0.1, 0.11, 0.14], c: light },
-      { type: 'box', p: [0, 0.8, -0.3], s: [0.12, 0.04, 0.2], r: [0.5, 0, 0], c: [0.25, 0.3, 0.38] },
+      { geo: loft([R(-0.38, 0.77, 0.03, 0.015), R(-0.31, 0.79, 0.08, 0.05), R(-0.18, 0.83, 0.125, 0.1), R(-0.02, 0.87, 0.135, 0.12, 0.13), R(0.12, 0.91, 0.12, 0.11, 0.14),
+        R(0.2, 0.94, 0.085, 0.08, 0.1), R(0.24, 0.95, 0.045, 0.05)], { rad: 24, sub: 4, mottle: 0.06, mottleF: 30, color: (q) => {
+        const z = q.p.z, A = Math.abs(q.a);
+        let c = mix3(blue, [0.5, 0.53, 0.56], sstep(1.8, 2.4, A));
+        c = mix3(c, [0.06, 0.06, 0.08], band(z, 0.13, 0.05) * band(A, 1.5, 0.3) * 0.8);    // the black shoulder patch
+        return mix3(c, [0.42, 0.24, 0.15], band(z, -0.04, 0.06) * sstep(2.0, 2.5, A) * 0.6); // chestnut thighs
+      } }) },
+      // shaggy plumes hanging off the breast
+      { geo: loft([R(0.2, 0.9, 0.05, 0.03), R(0.17, 0.82, 0.055, 0.025), R(0.15, 0.74, 0.035, 0.012), R(0.14, 0.69, 0.006, 0.004)].map((r) => ({ ...r })),
+        { rad: 12, sub: 3, color: (q) => mix3([0.72, 0.73, 0.72], [0.12, 0.12, 0.14], sstep(0.4, 0.8, Math.sin(q.p.x * 260)) * 0.5) }) },
     ]);
-    const folded = build([
-      { p: [0.1, 0.87, -0.02], s: [0.04, 0.1, 0.26], r: [0.2, 0, 0], c: [0.26, 0.31, 0.4] },
-      { p: [-0.1, 0.87, -0.02], s: [0.04, 0.1, 0.26], r: [0.2, 0, 0], c: [0.26, 0.31, 0.4] },
-    ]);
-    // legs hang from the hip (y = 0.76), so they can swing back in flight
-    const legs = build([
-      { type: 'cyl', p: [0.05, -0.38, 0.0], s: [0.012, 0.75, 0.012], c: leg, seg: 5 },
-      { type: 'cyl', p: [-0.05, -0.38, 0.06], s: [0.012, 0.75, 0.012], r: [0.15, 0, 0], c: leg, seg: 5 },
-      { type: 'box', p: [0.05, -0.755, 0.06], s: [0.012, 0.008, 0.12], c: leg },
-      { type: 'box', p: [-0.05, -0.75, 0.12], s: [0.012, 0.008, 0.12], r: [0.15, 0, 0], c: leg },
-    ]);
+    // the folded wings along the flanks, dark primaries crossed over the tail
+    const folded = build(pair(loft([{ p: [0.1, 0.93, 0.15], w: 0.02, h: 0.05 }, { p: [0.12, 0.9, 0.0], w: 0.03, h: 0.09 }, { p: [0.1, 0.84, -0.2], w: 0.02, h: 0.07 }, { p: [0.05, 0.79, -0.36], w: 0.008, h: 0.03 }],
+      { rad: 14, sub: 3, color: (q) => mix3(mix3([0.3, 0.35, 0.42], [0.55, 0.58, 0.6], sstep(0.4, 0.9, q.cy) * sstep(0.3, 0.1, q.u)), [0.1, 0.11, 0.14], sstep(0.6, 0.8, q.u)) })));
+    // legs hang from the hip (y = 0.76), so they can swing back in flight: feathered chestnut tibia, a bare
+    // backward "knee" (the ankle), long dark shanks and long toes
+    const legC = (q) => mix3([0.42, 0.25, 0.15], leg, sstep(-0.05, -0.15, q.p.y));
+    const oneLeg = (x, dz, tilt) => {
+      const pts = [[x, 0.06, 0], [x, -0.12, -0.02], [x, -0.33, -0.05], [x, -0.745, 0.0]].map(([a, b, c]) => [a, b * Math.cos(tilt) - c * Math.sin(tilt), b * Math.sin(tilt) + c * Math.cos(tilt) + dz]);
+      const f = pts[3], out = [{ geo: limb(pts, [0.032, 0.014, 0.011, 0.0085], { color: legC, rad: 8 }) }];
+      for (const [tx, tz] of [[0.035, 0.08], [0.0, 0.1], [-0.035, 0.08], [0.0, -0.06]]) out.push({ geo: limb([f, [f[0] + tx, f[1] - 0.01, f[2] + tz]], [0.006, 0.0035], { c: leg, rad: 5 }) });
+      return out;
+    };
+    const legs = build([...oneLeg(0.05, 0, 0), ...oneLeg(-0.05, 0.0, 0.15)]);
     const V = THREE.Vector3;
-    // the head, built about its own centre
-    const head = (o) => [
-      { p: [o[0], o[1], o[2]], s: [0.042, 0.04, 0.062], c: white },
-      { type: 'box', p: [o[0], o[1] + 0.03, o[2] - 0.04], s: [0.018, 0.016, 0.13], r: [-0.25, 0, 0], c: dark },
-      { type: 'cone', p: [o[0], o[1] - 0.01, o[2] + 0.14], s: [0.02, 0.19, 0.014], r: [Math.PI / 2, 0, 0], c: yellow, seg: 6 },
-      { p: [o[0] + 0.032, o[1] + 0.01, o[2] + 0.025], s: [0.008, 0.008, 0.008], c: [0.95, 0.85, 0.2], seg: 6 },
-      { p: [o[0] - 0.032, o[1] + 0.01, o[2] + 0.025], s: [0.008, 0.008, 0.008], c: [0.95, 0.85, 0.2], seg: 6 },
-    ];
-    const neckCurve = new THREE.CatmullRomCurve3([new V(0, 0, 0), new V(0, 0.12, 0.09), new V(0, 0.25, 0.03), new V(0, 0.36, 0.06), new V(0, 0.41, 0.13)]);
+    const hd = heronHead();
+    const neckC = (q) => mix3([0.62, 0.66, 0.7], mix3(white, [0.05, 0.05, 0.06], sstep(0.3, 0.7, Math.sin(q.p.y * 120)) * sstep(2.85, 3.05, Math.abs(q.a)) * 0.8), sstep(2.3, 2.7, Math.abs(q.a)));
     const neck = build([
-      { geo: new THREE.TubeGeometry(neckCurve, 18, 0.03, 8, false), c: light },
-      { p: [0, 0.0, 0.0], s: [0.045, 0.045, 0.045], c: light },
-      ...head([0, 0.415, 0.15]),
-      { type: 'box', p: [0, 0.1, 0.1], s: [0.02, 0.18, 0.03], r: [0.4, 0, 0], c: [0.85, 0.85, 0.82] },
+      { geo: loft([{ p: [0, -0.02, -0.02], w: 0.055, h: 0.06 }, { p: [0, 0.12, 0.09], w: 0.032, h: 0.036 }, { p: [0, 0.25, 0.03], w: 0.023, h: 0.026 }, { p: [0, 0.36, 0.06], w: 0.022, h: 0.024 }, { p: [0, 0.405, 0.125], w: 0.026, h: 0.027 }],
+        { rad: 14, sub: 6, color: neckC }) },
+      { geo: hd, p: [0, 0.415, 0.15] },
     ]);
     // in flight the neck folds down into a deep S, a pouch hanging under the chin, head back on the shoulders
-    const flyCurve = new THREE.CatmullRomCurve3([new V(0, 0, -0.02), new V(0, -0.05, 0.07), new V(0, -0.1, 0.15), new V(0, -0.06, 0.22), new V(0, 0.0, 0.24), new V(0, 0.03, 0.27)]);
     const flyNeck = build([
-      { geo: new THREE.TubeGeometry(flyCurve, 18, 0.034, 8, false), c: light },
-      { p: [0, -0.08, 0.13], s: [0.045, 0.06, 0.07], c: light },
-      { type: 'box', p: [0, -0.11, 0.12], s: [0.02, 0.06, 0.06], r: [0.3, 0, 0], c: [0.85, 0.85, 0.82] },
-      ...head([0, 0.035, 0.3]),
+      { geo: loft([{ p: [0, 0, -0.02], w: 0.05, h: 0.05 }, { p: [0, -0.05, 0.07], w: 0.04, h: 0.045 }, { p: [0, -0.1, 0.15], w: 0.04, h: 0.055 }, { p: [0, -0.06, 0.22], w: 0.032, h: 0.036 }, { p: [0, 0.0, 0.25], w: 0.026, h: 0.028 }, { p: [0, 0.03, 0.28], w: 0.026, h: 0.026 }],
+        { rad: 14, sub: 5, color: neckC }) },
+      { geo: hd, p: [0, 0.035, 0.3] },
     ]);
     const mat = critterMaterial({ key: 'heron', rough: 0.7 });
     this.grp = new THREE.Group();
