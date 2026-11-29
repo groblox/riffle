@@ -47,6 +47,8 @@ uniform vec3 uSkyAmb;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform float uNight;
+uniform float uShadowSize;
+uniform vec4 uFirePos;
 ${fogGLSL}
 varying vec3 vWP;
 varying float vWet;
@@ -109,7 +111,7 @@ void main(){
     vec4 sc = uShadowMatrix * vec4(wp, 1.0);
     sc.xyz /= sc.w;
     if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      vec2 ts = vec2(1.0 / 4096.0) * 1.5;
+      vec2 ts = vec2(1.5 / uShadowSize);
       shadow = 0.25 * (texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0008)) + texture(tShadow, vec3(sc.xy + vec2(ts.x, -ts.y), sc.z - 0.0008))
                      + texture(tShadow, vec3(sc.xy + vec2(-ts.x, ts.y), sc.z - 0.0008)) + texture(tShadow, vec3(sc.xy + vec2(ts.x, ts.y), sc.z - 0.0008)));
     }
@@ -160,7 +162,21 @@ void main(){
   vec3 H = normalize(normalize(uSunDir) + V);
   float nh = max(dot(N, H), 0.0);
   float spec = pow(nh, 2200.0) * 30.0 + pow(nh, 220.0) * 0.8;
-  col += uSunColor * uSunIntensity * spec * sunVis * F * 3.0 * (1.0 - uNight * 0.6);
+  col += uSunColor * uSunIntensity * spec * sunVis * F * 3.0 * (1.0 - uNight * 0.35);
+
+  if (uFirePos.w > 0.01) {
+    vec3 toFire = uFirePos.xyz - wp;
+    float fd2 = dot(toFire, toFire);
+    if (fd2 < 324.0) {
+      float fd = sqrt(fd2);
+      vec3 fDir = toFire / max(fd, 0.001);
+      float fAtt = pow(clamp(1.0 - fd / 18.0, 0.0, 1.0), 1.8) * uFirePos.w;
+      vec3 fH = normalize(fDir + V);
+      float fSpec = pow(max(dot(N, fH), 0.0), 64.0);
+      float fDiff = max(dot(N, fDir), 0.0) * 0.14 + 0.04;
+      col += vec3(1.0, 0.46, 0.14) * fAtt * (fSpec * 0.65 * F + fDiff * 0.2);
+    }
+  }
 
   // a soft line where the water meets the shore
   float alpha = smoothstep(0.0, 0.035, vdepth);
@@ -250,6 +266,7 @@ export class Lake {
         uInvProj: wu.uInvProj, uCamWorld: wu.uCamWorld, uResolution: wu.uResolution,
         uNoise: U.uNoise, uTime: U.uTime, uWind: U.uWind, uRain: U.uRain, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity,
         uSkyAmb: U.uSkyAmb, uZenith: U.uZenith, uHorizon: U.uHorizon, uNight: U.uNight,
+        uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
         uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
       },
     });

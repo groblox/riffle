@@ -122,6 +122,8 @@ uniform vec4 uWind;
 uniform float uRain;
 uniform float uNight;
 uniform float uSnow;
+uniform float uShadowSize;
+uniform vec4 uFirePos;
 uniform sampler2D tChuteCov;
 ${profileGLSL}
 ${fogGLSL}
@@ -254,7 +256,7 @@ void main(){
     sc.xyz /= sc.w;
     if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
       float s = 0.0;
-      vec2 ts = vec2(1.0 / 4096.0) * 1.5;
+      vec2 ts = vec2(1.5 / uShadowSize);
       s += texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0008));
       s += texture(tShadow, vec3(sc.xy + vec2( ts.x, -ts.y), sc.z - 0.0008));
       s += texture(tShadow, vec3(sc.xy + vec2(-ts.x,  ts.y), sc.z - 0.0008));
@@ -311,7 +313,7 @@ void main(){
   float nh = max(dot(Nsharp, H), 0.0);
   // kept soft: a few bright points and a gentle sheen rather than a field of sparkles
   float spec = pow(nh, 1400.0) * 26.0 + pow(nh, 160.0) * 1.1 + pow(max(dot(N, H), 0.0), 40.0) * 0.06;
-  col += uSunColor * uSunIntensity * spec * sunVis * F * 4.0 * (1.0 - uNight * 0.6);
+  col += uSunColor * uSunIntensity * spec * sunVis * F * 4.0 * (1.0 - uNight * 0.35);
 
   // backlit translucency on wave crests / rapids
   float sss = pow(clamp(dot(V, -L + N * 0.5), 0.0, 1.0), 3.0) * (turb + speed * 0.3 + shallow * 0.2);
@@ -351,6 +353,20 @@ void main(){
   col = mix(col, col * 0.8 + foamLight * vec3(0.12, 0.2, 0.19), smoothstep(0.1, 0.7, foamAmt) * 0.35);
   col = mix(col, foamCol, foam * 0.92);
 
+  // warm campfire reflection & glow on nearby water
+  if (uFirePos.w > 0.01) {
+    vec3 toFire = uFirePos.xyz - wp;
+    float fd2 = dot(toFire, toFire);
+    if (fd2 < 324.0) {
+      float fd = sqrt(fd2);
+      vec3 fDir = toFire / max(fd, 0.001);
+      float fAtt = pow(clamp(1.0 - fd / 18.0, 0.0, 1.0), 1.8) * uFirePos.w;
+      vec3 fH = normalize(fDir + V);
+      float fSpec = pow(max(dot(N, fH), 0.0), mix(56.0, 16.0, foam));
+      float fDiff = max(dot(N, fDir), 0.0) * 0.14 + 0.04;
+      col += vec3(1.0, 0.46, 0.14) * fAtt * (fSpec * 0.55 * F + fDiff * (0.18 + foam * 0.45));
+    }
+  }
 
   col = applyFog(col, cameraPosition, wp, uSunDir);
   float alpha = smoothstep(0.0, 0.06, vdepth);
@@ -561,6 +577,7 @@ export class Water {
       uResolution: { value: new THREE.Vector2(1, 1) }, uSimTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
       uTime: U.uTime, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity, uSkyAmb: U.uSkyAmb,
       uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSnow: U.uSnow,
+      uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
       uProfile: U.uProfile, tChuteCov: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
       uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
     };
@@ -579,6 +596,17 @@ export class Water {
     this.reflCam.layers.set(0);
     this.reflRT = null;
     this.reflScale = 0.5;
+    this._camPos = new THREE.Vector3();
+    this._normal = new THREE.Vector3(0, 1, 0);
+    this._planePos = new THREE.Vector3();
+    this._rot = new THREE.Matrix4();
+    this._view = new THREE.Vector3();
+    this._look = new THREE.Vector3();
+    this._target = new THREE.Vector3();
+    this._clipPt = new THREE.Vector3();
+    this._plane = new THREE.Plane();
+    this._cp = new THREE.Vector4();
+    this._qv = new THREE.Vector4();
   }
 
   setSize(w, h) {
@@ -590,15 +618,15 @@ export class Water {
   renderReflection(scene, camera, focusZ, planeY = waterLevel(focusZ)) {
     const r = this.renderer;
     this.uniforms.uReflY.value = planeY;
-    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    const camPos = this._camPos.setFromMatrixPosition(camera.matrixWorld);
     if (camPos.y < planeY + 0.05) { this.uniforms.uReflOn.value = 0; return; }
     this.uniforms.uReflOn.value = 1;
-    const normal = new THREE.Vector3(0, 1, 0);
-    const planePos = new THREE.Vector3(camPos.x, planeY, camPos.z);
-    const rot = new THREE.Matrix4().extractRotation(camera.matrixWorld);
-    const view = new THREE.Vector3().subVectors(planePos, camPos).reflect(normal).negate().add(planePos);
-    const look = new THREE.Vector3(0, 0, -1).applyMatrix4(rot).add(camPos);
-    const target = new THREE.Vector3().subVectors(planePos, look).reflect(normal).negate().add(planePos);
+    const normal = this._normal.set(0, 1, 0);
+    const planePos = this._planePos.set(camPos.x, planeY, camPos.z);
+    const rot = this._rot.extractRotation(camera.matrixWorld);
+    const view = this._view.subVectors(planePos, camPos).reflect(normal).negate().add(planePos);
+    const look = this._look.set(0, 0, -1).applyMatrix4(rot).add(camPos);
+    const target = this._target.subVectors(planePos, look).reflect(normal).negate().add(planePos);
     const rc = this.reflCam;
     rc.position.copy(view);
     rc.up.set(0, 1, 0).applyMatrix4(rot).reflect(normal);
@@ -610,11 +638,11 @@ export class Water {
     tm.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
     tm.multiply(rc.projectionMatrix).multiply(rc.matrixWorldInverse);
     // oblique clip
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, new THREE.Vector3(0, planeY - 0.05, 0));
+    const plane = this._plane.setFromNormalAndCoplanarPoint(normal, this._clipPt.set(0, planeY - 0.05, 0));
     plane.applyMatrix4(rc.matrixWorldInverse);
-    const cp = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+    const cp = this._cp.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
     const pm = rc.projectionMatrix;
-    const qv = new THREE.Vector4(
+    const qv = this._qv.set(
       (Math.sign(cp.x) + pm.elements[8]) / pm.elements[0],
       (Math.sign(cp.y) + pm.elements[9]) / pm.elements[5],
       -1, (1 + pm.elements[10]) / pm.elements[14]);

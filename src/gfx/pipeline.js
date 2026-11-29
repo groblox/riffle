@@ -229,7 +229,7 @@ void main(){
   c.g = texture2D(tColor, uv).g;
   c.b = texture2D(tColor, uv - cdir * ca).b;
   c += texture2D(tBloom, uv).rgb * uBloom;
-  c += texture2D(tShafts, uv).rgb * uShafts;
+  if (uShafts > 0.001) c += texture2D(tShafts, uv).rgb * uShafts;
   c *= uExposure;
   c *= uTint;
   // filmic

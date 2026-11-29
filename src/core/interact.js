@@ -46,6 +46,8 @@ export class Interaction {
     this.tapPick = null;
     this.tool = null;       // armed from the touch tray: the next tap skips a stone, plants or floats a leaf there
     this.pin = null;        // touch, placing a camp: the spot last tapped (the ghost waits there)
+    this._up = new THREE.Vector3(0, 1, 0);
+    this._curV = new THREE.Vector3();
   }
 
   setTool(t) {
@@ -211,12 +213,12 @@ export class Interaction {
     const target = show && !a.ui.hidden ? (this.hovered || this.carrying ? 0.55 : 0.22) : 0;
     this.ringMat.opacity += (target - this.ringMat.opacity) * Math.min(1, dt * 10);
     if (cur.active) {
-      const n = cur.water ? new THREE.Vector3(0, 1, 0) : normalAt(cur.x, cur.z);
-      const camD = a.camera.position.distanceTo(new THREE.Vector3(cur.x, cur.y, cur.z));
+      const n = cur.water ? this._up : normalAt(cur.x, cur.z);
+      const camD = a.camera.position.distanceTo(this._curV.set(cur.x, cur.y, cur.z));
       this.ringPulse = Math.max(0, this.ringPulse - dt * 2.5);
       const s = clamp(camD * 0.012, 0.18, 1.6) * (1 + this.ringPulse * 0.8) * (this.hovered ? 1.15 + Math.sin(U.uTime.value * 6) * 0.06 : 1);
       this.ring.position.set(cur.x, cur.y + 0.03, cur.z);
-      this.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
+      this.ring.quaternion.setFromUnitVectors(this._up, n);
       this.ring.scale.setScalar(s);
       this.ringMat.color.set(this.carrying ? 0xffe2a8 : this.hovered ? 0xffc27a : cur.water ? 0xbff3ff : 0xfff1dc);
     }

@@ -90,10 +90,11 @@ export class Particles {
   }
 
   update(dt, camera, height) {
+    const arr = this.p;
+    if (arr.length === 0 && !this.prevN) return;
     this.uniforms.uScale.value = height * camera.projectionMatrix.elements[5] * 0.5;
     const t = U.uTime.value;
     let w = 0;
-    const arr = this.p;
     for (let i = 0; i < arr.length; i++) {
       const q = arr[i];
       q.age += dt;
@@ -133,9 +134,12 @@ export class Particles {
       this.size[i * 2] = q.size + (q.size1 - q.size) * k; this.size[i * 2 + 1] = q.shape;
     }
     this.geo.setDrawRange(0, n);
-    this.geo.attributes.position.needsUpdate = true;
-    this.geo.attributes.aColor.needsUpdate = true;
-    this.geo.attributes.aSize.needsUpdate = true;
+    this.prevN = n;
+    if (n > 0) {
+      this.geo.attributes.position.needsUpdate = true;
+      this.geo.attributes.aColor.needsUpdate = true;
+      this.geo.attributes.aSize.needsUpdate = true;
+    }
   }
 }
 

@@ -841,6 +841,13 @@ export class Vegetation {
     this.buildGrass();
     this.buildFlowers();
     this.buildLogs();
+    this.deciduousTrees = this.trees.filter((tr) => tr.kind === 'aspen' || tr.kind === 'willow');
+    this._dirty = new Set();
+    this._m4 = new THREE.Matrix4();
+    this._q = new THREE.Quaternion();
+    this._sc = new THREE.Vector3();
+    this._p = new THREE.Vector3();
+    this._up = new THREE.Vector3(0, 1, 0);
   }
 
   buildRockIndex() {
@@ -1303,9 +1310,10 @@ export class Vegetation {
   shakeTree(t, amount = 1) { t.shake = Math.min(1.5, t.shake + amount); }
   bloomFlower(f) { f.bloom = 1; }
 
-  update(dt, camPos) {
+  update(dt, camPos, camFwd) {
     // decay shakes
-    let dirty = new Set();
+    const dirty = this._dirty;
+    dirty.clear();
     for (const t of this.trees) {
       if (t.shake > 0.001) {
         t.shake *= Math.exp(-dt * 1.8);
@@ -1321,25 +1329,32 @@ export class Vegetation {
     }
     if (bd) this.bloomAttr.needsUpdate = true;
     if (this.growing.length) {
-      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+      const m4 = this._m4, q = this._q, sc = this._sc, p = this._p, up = this._up;
       for (let i = this.growing.length - 1; i >= 0; i--) {
         const f = this.growing[i];
         f.grow = Math.min(1, f.grow + dt * 0.7);
         const e = 1 - Math.pow(1 - f.grow, 3);
         const over = 1 + Math.sin(f.grow * Math.PI) * 0.15;
-        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), f.rot + (1 - e) * 2);
+        q.setFromAxisAngle(up, f.rot + (1 - e) * 2);
         sc.set(f.s * e * over, f.s * e, f.s * e * over); p.set(f.x, f.y - 0.02, f.z);
         m4.compose(p, q, sc); this.flowerMesh.setMatrixAt(f.index, m4);
         if (f.grow >= 1) this.growing.splice(i, 1);
       }
       this.flowerMesh.instanceMatrix.needsUpdate = true;
     }
-    // grass distance culling
+    // grass distance & view-cone culling
+    let ux = 0, uz = 0, hasFwd = false;
+    if (camFwd) {
+      const fl = Math.hypot(camFwd.x, camFwd.z);
+      if (fl > 1e-3) { ux = camFwd.x / fl; uz = camFwd.z / fl; hasFwd = true; }
+    }
     for (const g of this.grassChunks) {
       const c = g.userData.center;
-      const d = Math.hypot(c.x - camPos.x, c.z - camPos.z);
+      const dx = c.x - camPos.x, dz = c.z - camPos.z;
+      const d = Math.hypot(dx, dz);
       const far = this.grassFar;
-      g.visible = d < far;
+      const inCone = !hasFwd || d < 26 || (dx * ux + dz * uz) > -20;
+      g.visible = d < far && inCone;
       if (g.visible) {
         const f = this.lodScale * (1 - smoothstep(far * 0.24, far, d) * 0.8);
         for (const im of g.children) if (im.userData.full) im.count = Math.max(1, Math.floor(im.userData.full * f));

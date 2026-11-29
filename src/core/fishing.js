@@ -29,6 +29,24 @@ const KIND = {
   whitefish: { dry: 0.15, nymph: 1.3, pull: 0.7, leap: 0.05 },
 };
 
+const _c = new THREE.Vector3(), _t = new THREE.Vector3(), _n = new THREE.Vector3(), _b = new THREE.Vector3(), _up = new THREE.Vector3();
+function makeTubeGeo(n) {
+  const geo = new THREE.BufferGeometry();
+  const pos = new THREE.BufferAttribute(new Float32Array((n + 1) * 4 * 3), 3);
+  pos.setUsage(THREE.DynamicDrawUsage);
+  const idx = [];
+  for (let j = 0; j < n; j++) {
+    const a = j * 4, b = a + 4;
+    for (let s = 0; s < 4; s++) {
+      const s1 = (s + 1) & 3;
+      idx.push(a + s, a + s1, b + s, a + s1, b + s1, b + s);
+    }
+  }
+  geo.setAttribute('position', pos);
+  geo.setIndex(idx);
+  return geo;
+}
+
 export class Fishing {
   constructor(app) {
     this.app = app;
@@ -37,13 +55,13 @@ export class Fishing {
     this.flyKind = app.ui.load('riffle.fly') === 'nymph' ? 'nymph' : 'dry';
     this.caught = parseInt(app.ui.load('riffle.catches') || '0', 10) || 0;
     try { this.best = JSON.parse(app.ui.load('riffle.bestCatch') || '{}'); } catch { this.best = {}; }
-    // the line and the rod are thin tubes rebuilt each frame (a GL line is one pixel wide and vanishes against water)
+    // the line and the rod are thin pre-allocated tubes updated in-place each frame (a GL line is one pixel wide and vanishes against water)
     this.pts = Array.from({ length: N }, () => new THREE.Vector3());
     this.curve = new THREE.CatmullRomCurve3(this.pts);
     this.rodPts = Array.from({ length: 8 }, () => new THREE.Vector3());
     this.rodCurve = new THREE.CatmullRomCurve3(this.rodPts);
-    this.line = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xe6d690 }));
-    this.rod = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0x2c2118 }));
+    this.line = new THREE.Mesh(makeTubeGeo(40), new THREE.MeshBasicMaterial({ color: 0xe6d690, side: THREE.DoubleSide }));
+    this.rod = new THREE.Mesh(makeTubeGeo(24), new THREE.MeshBasicMaterial({ color: 0x2c2118, side: THREE.DoubleSide }));
     this.flyM = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshBasicMaterial({ color: 0xc9a46a }));
     this.indM = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff7a2a }));
     this.aim = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xbff3ff, transparent: true, opacity: 0.6, depthWrite: false }));
@@ -132,7 +150,7 @@ export class Fishing {
     else if (this.state === 'drift') {
       // mend: flip a loop of line upstream, so the fly drifts free again
       this.lineLen = Math.min(REACH + 4, this.lineLen + 2.5); this.drag = 0;
-      a.audio.play('throw', { x: this.tipP.x, y: this.tipP.y, z: this.tipP.z, gain: 0.12 });
+      a.audio.play('cast', { x: this.tipP.x, y: this.tipP.y, z: this.tipP.z, gain: 0.14, pitch: 1.25 });
       this.say('Mended: the fly drifts free', 1.2);
     } else if (this.state === 'idle') this.say(a.controls.touch ? 'Hold on the creek, then lift your finger to cast' : 'Hold the button down to load the rod, let go to cast', 2.2);
   }
@@ -153,7 +171,7 @@ export class Fishing {
     this.from = this.tipP.clone();
     this.state = 'cast'; this.t = 0; this.dur = 0.35 + dist / 30; this.driftText = 'Casting…';
     this.rodBack = -0.6; // snap forward
-    a.audio.play('throw', { x: g.x, y: g.y, z: g.z, gain: 0.3 });
+    a.audio.play('cast', { x: g.x, y: g.y, z: g.z, gain: 0.32, pitch: 0.9 + power * 0.25 });
   }
 
   hook() {
@@ -161,7 +179,7 @@ export class Fishing {
     this.state = 'fight';
     // a bigger fish of a stronger kind pulls harder and lasts longer
     this.pull = k.pull * clamp(f.len / 0.4, 0.7, 1.4);
-    this.T = 0.25; this.p = 0; this.slack = 0; this.run = 0; this.runT = 1.2; this.leap = 0; this.off = 0; this.tick = 0;
+    this.T = 0.25; this.p = 0; this.slack = 0; this.run = 0; this.runT = 1.2; this.leap = 0; this.off = 0; this.tick = 0; this.over = 0;
     this.start = { x: f.x, z: f.z };
     // where it comes to hand: the water's edge on the angler's side (or your feet, if you're wading)
     const g = this.grip, dx = g.x - f.x, dz = g.z - f.z, L = Math.hypot(dx, dz) || 1;
@@ -219,7 +237,7 @@ export class Fishing {
       const f = this.fish, wl = waterLevel(f.z), dry = this.flyKind === 'dry';
       if (dry) { f.y += (wl - 0.06 - f.y) * Math.min(1, dt * 8); fly.x = f.x + Math.sin(f.heading) * f.len * 0.45; fly.z = f.z + Math.cos(f.heading) * f.len * 0.45; fly.y = wl; }
       text = touch ? (dry ? 'It rose to it! Tap!' : 'The indicator dipped! Tap!') : (dry ? 'It rose to it! Click!' : 'The indicator dipped! Click!');
-      if (this.t > (dry ? 0.8 : 0.65)) { this.fish.spookT = now + 20; this.end(dry ? 'Too slow: it spat the fly' : 'Too slow: it let go of the nymph'); }
+      if (this.t > (dry ? 1.05 : 0.9)) { this.fish.spookT = now + 20; this.end(dry ? 'Too slow: it spat the fly' : 'Too slow: it let go of the nymph'); }
     } else if (this.state === 'fight') {
       const r = this.fight(dt);
       if (r) { text = r.text; bar = r.T; steer = r.steer; }
@@ -298,6 +316,7 @@ export class Fishing {
     const pTake = this.drag > 0.2 ? 0 : clamp(0.2 + 0.25 * kindOf(f)[this.flyKind] * this.hatch() - wary + (dry ? 0 : 0.06), 0.06, 0.75);
     if (Math.random() > pTake) { this.refuse(f); return; }
     this.state = 'take'; this.t = 0; f.state = 'hooked'; this.look = null;
+    this.charge = null; // a half-loaded recast is dropped: the press that follows sets the hook instead of casting away from the fish
     if (dry) { a.water.disturb(fly.x, fly.z, 0.3, 0.03); a.audio.play('plop', { x: fly.x, y: wl, z: fly.z, gain: 0.55 }); }
   }
 
@@ -334,8 +353,9 @@ export class Fishing {
     if (holding) {
       this.T += dt * (0.3 + (this.run ? (against ? 0.45 : 1.2) * this.pull : 0));
       this.p += dt * (0.11 / this.pull) * (this.run ? (against ? 0.3 : -0.4) : 1);
+      // the reel clicks as you wind; while the line is near breaking the drag screams (faster, higher)
       this.tick -= dt;
-      if (this.tick < 0) { this.tick = 0.11; a.audio.play('tick', { gain: 0.1, wet: 0 }); }
+      if (this.tick < 0) { const strain = this.T > 0.8; this.tick = strain ? 0.045 : 0.095; a.audio.play('reel', { gain: strain ? 0.18 : 0.14, wet: 0, pitch: 0.9 + this.T * (strain ? 0.6 : 0.35) }); }
       this.slack = 0;
     } else {
       this.T -= dt * 0.75;
@@ -343,7 +363,9 @@ export class Fishing {
       this.slack = this.T < 0.1 ? this.slack + dt : 0;
     }
     this.T = clamp(this.T, 0, 1.2); this.p = clamp(this.p, 0, 1);
-    if (this.T >= 1) { a.audio.play('tick', { gain: 0.6, wet: 0.1 }); this.end('Snap! The line broke'); return null; }
+    // past breaking strain the line holds for a heartbeat (time to see the red bar and ease off), then parts
+    this.over = this.T >= 1 ? (this.over || 0) + dt : Math.max(0, (this.over || 0) - dt * 2);
+    if (this.over > 0.4) { a.audio.play('tick', { gain: 0.6, wet: 0.1 }); this.end('Snap! The line broke'); return null; }
     if (this.slack > 4) { this.end('The line went slack and it threw the hook'); return null; }
     // where it is: along the way in, off to the side it's running
     this.off = clamp(this.off + this.run * dt * 1.4 * this.pull * (against ? 0.4 : 1) - this.off * dt * 0.4, -3.5, 3.5);
@@ -360,7 +382,7 @@ export class Fishing {
     if (Math.random() < dt * 6) a.water.disturb(f.x, f.z, 0.25, 0.012 + Math.abs(this.run) * 0.02);
     if (this.p >= 1) { this.state = 'net'; this.t = 0; this.run = 0; this.leap = 0; return null; }
     const dir = this.run < 0 ? 'left ◀' : 'right ▶', steerTo = this.run < 0 ? 'right' : 'left';
-    const text = this.leap > 0 ? 'It’s leaping! Let go!' : this.run ? (against ? `It’s turning… keep the rod ${steerTo}` : `It’s running ${dir}: steer the rod ${steerTo}`) : holding && this.T > 0.8 ? 'The line is tight: ease off!' : 'Fish on! Hold to reel in';
+    const text = this.leap > 0 ? 'It’s leaping! Let go!' : this.over > 0 ? 'It’s about to break: let go!' : this.run ? (against ? `It’s turning… keep the rod ${steerTo}` : `It’s running ${dir}: steer the rod ${steerTo}`) : holding && this.T > 0.8 ? 'The line is tight: ease off!' : 'Fish on! Hold to reel in';
     return { text, T: this.T, steer: { side: this.side, run: this.run } };
   }
 
@@ -415,16 +437,28 @@ export class Fishing {
     }
   }
 
-  // rebuild a tube along a curve; radius(s, point) sets each ring's size
+  // update a pre-allocated 4-sided tube in-place along a curve; radius(s, point) sets each ring's size
   tube(mesh, curve, n, radius) {
-    const geo = new THREE.TubeGeometry(curve, n, 1, 4, false), p = geo.attributes.position, c = new THREE.Vector3(), v = new THREE.Vector3();
+    const p = mesh.geometry.attributes.position, arr = p.array;
     for (let j = 0; j <= n; j++) {
-      curve.getPointAt(j / n, c);
-      const r = radius(j / n, c);
-      for (let s = 0; s <= 4; s++) { const i = j * 5 + s; v.fromBufferAttribute(p, i).sub(c).multiplyScalar(r).add(c); p.setXYZ(i, v.x, v.y, v.z); }
+      const u = j / n;
+      curve.getPoint(u, _c);
+      curve.getTangent(u, _t);
+      if (j === 0) {
+        _up.set(Math.abs(_t.y) < 0.9 ? 0 : 1, Math.abs(_t.y) < 0.9 ? 1 : 0, 0);
+        _n.crossVectors(_t, _up).normalize();
+      } else {
+        _n.addScaledVector(_t, -_n.dot(_t));
+        if (_n.lengthSq() < 1e-6) _n.set(1, 0, 0); else _n.normalize();
+      }
+      _b.crossVectors(_n, _t);
+      const r = radius(u, _c), base = j * 12;
+      arr[base]     = _c.x + _n.x * r; arr[base + 1]  = _c.y + _n.y * r; arr[base + 2]  = _c.z + _n.z * r;
+      arr[base + 3] = _c.x + _b.x * r; arr[base + 4]  = _c.y + _b.y * r; arr[base + 5]  = _c.z + _b.z * r;
+      arr[base + 6] = _c.x - _n.x * r; arr[base + 7]  = _c.y - _n.y * r; arr[base + 8]  = _c.z - _n.z * r;
+      arr[base + 9] = _c.x - _b.x * r; arr[base + 10] = _c.y - _b.y * r; arr[base + 11] = _c.z - _b.z * r;
     }
-    mesh.geometry.dispose();
-    mesh.geometry = geo;
+    p.needsUpdate = true;
   }
 
   // held up out of the water for a moment, then let go

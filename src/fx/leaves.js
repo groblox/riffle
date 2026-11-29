@@ -132,7 +132,12 @@ export class Leaves {
       this.mesh.instanceColor.setXYZ(i, L.c[0], L.c[1], L.c[2]);
     }
     this.mesh.count = n;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor.needsUpdate = true;
+    if (n > 0 || this.prevN) {
+      this.prevN = n;
+      if (n > 0) {
+        this.mesh.instanceMatrix.needsUpdate = true;
+        this.mesh.instanceColor.needsUpdate = true;
+      }
+    }
   }
 }

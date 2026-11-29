@@ -30,6 +30,8 @@ export const U = {
   uCamPos: { value: new THREE.Vector3() },
   uContact: { value: null }, // ground occlusion around the feet of rocks (world xz map)
   uLake: { value: new THREE.Vector4(LAKE.x, LAKE.z, LAKE.y, LAKE.r) }, // the tarn: centre xz, water level, radius
+  uShadowSize: { value: 8192 },
+  uFirePos: { value: new THREE.Vector4(0, -1000, 0, 0) }, // campfire world xyz + active intensity
 };
 
 export function initEnv() {
@@ -54,6 +56,8 @@ uniform float uWet;
 uniform float uNight;
 uniform vec4 uPushers[8];
 uniform vec4 uLake;
+uniform float uShadowSize;
+uniform vec4 uFirePos;
 ${profileGLSL}
 
 // winter snow only settles high up: the canyon rims, the ridgetops and the peaks, never the valley or the lower slopes

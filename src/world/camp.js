@@ -887,9 +887,10 @@ export class Camp {
       this.ghostMat.opacity = 0.3 + 0.08 * Math.sin(t * 5);
       a.audio.fire = null;
       this.light.intensity = 0;
+      U.uFirePos.value.w = 0;
       return;
     }
-    if (!this.placed) return;
+    if (!this.placed) { U.uFirePos.value.w = 0; return; }
     const f = this.fire, night = U.uNight.value, rain = U.uRain.value;
     this.heat += (1 - this.heat) * Math.min(1, dt * 0.12);
     const flick = 0.82 + 0.1 * Math.sin(t * 9.3) + 0.06 * Math.sin(t * 23.1 + 1.3) + 0.05 * Math.sin(t * 4.1 + 0.4);
@@ -899,6 +900,7 @@ export class Camp {
     this.hazeK.value = k * (0.25 + night * 0.9);
     this.light.intensity = k * flick * (1.6 + night * 5.5);
     this.light.position.y = f.wy + 0.42 + 0.04 * Math.sin(t * 7.1);
+    U.uFirePos.value.set(f.wx, this.light.position.y, f.wz, k * flick * (0.35 + night * 1.15));
     // flame cards face the camera; taller when stoked
     const cam = a.camera.position;
     const yaw = Math.atan2(cam.x - f.wx, cam.z - f.wz);

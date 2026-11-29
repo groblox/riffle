@@ -54,6 +54,19 @@ export class AudioEngine {
     this.ready = true;
     this.sfx.gain.value = this.ambBus.gain.value = this.volume;
     this.master.gain.setTargetAtTime(this.muted ? 0 : 1, ctx.currentTime, 1.5);
+    if (!this._visBound) {
+      this._visBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx) return;
+        if (document.hidden) {
+          this.ctx.suspend().catch(() => {});
+          if (this.trackEl && !this.trackEl.paused) this.trackEl.pause();
+        } else {
+          this.ctx.resume().catch(() => {});
+          if (this.trackOn && this.musicOn && this.trackEl && this.trackEl.paused) this.trackEl.play().catch(() => {});
+        }
+      });
+    }
   }
 
   setVolume(v) {
@@ -169,20 +182,29 @@ export class AudioEngine {
     const pan = clamp((dx * L.rx + dz * L.rz) / Math.max(d, 1) * 0.9, -0.95, 0.95);
     return { g, pan, d };
   }
-  out(pan = 0, gain = 1, wet = 0.2, bus = this.sfx) {
+  out(pan = 0, gain = 1, wet = 0.2, bus = this.sfx, life = 4.5) {
     const ctx = this.ctx;
     const g = ctx.createGain(); g.gain.value = gain;
     const p = ctx.createStereoPanner(); p.pan.value = pan;
     g.connect(p).connect(bus);
-    if (wet > 0) { const w = ctx.createGain(); w.gain.value = wet; p.connect(w).connect(this.reverb); }
+    let w = null;
+    if (wet > 0) { w = ctx.createGain(); w.gain.value = wet; p.connect(w).connect(this.reverb); }
+    if (life > 0) {
+      setTimeout(() => {
+        try { g.disconnect(); p.disconnect(); if (w) w.disconnect(); } catch {}
+      }, life * 1000);
+    }
     return g;
   }
   // a recording at a spot in the world (placed and attenuated like the synthesized calls); false if it hasn't loaded
-  voice(key, x, y, z, { ref = 25, roll = 0.9, gain = 1, wet = 0.4, rate = 1, delay = 0, from, dur, fade = 0.1, pick } = {}) {
+  voice(key, x, y, z, { ref = 25, roll = 0.9, gain = 1, wet = 0.4, rate = 1, delay = 0, from = 0, dur, fade = 0.1, pick } = {}) {
     if (!this.samples || !this.samples[key]) return false;
+    const set = this.samples[key];
+    const sm = pick ?? set[Math.floor(Math.random() * set.length)];
+    const len = Math.min(dur ?? 1e9, sm.buffer.duration - from) / rate;
     const sp = this.spatial(x, y, z, ref, roll);
-    const out = this.out(sp.pan, gain * sp.g, wet);
-    this.sample(key, out, this.ctx.currentTime + 0.05 + delay, { rate, from, dur, fade, pick });
+    const out = this.out(sp.pan, gain * sp.g, wet, this.sfx, delay + len + 0.5);
+    this.sample(key, out, this.ctx.currentTime + 0.05 + delay, { rate, from, dur, fade, pick: sm });
     return true;
   }
   noiseSrc(buf = this.white, rate = 1) {
@@ -273,7 +295,7 @@ export class AudioEngine {
     const gain = (o.gain ?? 1) * sp.g;
     if (gain < 0.004) return;
     const wet = o.wet ?? clamp(0.12 + sp.d / 120, 0.1, 0.6);
-    const out = this.out(sp.pan, gain, wet);
+    const out = this.out(sp.pan, gain, wet, this.sfx, name === 'thunder' ? 7.0 : 4.0);
     const size = o.size ?? 1;
     switch (name) {
       case 'splash': {
@@ -301,6 +323,18 @@ export class AudioEngine {
         break;
       }
       case 'throw': this.burst(out, t, 0.25, 0.12, 'bandpass', 600, 1.2, 2200); break;
+      case 'cast': {
+        const p = o.pitch ?? 1;
+        this.burst(out, t, 0.22, 0.11, 'bandpass', 850 * p, 1.4, 3200 * p, this.pink);
+        this.burst(out, t + 0.08, 0.12, 0.055, 'highpass', 2800 * p, 0.9);
+        break;
+      }
+      case 'reel': {
+        const p = (o.pitch ?? 1) * rand(0.96, 1.04);
+        this.modes(out, t, [[2150 * p, 0.0045, 0.16], [4300 * p, 0.0025, 0.08]]);
+        this.burst(out, t, 0.005, 0.1, 'bandpass', 3400 * p, 3.2);
+        break;
+      }
       case 'clack': {
         if (this.knock(out, t, size, 0.6)) break;
         // stone on stone: a hard contact click, then a few stiff, quickly damped modes; bigger stones ring
@@ -554,7 +588,7 @@ export class AudioEngine {
   coyotes(x, y, z) {
     if (this.voice('coyote', x, y, z, { ref: 60, roll: 0.6, gain: 1.2, wet: 0.85, rate: rand(0.97, 1.05), fade: 1.2 })) { this.heard('coyote'); return; }
     const sp = this.spatial(x, y, z, 60, 0.6);
-    const out = this.out(sp.pan, 0.55 * sp.g, 0.85);
+    const out = this.out(sp.pan, 0.55 * sp.g, 0.85, this.sfx, 6.5);
     const t0 = this.ctx.currentTime + 0.05;
     for (let v = 0; v < 3; v++) {
       let t = t0 + v * rand(0.3, 1.2);
@@ -574,7 +608,7 @@ export class AudioEngine {
   // a bull elk bugling across the valley in the autumn rut: a rising whistle that holds, breaks, then a few grunts
   elk(x, y, z) {
     const sp = this.spatial(x, y, z, 70, 0.6);
-    const out = this.out(sp.pan, 0.5 * sp.g, 0.85);
+    const out = this.out(sp.pan, 0.5 * sp.g, 0.85, this.sfx, 6.0);
     const ctx = this.ctx, t = ctx.currentTime + 0.05, top = rand(1300, 1600);
     for (const [k, a] of [[1, 0.16], [2, 0.04], [0.5, 0.05]]) {
       const o = ctx.createOscillator(); o.type = 'sine';
@@ -595,13 +629,13 @@ export class AudioEngine {
     this.heard('elk');
   }
   cricket(pan, gain, rate) {
-    const out = this.out(pan, gain, 0.2, this.ambBus);
+    const out = this.out(pan, gain, 0.2, this.ambBus, 0.35);
     const t = this.ctx.currentTime + 0.02;
     const f = rand(4100, 4500);
     for (let i = 0; i < 3; i++) this.tone(out, 'sine', f, f, t + i * 0.045 * rate, 0.025, 0.05, 0.003);
   }
   bubble(pan, gain) {
-    const out = this.out(pan, gain, 0.1, this.ambBus);
+    const out = this.out(pan, gain, 0.1, this.ambBus, 0.25);
     const t = this.ctx.currentTime + 0.01;
     const f = rand(350, 1300);
     this.tone(out, 'sine', f, f * rand(1.4, 2.6), t, rand(0.02, 0.07), rand(0.15, 0.4), 0.002);
@@ -628,7 +662,7 @@ export class AudioEngine {
     while (this.crackleAcc > 1) {
       this.crackleAcc -= 1;
       const t = now + rand(0.01, 0.06);
-      const out = this.out(clamp(sp.pan + rand(-0.15, 0.15), -1, 1), sp.g * Math.min(f.k, 1.4), 0.12);
+      const out = this.out(clamp(sp.pan + rand(-0.15, 0.15), -1, 1), sp.g * Math.min(f.k, 1.4), 0.12, this.sfx, 0.25);
       if (Math.random() < 0.1) { this.burst(out, t, rand(0.01, 0.025), rand(0.3, 0.55), 'bandpass', rand(700, 1400), 1.5); this.burst(out, t + 0.004, 0.006, 0.25, 'highpass', 4000, 0.7); }
       else this.burst(out, t, rand(0.003, 0.012), rand(0.05, 0.25), 'bandpass', rand(1800, 5200), rand(1.5, 4));
     }

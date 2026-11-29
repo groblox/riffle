@@ -58,6 +58,11 @@ export class Controls {
     this.gest = null;          // two-finger gesture { cx, cy, span, ang }
     this.lastTouchUp = -1e9;
     this.ray = new THREE.Raycaster();
+    this._want = new THREE.Vector3();
+    this._off = new THREE.Vector3();
+    this._pos = new THREE.Vector3();
+    this._look = new THREE.Vector3();
+    this._qScratch = new THREE.Quaternion();
 
     window.addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -381,7 +386,7 @@ export class Controls {
     }
     const speed = (4 + this.dist * 0.55) * PACE * fine;
     const len = Math.hypot(fx, fz);
-    const want = new THREE.Vector3();
+    const want = this._want.set(0, 0, 0);
     if (len > 0) {
       fx /= len; fz /= len;
       const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
@@ -431,14 +436,14 @@ export class Controls {
     this.occP += clamp((need - this.occP) * (1 - Math.exp(-dt * (need > this.occP ? 5 : 1.2))), -0.7 * dt, 1.5 * dt);
     const pitch = Math.min(1.45, pitch0 + this.occP);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const off = new THREE.Vector3(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp).multiplyScalar(this.dist);
+    const off = this._off.set(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp).multiplyScalar(this.dist);
     // the eye stays inside the detailed terrain: if orbiting or zooming would carry it out,
     // the focus slides inward instead
     const C = VIEW.cam;
     const sx = this.smoothTarget.x + off.x, sz = this.smoothTarget.z + off.z;
     const ox = sx > C ? sx - C : sx < -C ? sx + C : 0, oz = sz > C ? sz - C : sz < -C ? sz + C : 0;
     if (ox || oz) { this.smoothTarget.x -= ox; this.smoothTarget.z -= oz; this.target.x -= ox; this.target.z -= oz; }
-    const pos = this.smoothTarget.clone().add(off);
+    const pos = this._pos.copy(this.smoothTarget).add(off);
     // keep camera above ground / water
     // (the highest of a few spots around the eye, so it starts to rise just before a ledge reaches it)
     let minY = isWater(pos.x, pos.z) ? Math.max(groundAt(pos.x, pos.z), waterLevel(pos.z)) + 0.55 : groundAt(pos.x, pos.z) + 1.05;
@@ -451,7 +456,7 @@ export class Controls {
     if (pos.y < this.floorY) pos.y = this.floorY;
     this.camera.position.copy(pos);
     // look slightly above the focus when close, so the horizon shows
-    const look = this.smoothTarget.clone();
+    const look = this._look.copy(this.smoothTarget);
     look.y += lerp(0.35, 0, smoothstep(4, 40, this.dist));
     this.camera.lookAt(look);
     this.ease(dt);
@@ -485,7 +490,7 @@ export class Controls {
     this.blend = Math.min(1, this.blend + dt / 1.0);
     const e = this.blend * this.blend * (3 - 2 * this.blend);
     c.position.lerpVectors(f.p, c.position, e);
-    c.quaternion.slerpQuaternions(f.q, c.quaternion.clone(), e);
+    c.quaternion.slerpQuaternions(f.q, this._qScratch.copy(c.quaternion), e);
     if (!this.seat) { c.fov = f.fov + (this.baseFov - f.fov) * e; c.updateProjectionMatrix(); }
   }
 }

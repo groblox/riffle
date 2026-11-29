@@ -106,7 +106,7 @@ app.visitCamp = () => {
   if (mine) sites.unshift({ name: 'Your camp', x: mine.x, z: mine.z, r: 5, mine: true });
   const t = c.target, d = (s) => Math.hypot(s.x - t.x, s.z - t.z);
   let i;
-  if (campStop !== null && campStop < sites.length && d(sites[campStop]) < 14) i = (campStop + 1) % sites.length;
+  if (campStop !== null && campStop < sites.length && (c.flight || d(sites[campStop]) < 18)) i = (campStop + 1) % sites.length;
   else { i = 0; sites.forEach((s, k) => { if (d(s) < d(sites[i])) i = k; }); if (d(sites[i]) < 6 && sites.length > 1) i = (i + 1) % sites.length; }
   campStop = i;
   const s = sites[i];
@@ -223,6 +223,7 @@ async function boot() {
     app.veg.lodScale = app.quality.grass;
     app.veg.grassFar = app.quality.grassFar;
     app.sky.setShadowQuality(app.quality.shadow, app.quality.shadowR);
+    U.uShadowSize.value = app.quality.shadow;
     app.water.reflScale = app.quality.refl;
     const ao = app.quality.ao;
     app.pipeline.ao.on = !!ao;
@@ -352,7 +353,7 @@ async function boot() {
       acc.leaf += dt * (0.4 + U.uWind.value.z * 2.5 * (0.5 + app.gust));
       while (acc.leaf > 1) {
         acc.leaf -= 1;
-        const near = app.veg.trees.filter((tr) => (tr.kind === 'aspen' || tr.kind === 'willow') && Math.abs(tr.x - f.x) < 45 && Math.abs(tr.z - f.z) < 45);
+        const near = app.veg.deciduousTrees.filter((tr) => Math.abs(tr.x - f.x) < 45 && Math.abs(tr.z - f.z) < 45);
         if (near.length) {
           const tr = near[Math.floor(Math.random() * near.length)];
           const a = Math.random() * 6.28;
@@ -367,7 +368,7 @@ async function boot() {
   const sunScreen = new THREE.Vector3();
   let fpsAcc = 0, fpsN = 0, flash = 0;
   app.gust = 0;
-  const right = new THREE.Vector3();
+  const right = new THREE.Vector3(), camFwd = new THREE.Vector3();
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(Math.max((now - last) / 1000, 0), 0.05);
@@ -411,7 +412,8 @@ async function boot() {
     app.interact.update(dt);
     app.water.update(dt);
     app.rocks.update(dt);
-    app.veg.update(dt, camera.position);
+    camera.getWorldDirection(camFwd);
+    app.veg.update(dt, camera.position, camFwd);
     const cur = app.interact.cursor;
     app.fish.update(dt);
     app.fishing.update(dt);
@@ -440,7 +442,7 @@ async function boot() {
     app.sparks.update(dt, camera, app.height);
 
     // audio
-    camera.getWorldDirection(right); right.cross(camera.up).normalize();
+    right.copy(camFwd).cross(camera.up).normalize();
     audio.update(dt, {
       camPos: camera.position, right, focus: c.smoothTarget, zoom: c.dist, wind: wv.z, gust: app.gust, rain: U.uRain.value,
       night: U.uNight.value, season: U.uSeason.value, turb: clamp(streamTurb(c.smoothTarget.z) + 0.3, 0, 1.5),
