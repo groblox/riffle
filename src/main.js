@@ -22,6 +22,7 @@ import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
 import { AudioEngine } from './audio/audio.js';
 import { UI } from './ui/ui.js';
+import { readPrefs } from './core/prefs.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
@@ -63,28 +64,35 @@ window.__riffle = app;
 app.shape = shapeModule;
 
 mountVersion();
+
+// dock choices are remembered between visits: saved as the visitor makes them, never from the URL
+const WEATHER = { clear: { cloud: 0.28, rain: 0 }, cloudy: { cloud: 0.82, rain: 0 }, rain: { cloud: 0.95, rain: 1 } };
+const applyWeather = (w) => {
+  app.sky.cloudTarget = WEATHER[w].cloud;
+  app.sky.rainTarget = WEATHER[w].rain;
+  app.windBase = w === 'rain' ? Math.max(1.0, app.windUser) : app.windUser;
+};
+const setMuted = (m) => { audio.setMuted(m); ui.setMuted(m); ui.save('riffle.muted', m ? '1' : '0'); };
+const setMusic = (on) => { audio.setMusic(on); ui.setMusic(on); ui.save('riffle.musicOn', on ? '1' : '0'); };
+
 const ui = new UI(document.getElementById('ui'), {
   setTime: (t) => { app.sky.time = t; },
   togglePause: () => { app.sky.paused = !app.sky.paused; ui.setPaused(app.sky.paused); },
-  setWeather: (w) => {
-    app.sky.cloudTarget = w === 'clear' ? 0.28 : w === 'cloudy' ? 0.82 : 0.95;
-    app.sky.rainTarget = w === 'rain' ? 1 : 0;
-    app.windBase = w === 'rain' ? Math.max(1.0, app.windUser) : app.windUser;
-  },
-  setSeason: (s) => { app.seasonTarget = s; },
-  setWind: (v) => { app.windUser = v; app.windBase = v; },
+  setWeather: (w) => { applyWeather(w); ui.save('riffle.weather', w); },
+  setSeason: (s) => { app.seasonTarget = s; ui.save('riffle.season', String(s)); },
+  setWind: (v) => { app.windUser = v; app.windBase = v; ui.save('riffle.wind', String(v)); },
   setVolume: (v) => audio.setVolume(v),
   setMusicVolume: (v) => audio.setMusicVolume(v),
   setWaterVolume: (v) => audio.setWaterVolume(v),
   skipMusic: () => {
     if (!audio.ready) return;
-    if (!audio.musicOn) { audio.setMusic(true); ui.setMusic(true); }
+    if (!audio.musicOn) setMusic(true);
     const title = audio.skipTrack();
     if (title) ui.toast(`<span class="em">♪</span> ${title}`, '', 2600);
   },
-  toggleMute: () => { audio.setMuted(!audio.muted); ui.setMuted(audio.muted); },
-  toggleMusic: () => { audio.setMusic(!audio.musicOn); ui.setMusic(audio.musicOn); },
-  setQuality: (q) => app.setQuality(q),
+  toggleMute: () => setMuted(!audio.muted),
+  toggleMusic: () => setMusic(!audio.musicOn),
+  setQuality: (q) => { app.qualityChecked = true; app.setQuality(q); ui.save('riffle.quality', String(q)); },
   pageSound: () => audio.play('page', { gain: 0.6, wet: 0.05 }),
   bookSound: (name) => audio.play(name, { gain: 0.8, wet: 0.04 }),
   setControls: (on) => { const c = app.controls; if (!c) return; c.enabled = on; c.keys.clear(); c.velocity.set(0, 0, 0); },
@@ -115,6 +123,7 @@ app.visitCamp = () => {
 };
 
 async function boot() {
+  const saved = readPrefs((k) => ui.load(k));
   ui.setProgress(0.05, 'Weaving noise…');
   await tick();
   initEnv();
@@ -128,8 +137,9 @@ async function boot() {
   app.sky = new Sky(scene);
   ui.setProgress(0.45, 'Growing aspens and grass…');
   await tick();
-  // phones and tablets start on Low (High is tuned for a desktop graphics card)
-  const qIdx = params.has('q') ? parseInt(params.get('q'), 10) : ui.touch ? 0 : 1;
+  // the URL wins, then the remembered choice; otherwise phones and tablets start on Low (High is tuned for a
+  // desktop graphics card)
+  const qIdx = params.has('q') ? parseInt(params.get('q'), 10) : saved.quality ?? (ui.touch ? 0 : 1);
   app.quality = QUALITY[qIdx];
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
   app.veg = new Vegetation(scene, rockData, 1, 1.6);
@@ -184,9 +194,12 @@ async function boot() {
   c0.solidAt = (x, z) => app.rocks.supportAt(x, z);
   audio.onHeard = (id) => ui.discover(id, 'heard');
 
-  // initial state
-  app.windUser = 0.6; app.windBase = 0.6;
-  app.seasonTarget = 1; U.uSeason.value = 1;
+  // initial state: the remembered dock settings (or the defaults), then the URL on top
+  app.windUser = app.windBase = saved.wind ?? 0.6;
+  ui.setWind(app.windUser);
+  app.seasonTarget = U.uSeason.value = saved.season ?? 1;
+  if (saved.muted !== null) { audio.setMuted(saved.muted); ui.setMuted(saved.muted); }
+  if (saved.musicOn !== null) { audio.setMusic(saved.musicOn); ui.setMusic(saved.musicOn); }
   const c = app.controls;
   if (params.has('t')) app.sky.time = parseFloat(params.get('t'));
   if (params.has('x')) c.target.x = c.smoothTarget.x = parseFloat(params.get('x'));
@@ -197,6 +210,15 @@ async function boot() {
   if (params.has('pause')) app.sky.paused = true;
   if (params.has('season')) { app.seasonTarget = U.uSeason.value = parseFloat(params.get('season')); }
   if (params.has('rain')) { app.sky.rainTarget = U.uRain.value = 1; app.sky.cloudTarget = U.uCloud.value = 0.95; }
+  else if (saved.weather) {
+    applyWeather(saved.weather);
+    U.uCloud.value = app.sky.cloudTarget; U.uRain.value = app.sky.rainTarget;
+  }
+  // show what's in effect on the dock
+  ui.selectSeg('.season', 's', Math.round(app.seasonTarget));
+  const weather = params.has('rain') ? 'rain' : saved.weather;
+  if (weather) ui.selectSeg('.weather', 'w', weather);
+  app.camp.restore();
 
   // (a finger "leaves" every time it lifts; touch tracks its own presence in Controls)
   canvas.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') app.pointerInside = true; });
@@ -240,8 +262,8 @@ async function boot() {
     if (e.code === 'KeyH') ui.toggleHidden();
     if (e.code === 'KeyJ') ui.toggleGuide();
     if (e.code === 'KeyP') { app.sky.paused = !app.sky.paused; ui.setPaused(app.sky.paused); }
-    if (e.code === 'KeyM') { audio.setMuted(!audio.muted); ui.setMuted(audio.muted); }
-    if (e.code === 'KeyN') { audio.setMusic(!audio.musicOn); ui.setMusic(audio.musicOn); }
+    if (e.code === 'KeyM') setMuted(!audio.muted);
+    if (e.code === 'KeyN') setMusic(!audio.musicOn);
     if (e.code === 'KeyT') app.sky.time = (app.sky.time + 1) % 24;
     if (e.code === 'Slash') ui.toggleHints();
     if (e.code === 'Escape') ui.toggleGuide(false);
@@ -378,8 +400,9 @@ async function boot() {
       const fps = fpsN / fpsAcc;
       ui.setFps(Math.round(fps));
       fpsAcc = 0; fpsN = 0;
-      // first-run safety net: if the default preset is struggling, step down once and say so
-      if (entered && !params.has('q') && app.quality === QUALITY[1] && !app.qualityChecked) {
+      // first-run safety net: if the default preset is struggling, step down once and say so (not when a quality
+      // was asked for, in the URL or on an earlier visit; the step down itself isn't saved)
+      if (entered && !params.has('q') && saved.quality === null && app.quality === QUALITY[1] && !app.qualityChecked) {
         app.fpsLog = (app.fpsLog || []).concat(fps);
         if (app.fpsLog.length >= 6) {
           app.qualityChecked = true;

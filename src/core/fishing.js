@@ -14,6 +14,7 @@ import { U } from './env.js';
 import { flowAt, waterLevel, isWater, groundAt, lateral, streamCenter, streamHalfW, streamSlope } from '../world/shape.js';
 import { splashFx } from '../fx/particles.js';
 import { clamp, lerp } from '../noise.js';
+import { jsonObject } from './prefs.js';
 
 const N = 24;          // points along the drawn line
 const REACH = 24;      // longest cast, m from the angler
@@ -54,7 +55,7 @@ export class Fishing {
     this.state = 'idle';   // idle · cast · drift · take · fight · net
     this.flyKind = app.ui.load('riffle.fly') === 'nymph' ? 'nymph' : 'dry';
     this.caught = parseInt(app.ui.load('riffle.catches') || '0', 10) || 0;
-    try { this.best = JSON.parse(app.ui.load('riffle.bestCatch') || '{}'); } catch { this.best = {}; }
+    this.best = jsonObject(app.ui.load('riffle.bestCatch'));
     // the line and the rod are thin pre-allocated tubes updated in-place each frame (a GL line is one pixel wide and vanishes against water)
     this.pts = Array.from({ length: N }, () => new THREE.Vector3());
     this.curve = new THREE.CatmullRomCurve3(this.pts);

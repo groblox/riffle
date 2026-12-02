@@ -154,6 +154,12 @@ Vertex colours are linear: values around 0.5 render nearly white. Match the exis
 | `riffle.fxLevel`, `riffle.riverLevel`, `riffle.musicLevel` | the slider positions (0–1); the old `riffle.vol` / `waterVol` / `musicVol` keys are no longer read |
 | `riffle.dockFolded`, `riffle.trayFolded` | whether the dock and the touch tray are folded |
 | `riffle.catches`, `riffle.bestCatch`, `riffle.fly` | fish landed, the best (cm) per species (shown in the field guide), the fly on the line |
+| `riffle.quality`, `riffle.season` | graphics preset and season (0–2); a saved quality also turns off the auto-fallback to Low |
+| `riffle.weather`, `riffle.wind` | `clear` / `cloudy` / `rain`, and the wind slider (0–1.6) |
+| `riffle.musicOn`, `riffle.muted` | music on and mute-all (`1` / `0`) |
+| `riffle.camp` | the pitched camp, `{x, z, rot, lantern}`: saved by `camp.confirm()` and lantern clicks, removed by `camp.packUp()` (not written by the `camp.place()` debug hook) |
+
+The dock keys are written only when the visitor changes something, so URL parameters (`q`, `season`, `rain`) win without overwriting them, and the auto-fallback to Low is not saved. Reading goes through `core/prefs.js`, which treats malformed values as unset. At boot `camp.restore()` runs `camp.check()` first, and leaves a spot that fails it stored but unpitched (stones moved last visit are not remembered, so a camp pitched where one had been cleared will not come back).
 
 ---
 
@@ -239,6 +245,7 @@ These cost real time before. Read them before touching the related code.
 - To test in headless Chrome, open a Playwright context with `hasTouch: true, isMobile: true` and send `Input.dispatchTouchEvent` through a CDP session (Playwright's `tap` only does single taps).
 
 **Workflow**
+- Settings and the camp persist in `localStorage`, so a test browser carries them between loads. Clear storage (or use a fresh context) for a default start.
 - Headless Chrome runs requestAnimationFrame at about 1 fps. Animated critters barely move, and the auto-quality check can wrongly drop to Low, so always pass `q=1` when testing.
 - The project lives in a synced folder, which has produced sync-conflict copies such as `src/critters/birds (# Edit conflict …).js`. `.gitignore` excludes `*# Edit conflict*`. Nothing imports those files; delete them locally if you like.
 - Git on Windows warns about LF/CRLF on commit. It's harmless; there's no `.gitattributes`.

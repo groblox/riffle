@@ -1,6 +1,7 @@
 // DOM overlay: intro, HUD, controls dock, tooltip, discovery toasts, field guide.
 import { GUIDE } from './guide.js';
 import { Folio, SKETCH_DEFS, sketchSVG } from './folio.js';
+import { jsonArray } from '../core/prefs.js';
 
 const ICONS = {
   sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>',
@@ -56,7 +57,7 @@ export function touchText(s) {
 export class UI {
   constructor(root, cb) {
     this.root = root; this.cb = cb;
-    this.found = new Set(JSON.parse(this.load('riffle.found') || '[]'));
+    this.found = new Set(jsonArray(this.load('riffle.found')));
     this.hidden = false;
     this.touch = false;
     this.tool = null;
@@ -231,6 +232,7 @@ export class UI {
 
   load(k) { try { return localStorage.getItem(k); } catch { return null; } }
   save(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+  remove(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
 
   setProgress(p, text) {
     this.$('.loader .bar').style.width = `${Math.round(p * 100)}%`;
@@ -321,6 +323,7 @@ export class UI {
   setPaused(p) { this.$('.play').innerHTML = p ? ICONS.play : ICONS.pause; }
   setMuted(m) { this.$('.mute').innerHTML = m ? ICONS.mute : ICONS.sound; }
   setMusic(on) { this.$('.music').classList.toggle('on', on); }
+  setWind(v) { this.$('.wind').value = v; }
   setCamp(on) { this.$('.camp').classList.toggle('on', on); this.$('.camp-t').classList.toggle('on', on); }
   toggleHidden(force) {
     this.hidden = force ?? !this.hidden;

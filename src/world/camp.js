@@ -8,6 +8,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { groundAt, waterLevel, normalAt, isWater, inLake, WORLD, CAMPSITES } from './shape.js';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
+import { parseCamp } from '../core/prefs.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -593,6 +594,7 @@ export class Camp {
     this.app.ui.setCamp && this.app.ui.setCamp(false);
     const first = !this.placed;
     this.settle({ ...this.ghost }, false);
+    this.save();
     const a = this.app, f = this.fire;
     a.audio.play('rustle', { x: this.tent.wx, y: this.tent.wy + 0.5, z: this.tent.wz, gain: 0.9, size: 1.2 });
     setTimeout(() => a.audio.play('thud', { x: this.tent.wx, y: this.tent.wy, z: this.tent.wz, gain: 0.35, size: 0.3 }), 250);
@@ -622,12 +624,27 @@ export class Camp {
     a.audio.play('rustle', { x: this.tent.wx, y: this.tent.wy + 0.5, z: this.tent.wz, gain: 0.8 });
     for (let i = 0; i < 12; i++) a.parts.spawn({ x: this.fire.wx + (Math.random() - 0.5) * 0.3, y: this.fire.wy + 0.2, z: this.fire.wz + (Math.random() - 0.5) * 0.3, vy: 0.5 + Math.random() * 0.4, life: 4, size: 0.2, size1: 1.2, color: [0.6, 0.6, 0.62, 0.14], gravity: -0.05, drag: 0.6, shape: 3 });
     this.placed = null;
+    a.ui.remove('riffle.camp');
     this.restoreGround();
     this.root.visible = false; this.patch.visible = false; this.flames.visible = false;
     this.light.intensity = 0;
     this.picks = [];
     a.audio.fire = null;
     a.ui.toast('<div class="t-n">Camp packed up</div><div class="t-l">leave no trace</div>', 'small', 2400);
+  }
+
+  // the camp stays where it was left between visits
+  save() {
+    const p = this.placed;
+    if (p) this.app.ui.save('riffle.camp', JSON.stringify({ x: p.x, z: p.z, rot: p.rot, lantern: this.lantern }));
+  }
+  // quietly pitch the remembered camp, if its spot still passes the check
+  restore() {
+    const saved = parseCamp(this.app.ui.load('riffle.camp'));
+    if (!saved || this.check(saved.pose)) return false;
+    this.lantern = saved.lantern;
+    this.settle(saved.pose, true);
+    return true;
   }
 
   setGhost(on) {
@@ -783,6 +800,7 @@ export class Camp {
       }
       case 'table': {
         this.lantern = !this.lantern;
+        this.save();
         a.audio.play('tick', { x: it.wx, y: it.wy + 0.6, z: it.wz, gain: 0.7 });
         break;
       }
