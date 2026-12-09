@@ -28,6 +28,9 @@ const ICONS = {
   boat: '<svg viewBox="0 0 24 24"><path d="M5 13.5c4-6.5 10-8 14-8-.5 4-2.5 9-9.5 10.5z"/><path d="M8.5 14.5l7-6"/><path d="M2.5 19c2.2 1.2 4.3 1.2 6.5 0s4.3-1.2 6.5 0 4.3 1.2 6.5 0"/></svg>',
   whistle: '<svg viewBox="0 0 24 24"><path d="M4.5 13.5c0-3.2 2.6-5.5 5.6-5.5 2 0 3.5.9 4.4 2.1L20 8l1 2.6-5 2.2c0 3.4-2.6 5.7-5.7 5.7-3.2 0-5.8-2-5.8-5z"/><circle cx="10.2" cy="13.3" r="1.5"/><path d="M15.5 4.5l1.2-1.6M18.5 6l1.8-1"/></svg>',
   rod: '<svg viewBox="0 0 24 24"><path d="M3.5 20.5L19 4"/><path d="M19 4c1.5 4 1.5 9-1.5 13.5"/><path d="M17.5 17.5c-.6 1.6-2.2 2.4-3.4 1.5"/><circle cx="6.2" cy="17.8" r="1.6"/></svg>',
+  compass: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2 5.2-5.2 2 2-5.2z"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M12 4.5v10M7.8 10.5l4.2 4.2 4.2-4.2M5 19.5h14"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
   eye: '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 
@@ -128,6 +131,7 @@ export class UI {
               <button class="ib fish-d" title="Fly fishing (L)">${ICONS.rod}</button>
               <button class="ib camp" title="Pitch a camp (C)">${ICONS.tent}</button>
               <button class="ib visit" title="Fly to a campsite (V)">${ICONS.pin}</button>
+              <button class="ib places-d" title="Places: fly to a landmark or campsite" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}</button>
               <button class="ib photo" title="Hide interface (H)">${ICONS.camera}</button>
             </div>
             <div class="fps"></div>
@@ -148,6 +152,7 @@ export class UI {
           <button class="tb whistle">${ICONS.whistle}<span>Whistle</span></button>
           <button class="tb camp-t">${ICONS.tent}<span>Camp</span></button>
           <button class="tb visit-t">${ICONS.pin}<span>Campsites</span></button>
+          <button class="tb places-t" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}<span>Places</span></button>
           <button class="tb fold-t" aria-expanded="true">${ICONS.chevron}<span>Hide</span></button>
         </div>
         <div class="fish-hud glass">
@@ -157,6 +162,12 @@ export class UI {
         </div>
         <div class="tool-chip glass"></div>
         <div class="ctx"></div>
+        <div class="places glass" id="places" role="group" aria-label="Places" hidden></div>
+        <div class="photo-actions never-hide">
+          <button class="pa pa-save glass" type="button" title="Save a PNG of this view">${ICONS.save}<span>Save photo</span></button>
+          <button class="pa pa-link glass" type="button" title="Copy a link to this view">${ICONS.link}<span>Copy view link</span></button>
+          <div class="pa-note glass" role="status" aria-live="polite"></div>
+        </div>
         <button class="unhide never-hide glass" aria-label="Show the interface">${ICONS.eye}</button>
         <div class="hints hints-mouse">
           <div class="hint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> wander</div>
@@ -309,12 +320,121 @@ export class UI {
     for (const b of [this.$('.visit'), this.$('.tray .visit-t')]) b.addEventListener('click', () => cb.visitCamp && cb.visitCamp());
     this.$('.tool-chip').addEventListener('click', () => this.tool && cb.setTool && cb.setTool(this.tool));
     this.$('.unhide').addEventListener('click', () => this.toggleHidden(false));
+    this.bindPlaces();
+    this.bindPhotoActions();
     // stop pointer events on UI from reaching the canvas
-    for (const el of [this.hud.querySelector('.dock'), this.$('.guide-btn'), this.guide, this.$('.tray'), this.$('.tool-chip'), this.$('.ctx'), this.$('.unhide')]) {
+    for (const el of [this.hud.querySelector('.dock'), this.$('.guide-btn'), this.guide, this.$('.tray'), this.$('.tool-chip'), this.$('.ctx'), this.$('.unhide'), this.$('#places'), this.$('.photo-actions')]) {
       el.addEventListener('pointerdown', (e) => e.stopPropagation());
       el.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
     }
   }
+  // ---- Places: a small popover to fly straight to a landmark or campsite (V still steps through the campsites) ----
+  bindPlaces() {
+    const pop = this.$('#places');
+    this.placesTriggers = [this.$('.places-d'), this.$('.places-t')];
+    for (const b of this.placesTriggers) b.addEventListener('click', () => this.togglePlaces(true, b));
+    pop.addEventListener('click', (e) => {
+      const b = e.target.closest('.pl');
+      if (!b) return;
+      const p = this.placeList[+b.dataset.i];
+      this.togglePlaces(false);
+      if (p && this.cb.flyToPlace) this.cb.flyToPlace(p);
+    });
+    // outside click (a press anywhere that isn't the popover or its buttons) and Esc close it
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.placesOpen) return;
+      if (pop.contains(e.target) || this.placesTriggers.some((b) => b.contains(e.target))) return;
+      this.togglePlaces(false);
+    }, true);
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'Escape' || !this.placesOpen) return;
+      e.stopPropagation(); // this Esc only closes the popover (it doesn't also cancel a camp or close the book)
+      this.togglePlaces(false);
+    }, true);
+    addEventListener('resize', () => this.placesOpen && this.togglePlaces(false));
+  }
+
+  // `from`: the trigger that was pressed, so the popover sits by it. A second press on the same trigger closes it.
+  togglePlaces(open = !this.placesOpen, from) {
+    const pop = this.$('#places');
+    if (open && this.placesOpen && from === this.placesFrom) open = false;
+    if (!open) {
+      if (pop.contains(document.activeElement)) document.activeElement.blur();
+      this.placesOpen = false; pop.hidden = true;
+      for (const b of this.placesTriggers) { b.classList.remove('on'); b.setAttribute('aria-expanded', 'false'); }
+      return;
+    }
+    if (this.hidden || !this.cb.places) return;
+    if (this.folio.want) this.toggleGuide(false);
+    this.placeList = this.cb.places();
+    const row = (p, i) => `<button class="pl" type="button" data-i="${i}"><span class="pl-n">${p.name}</span><span class="pl-l">${p.note || ''}</span></button>`;
+    const group = (title, kind) => {
+      const rows = this.placeList.map((p, i) => (p.group === kind ? row(p, i) : '')).join('');
+      return rows ? `<div class="pl-h">${title}</div>${rows}` : '';
+    };
+    pop.innerHTML = group('Landmarks', 'landmark') + group('Campsites', 'camp');
+    pop.hidden = false;
+    this.placesOpen = true; this.placesFrom = from;
+    for (const b of this.placesTriggers) { const on = b === from; b.classList.toggle('on', on); b.setAttribute('aria-expanded', String(on)); }
+    // sit beside the tray's button (a column of them) or to the left of the dock; failing that, above the button / dock
+    const dock = from.closest('.dock'), r = (dock || from).getBoundingClientRect(), tray = from.closest('.tray');
+    const w = pop.offsetWidth;
+    const right = tray && getComputedStyle(tray).flexDirection === 'column';
+    const left = !right && dock && r.left - w - 12 >= 8;
+    const beside = right || left;
+    pop.style.maxHeight = `${Math.max(140, (beside ? r.bottom : r.top - 10) - 12)}px`;
+    const x = right ? r.right + 10 : left ? r.left - w - 12 : Math.min(Math.max(8, r.right - w), innerWidth - w - 8);
+    pop.style.left = `${Math.max(8, x)}px`;
+    pop.style.top = 'auto';
+    pop.style.bottom = `${Math.max(8, innerHeight - (beside ? r.bottom : r.top - 10))}px`;
+  }
+
+  // ---- photo mode actions: save a PNG of the view, copy a link back to it ----
+  bindPhotoActions() {
+    this.$('.pa-save').addEventListener('click', async () => {
+      if (!this.cb.savePhoto) return;
+      const ok = await this.cb.savePhoto();
+      this.photoNote(ok ? 'Photo saved' : 'Couldn’t save the photo');
+    });
+    this.$('.pa-link').addEventListener('click', async () => {
+      if (!this.cb.viewLink) return;
+      let url;
+      try { url = this.cb.viewLink(); } catch { url = null; }
+      if (!url) { this.photoNote('Couldn’t make a link'); return; }
+      if (await this.copyText(url)) this.photoNote('View link copied');
+      else this.photoNote('Copy blocked: press Ctrl+C', url);
+    });
+  }
+
+  // the clipboard API where the page may use it, a hidden text field where it may not; false if neither works
+  async copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* blocked, or not a secure page */ }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    let ok = false;
+    try { ta.select(); ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  // a quiet confirmation by the photo buttons (the usual toasts are hidden in photo mode). With `url`, the link
+  // itself is shown selected so it can be copied by hand when the clipboard is blocked.
+  photoNote(text, url) {
+    const el = this.$('.pa-note');
+    el.textContent = text;
+    if (url) {
+      const inp = document.createElement('input');
+      inp.className = 'pa-url'; inp.readOnly = true; inp.value = url; inp.setAttribute('aria-label', 'View link');
+      el.appendChild(inp);
+      inp.focus(); inp.select();
+    }
+    el.classList.add('on');
+    clearTimeout(this.noteTimer);
+    this.noteTimer = setTimeout(() => { el.classList.remove('on'); if (el.contains(document.activeElement)) document.activeElement.blur(); }, url ? 9000 : 2200);
+  }
+
   setSeg(sel, btn) { this.root.querySelectorAll(`${sel} button`).forEach((b) => b.classList.toggle('on', b === btn)); }
   selectSeg(sel, attr, val) { this.root.querySelectorAll(`${sel} button`).forEach((b) => b.classList.toggle('on', b.dataset[attr] === String(val))); }
 
@@ -324,6 +444,8 @@ export class UI {
   setCamp(on) { this.$('.camp').classList.toggle('on', on); this.$('.camp-t').classList.toggle('on', on); }
   toggleHidden(force) {
     this.hidden = force ?? !this.hidden;
+    if (this.hidden) this.togglePlaces(false);
+    else this.$('.pa-note').classList.remove('on');
     this.hud.classList.toggle('photo', this.hidden);
     this.toasts.classList.toggle('photo', this.hidden);
     this.disc.classList.toggle('photo', this.hidden);
@@ -436,6 +558,7 @@ export class UI {
   toggleGuide(force) {
     const open = force ?? !this.folio.want;
     if (open === this.folio.want) return;
+    if (open) this.togglePlaces(false);
     this.folio.setOpen(open);
     document.body.classList.toggle('guide-open', open);
     if (open && this.touch && innerHeight > innerWidth && innerWidth < 900) this.toast('Turn your phone sideways for a bigger book', 'small', 2600);

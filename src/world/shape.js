@@ -407,6 +407,16 @@ export function campsiteAt(x, z, pad = 0) {
 // (rocks.js builds it). Doubled on 11.07.26 and moved north-west so it clears Boulder Meadow, Gravel Bar and the trail.
 export const ERRATIC = { x: -30, z: 44, r: 20.8, h: 24.8 };
 
+// Scenic landmarks for the Places picker: where to put the focus, how far back the eye sits (dist), which way it
+// looks (yaw: 0 looks toward -z, so the eye sits on the +z side; pi/2 looks toward -x) and how far it tilts (pitch).
+// Tuned by eye so each jump lands framed, clear of the terrain and the big boulders.
+export const LANDMARKS = [
+  { name: 'Stepping Stones', note: 'the shallow crossing', x: streamCenter(12), z: 12, dist: 15, yaw: 0.18 },
+  { name: 'The Falls', note: 'the boulder-step waterfall', x: streamCenter(WF_Z + 1), z: WF_Z + 1, dist: 16, yaw: 0 },
+  { name: 'Glacial Erratic', note: 'a house-sized granite boulder', x: ERRATIC.x, z: ERRATIC.z, dist: 48, yaw: 0.9, pitch: -0.3 },
+  { name: 'Alpine Tarn', note: 'under the headwall', x: LAKE.x, z: LAKE.z, dist: 30, yaw: 0, pitch: -0.1 },
+];
+
 const _trn = { d: 0, y: 0, s: 0, x: 0, z: 0 };
 export function terrainSample(x, z, bio = _bio) {
   let h = terrainBase(x, z, bio);
