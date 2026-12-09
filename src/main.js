@@ -90,20 +90,30 @@ const ui = new UI(document.getElementById('ui'), {
   setControls: (on) => { const c = app.controls; if (!c) return; c.enabled = on; c.keys.clear(); c.velocity.set(0, 0, 0); },
   toggleCamp: () => app.camp && app.camp.toggle(),
   visitCamp: () => app.visitCamp(),
+  places: () => app.places(),
+  flyToPlace: (p) => app.flyToPlace(p),
+  savePhoto: () => app.savePhoto(),
+  viewLink: () => app.viewLink(),
   setTool: (t) => app.interact && app.interact.setTool(t),
   toggleFly: () => app.fishing && app.fishing.toggleFly(),
   whistle: () => app.interact && app.interact.whistle(),
 });
 app.ui = ui;
 
-// fly to a campsite: the nearest first, then on round the others in turn (your own camp leads the list once it's pitched)
+// the campsites, with your own camp leading the list once it's pitched
+function campList() {
+  const sites = [...shapeModule.CAMPSITES];
+  const mine = app.camp && app.camp.placed;
+  if (mine) sites.unshift({ name: 'Your camp', x: mine.x, z: mine.z, r: 5, mine: true });
+  return sites;
+}
+
+// fly to a campsite: the nearest first, then on round the others in turn
 let campStop = null;
 app.visitCamp = () => {
   const c = app.controls;
   if (!c || c.seat || !c.enabled) return;
-  const sites = [...shapeModule.CAMPSITES];
-  const mine = app.camp && app.camp.placed;
-  if (mine) sites.unshift({ name: 'Your camp', x: mine.x, z: mine.z, r: 5, mine: true });
+  const sites = campList();
   const t = c.target, d = (s) => Math.hypot(s.x - t.x, s.z - t.z);
   let i;
   if (campStop !== null && campStop < sites.length && (c.flight || d(sites[campStop]) < 18)) i = (campStop + 1) % sites.length;
@@ -112,6 +122,56 @@ app.visitCamp = () => {
   const s = sites[i];
   c.flyTo(s.x, s.z, s.mine ? 12 : 20);
   ui.toast(`<div class="t-n">${s.name}</div><div class="t-l">${s.mine ? 'your camp' : 'a level campsite'} · V for the next one</div>`, 'small', 2600);
+};
+
+// the Places picker: your camp (once pitched), the scenic landmarks, then the campsites
+app.places = () => {
+  const camps = campList().map((s) => ({ name: s.name, note: s.mine ? 'where you pitched' : 'a level campsite', group: 'camp', camp: true, x: s.x, z: s.z, dist: s.mine ? 12 : 20, mine: !!s.mine }));
+  const mine = camps.filter((p) => p.mine), rest = camps.filter((p) => !p.mine);
+  return [...mine, ...shapeModule.LANDMARKS.map((l) => ({ ...l, group: 'landmark' })), ...rest];
+};
+app.flyToPlace = (p) => {
+  const c = app.controls;
+  if (!c || !p) return;
+  if (c.seat) { ui.toast('Get up first, then you can fly somewhere', 'small', 2400); return; }
+  c.flyTo(p.x, p.z, p.dist, p.yaw, p.pitch);
+  if (p.camp) { const i = campList().findIndex((s) => s.name === p.name); if (i >= 0) campStop = i; } // V carries on from here
+  ui.toast(`<div class="t-n">${p.name}</div><div class="t-l">${p.note || ''}</div>`, 'small', 2600);
+};
+
+// photo mode: a PNG of exactly what the canvas shows. The frame loop grabs it right after it renders (the drawing
+// buffer isn't kept between frames, so there is no cost to every frame for this); the interface isn't in it.
+app.savePhoto = () => new Promise((resolve) => {
+  if (app.shotReq) { resolve(false); return; }
+  const req = (blob) => {
+    clearTimeout(timer);
+    if (!blob) { resolve(false); return; }
+    const season = U.uSeason.value < 0.5 ? 'summer' : U.uSeason.value < 1.5 ? 'autumn' : 'winter';
+    const h = Math.floor(app.sky.time) % 24, m = Math.floor((app.sky.time % 1) * 60);
+    const a = document.createElement('a'), url = URL.createObjectURL(blob);
+    a.href = url; a.download = `riffle-${season}-${String(h).padStart(2, '0')}${String(m).padStart(2, '0')}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    resolve(true);
+  };
+  const timer = setTimeout(() => { if (app.shotReq === req) app.shotReq = null; resolve(false); }, 3000); // (a hidden tab draws no frames)
+  app.shotReq = req;
+});
+
+// a link back to this view: the camera, the time, the season, the weather and whether time is paused
+app.viewLink = () => {
+  const c = app.controls;
+  if (!c) return null;
+  const v = c.viewState(), q = new URLSearchParams();
+  q.set('play', '');
+  for (const k of ['x', 'z', 'd', 'yaw', 'p']) q.set(k, String(v[k]));
+  const t = app.sky.time;
+  q.set('t', String(Number.isFinite(t) ? Math.round(t * 100) / 100 : 17));
+  const season = app.seasonTarget;
+  q.set('season', String(Number.isFinite(season) ? Math.round(season * 100) / 100 : 1));
+  if (app.sky.rainTarget > 0.5) q.set('rain', '');
+  if (app.sky.paused) q.set('pause', '');
+  return `${location.origin}${location.pathname}?${q.toString().replace(/=(&|$)/g, '$1')}`;
 };
 
 async function boot() {
@@ -471,6 +531,8 @@ async function boot() {
       fu.uShadowTint.value.set(1 - low * (am ? 0.06 : 0.04), 1 - low * 0.02, 1 + low * (am ? 0.09 : 0.08));
     }
     app.pipeline.render(scene, overlay, camera, { sunUv: { x: sunScreen.x * 0.5 + 0.5, y: sunScreen.y * 0.5 + 0.5, vis } });
+    // a photo was asked for: copy the canvas now, while this frame is still in the drawing buffer
+    if (app.shotReq) { const done = app.shotReq; app.shotReq = null; canvas.toBlob(done, 'image/png'); }
   }
   requestAnimationFrame(frame);
 }

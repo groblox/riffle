@@ -65,6 +65,7 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 |---|---|
 | **C** | pitch a camp: a ghost follows the cursor, green where the ground is flat and dry, and snaps onto the marked campsites. Click to pitch, **R** rotates, **Esc** cancels, **C** again moves it, **X** packs it up |
 | **V** | fly to the nearest campsite (your own camp first once it's pitched); press again for the next one |
+| **Places** (compass button by the pin in the panel) | open a small list and fly straight to the **Stepping Stones**, **The Falls**, the **Glacial Erratic**, the **Alpine Tarn** or any campsite (**Your camp** leads once it's pitched). Landmarks also turn the view to a framing that suits them. **Esc**, a click elsewhere, picking a place, the field guide or photo mode closes it |
 | **Click a chair or the tent** | sit down or crawl in, then drag or use **A D Q E W S** to look around. **Z** in the tent at night sleeps until dawn; **Esc** gets up |
 
 **Everything else**
@@ -73,7 +74,7 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 |---|---|
 | **J** | open the field guide (**A D** turn pages, **W S** jump sections, **J** or **Esc** close it) |
 | **T** / **P** | advance an hour / pause time |
-| **H** | hide the interface (for photos) |
+| **H** | hide the interface (photo mode). Two quiet buttons stay at the top right: **Save photo** downloads a PNG of the view (`riffle-<season>-<hhmm>.png`, no interface in it) and **Copy view link** copies a URL that reopens the same camera, time of day, season, rain and pause (the `?x=&z=&d=&yaw=&p=&t=&season=` parameters below). Sitting in a camp chair or the tent saves a link to the nearest standing view of the same spot |
 | **M** / **N** | mute everything / music on or off |
 | **?** | hints |
 
@@ -86,11 +87,11 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 | **Two fingers** | drag sideways or twist to orbit, drag up or down to tilt |
 | **Tap** | the same as a click; the name of whatever you tapped shows for a moment |
 | **Hold, then drag** | carry a small stone, or trail your hand through the water. Holding still shows what's under your finger |
-| **Buttons at the left** | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite. **Hide** folds them away |
+| **Buttons at the left** | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite, **Places** (landmarks and campsites). **Hide** folds them away |
 | **Tap or swipe** in the field guide | turn a leaf: the right half forward, the left half back (the ribbons switch sections) |
 | **Flick** a discovery card | send it away, up or to the side |
 
-While pitching a camp, tap to move the ghost and use the **Rotate / Pitch here / Cancel** buttons. Sitting down brings up **Get up** (and **Sleep till dawn** in the tent at night). In photo mode, the faint eye at the top right brings the interface back. Phones and tablets start on Low quality, and the view widens when the phone is held upright.
+While pitching a camp, tap to move the ghost and use the **Rotate / Pitch here / Cancel** buttons. Sitting down brings up **Get up** (and **Sleep till dawn** in the tent at night). In photo mode, **Save photo** and **Copy view link** sit beside the faint eye at the top right, which brings the interface back. Phones and tablets start on Low quality, and the view widens when the phone is held upright.
 
 The panel in the lower right sets the time of day, weather (clear, cloudy, rain), season (summer, autumn, winter), wind, the sound, creek and music levels (with a button to skip to the next piece of music), and graphics quality. Its arrow folds it down to just the clock, and your settings are remembered.
 

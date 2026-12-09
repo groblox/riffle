@@ -301,11 +301,36 @@ export class Controls {
     return false;
   }
 
-  // glide the focus to (x, z) and settle the zoom at `dist`
-  flyTo(x, z, dist = 18) {
+  // glide the focus to (x, z) and settle the zoom at `dist`. With a `yaw` (and `pitch`, the tilt offset) the view
+  // also turns the short way round to face that way, so a landmark arrives framed rather than seen from wherever
+  // the eye happened to be; turning the view yourself (Q E, right-drag, two fingers) takes that part back.
+  flyTo(x, z, dist = 18, yaw, pitch) {
     if (this.seat) return;
     const t = this.target, far = Math.hypot(x - t.x, z - t.z);
-    this.flight = { x0: t.x, z0: t.z, x1: x, z1: z, d0: this.distT, d1: dist, t: 0, dur: clamp(0.9 + far / 70, 0.9, 2.4) };
+    const F = { x0: t.x, z0: t.z, x1: x, z1: z, d0: this.distT, d1: dist, t: 0, dur: clamp(0.9 + far / 70, 0.9, 2.4), turn: false, p0: this.pitchOffsetT, p1: 0 };
+    if (Number.isFinite(yaw)) {
+      F.turn = true; F.y0 = this.yawT;
+      F.y1 = this.yawT + Math.atan2(Math.sin(yaw - this.yawT), Math.cos(yaw - this.yawT)); // the short way round
+      F.p1 = Number.isFinite(pitch) ? clamp(pitch, -0.5, 0.6) : 0;
+    }
+    this.flight = F;
+  }
+
+  // the view as the URL's x, z, d, yaw, p (what ?x=&z=&d=&yaw=&p= read back). Seated there is no orbit, so the eye is
+  // expressed as the nearest orbit view: the closest zoom, looking the way the head points from the same spot.
+  viewState() {
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    let x, z, d, yaw, p;
+    const s = this.seat;
+    if (s) {
+      d = 3.5; yaw = s.yawT;
+      x = s.eye.x - Math.sin(yaw) * d; z = s.eye.z - Math.cos(yaw) * d;
+      p = clamp(-s.pitchT - this.basePitch(d), -0.5, 0.6);
+    } else {
+      x = this.smoothTarget.x; z = this.smoothTarget.z; d = this.distT; yaw = this.yawT; p = this.pitchOffsetT;
+    }
+    const r = (v, k, dflt) => (Number.isFinite(v) ? Math.round(v * k) / k : dflt);
+    return { x: r(x, 100, 0), z: r(z, 100, 0), d: r(d, 100, 30), yaw: r(wrap(Number.isFinite(yaw) ? yaw : 0), 1000, 0), p: r(p, 1000, 0) };
   }
 
   surfaceY(x, z) {
@@ -403,6 +428,12 @@ export class Controls {
         const e = F.t * F.t * (3 - 2 * F.t);
         this.target.x = F.x0 + (F.x1 - F.x0) * e; this.target.z = F.z0 + (F.z1 - F.z0) * e;
         this.distT = F.d0 + (F.d1 - F.d0) * e;
+        if (F.turn) {
+          const turning = k.has('KeyQ') || k.has('KeyE') || this.touches.size > 1
+            || (this.dragging && (this.dragButton === 1 || this.dragButton === 2 || (this.dragButton === 0 && (k.has('ShiftLeft') || k.has('ShiftRight')))));
+          if (turning) F.turn = false;
+          else { this.yawT = F.y0 + (F.y1 - F.y0) * e; this.pitchOffsetT = F.p0 + (F.p1 - F.p0) * e; }
+        }
         this.velocity.set(0, 0, 0);
         if (F.t >= 1) this.flight = null;
       }
