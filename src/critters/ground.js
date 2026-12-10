@@ -552,7 +552,7 @@ export class Deer {
       { geo: loft([R(-0.065, 0.035, 0.05, 0.045, 0.045), R(0.0, 0.035, 0.066, 0.06, 0.055), R(0.06, 0.02, 0.06, 0.05, 0.05), R(0.13, -0.01, 0.043, 0.038, 0.042),
         R(0.2, -0.04, 0.032, 0.03, 0.035), R(0.245, -0.055, 0.025, 0.025, 0.028), R(0.262, -0.06, 0.012, 0.012, 0.012)], { rad: 18, sub: 4, color: headC, mottle: 0.06, mottleF: 14 }) },
       ...pair(ear),
-      ...eyes(0.054, 0.034, 0.062, 0.013, [0.02, 0.015, 0.012], [0.12, 0.1, 0.08], 1.3),
+      ...eyes(0.052, 0.034, 0.062, 0.011, [0.02, 0.015, 0.012], [0.12, 0.1, 0.08], 1.3), // set into the head, not a proud bead
     ]);
     // legs: the upper leg on the shoulder / hip pivot, the cannon below the knee / hock on its own joint
     const legC = (top, hoof = false) => (q) => mix3(mix3(coat, leg, sstep(top, top - 0.22, q.p.y)), black, hoof ? sstep(-0.355, -0.375, q.p.y) : 0);
@@ -685,7 +685,7 @@ export class Snakes {
       return mix3(c, [0.62, 0.56, 0.38], head * band(A, 1.5, 0.2)); // pale lips
     };
     const geo = build([{ geo: loft(sn.reverse(), { rad: 28, sub: 5, color: snakeC, mottle: 0.1, mottleF: 300, cap: [0.6, 0.6] }) },
-      ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01])]);
+      ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01], null, 1, 0.22)]);
     for (let i = 0; i < count; i++) {
       const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 } };
       const mat = critterMaterial({ key: 'snake', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
