@@ -1,4 +1,5 @@
-// Field guide entries. Discovered by clicking (or hearing) things in the world.
+// Field guide entries. Discovered by clicking (or hearing) things in the world. `cat` is the true group (the
+// millipede is no insect: it goes under 'Other invertebrates', which shares the Insects ribbon in the folio).
 export const GUIDE = [
   { id: 'rainbow', name: 'Rainbow Trout', latin: 'Oncorhynchus mykiss', cat: 'Fish', fact: 'Holds facing upstream, letting the current deliver drifting insects. That pink stripe flushes brighter in spawning season.' },
   { id: 'brown', name: 'Brown Trout', latin: 'Salmo trutta', cat: 'Fish', fact: 'Wary and nocturnal-leaning; red spots ringed in pale halos. Look for them tucked under cut banks and boulders.' },
@@ -32,7 +33,7 @@ export const GUIDE = [
   { id: 'stonefly', name: 'Stonefly Nymph', latin: 'Plecoptera', cat: 'Insects', fact: 'Needs cold, clean, oxygen-rich water, so finding one means the creek is healthy. Clings flat to the undersides of stones in fast riffles.' },
   { id: 'caddis', name: 'Caddisfly Larva', latin: 'Trichoptera', cat: 'Insects', fact: 'Builds a portable tube of sand grains and tiny pebbles stitched with silk, and drags it along the bed like a hermit crab.' },
   { id: 'beetle', name: 'Ground Beetle', latin: 'Carabidae', cat: 'Insects', fact: 'A night hunter that spends the day under stones and logs. Lift its roof and it sprints for the nearest dark gap.' },
-  { id: 'millipede', name: 'Millipede', latin: 'Diplopoda', cat: 'Insects', fact: 'Two pairs of legs on most segments and no hurry at all. It recycles leaf litter into soil and coils into a tight spiral when touched.' },
+  { id: 'millipede', name: 'Millipede', latin: 'Diplopoda', cat: 'Other invertebrates', fact: 'Two pairs of legs on most segments and no hurry at all. It recycles leaf litter into soil and coils into a tight spiral when touched.' },
   { id: 'frog', name: 'Boreal Chorus Frog', latin: 'Pseudacris maculata', cat: 'Amphibians', fact: 'A tiny frog with a huge voice — like running a thumb along a comb. Calls at dusk near quiet water.' },
   { id: 'toad', name: 'Woodhouse’s Toad', latin: 'Anaxyrus woodhousii', cat: 'Amphibians', fact: 'Warty, with a pale stripe down its back. On warm nights the males call from the shallows with a nasal “waaah”, like a bleating lamb.' },
   { id: 'coyote', name: 'Coyote', latin: 'Canis latrans', cat: 'Mammals', fact: 'Yips and wavering howls echo across the mesas at night. Rarely seen, often heard.', heard: true },
