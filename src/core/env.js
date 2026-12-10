@@ -62,17 +62,23 @@ ${profileGLSL}
 
 // winter snow only settles high up: the canyon rims, the ridgetops and the peaks, never the valley or the lower slopes
 // the high mountain keeps its snow all year: a few drifts in the hollows about the tarn, more and larger
-// patches higher up, joining into snowfields toward the summit (a little higher in summer)
+// patches higher up, joining into snowfields toward the summit. By summer the low drifts have melted back
+// above the tarn: none lie on the moraine or the slopes below it.
 float alpineSnow(vec3 wp){
   float near = 1.0 - smoothstep(120.0, 175.0, length(wp.xz - vec2(${PEAK.x.toFixed(1)}, ${PEAK.z.toFixed(1)})));
   if (near <= 0.0) return 0.0;
   float n1 = texture2D(uNoise, wp.xz * 0.009 + 0.3).g, n2 = texture2D(uNoise, wp.xz * 0.024 + 0.7).r, n3 = texture2D(uNoise, wp.xz * 0.11).b;
+  float n4 = texture2D(uNoise, wp.xz * 0.37 + 0.2).a;
   // how much of the ground is snow at this height
-  float cov = clamp((wp.y + (n1 - 0.5) * 16.0 - ${(LAKE.y + 10).toFixed(1)} + (1.0 - clamp(uSeason, 0.0, 1.0)) * -6.0) / 55.0, 0.0, 1.0);
+  float summer = 1.0 - clamp(uSeason, 0.0, 1.0);
+  float cov = clamp((wp.y + (n1 - 0.5) * 16.0 - ${(LAKE.y + 10).toFixed(1)} - summer * 16.0) / 55.0, 0.0, 1.0);
   cov = pow(cov, 0.8);
-  // which patches: crisp-edged drifts
-  float drift = n2 * 0.9 + n3 * 0.1;
-  float s = smoothstep(1.0 - cov - 0.04, 1.0 - cov + 0.04, drift) * smoothstep(0.05, 0.2, cov);
+  // which patches: whole drifts that shrink as the snowline rises (never a translucent wash over the turf),
+  // their edges ragged with melt and a few holes where rocks and turf poke through
+  float drift = n2 * 0.9 + n3 * 0.1 + (n4 - 0.5) * 0.07;
+  float s = smoothstep(1.0 - cov - 0.025, 1.0 - cov + 0.025, drift) * smoothstep(0.015, 0.045, cov);
+  // in summer nothing below the tarn's own basin
+  s *= 1.0 - summer * (1.0 - smoothstep(${(LAKE.y + 6).toFixed(1)}, ${(LAKE.y + 14).toFixed(1)}, wp.y + (n1 - 0.5) * 6.0));
   // nothing settles on the tarn's bed
   s *= smoothstep(0.0, 0.3, wp.y - uLake.z) + step(uLake.w + 3.0, length(wp.xz - uLake.xy));
   return clamp(s, 0.0, 1.0) * near;
