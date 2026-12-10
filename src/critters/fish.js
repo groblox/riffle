@@ -202,7 +202,7 @@ export class Fishes {
   scare(x, z, r) {
     for (const f of this.list) {
       const d = Math.hypot(f.x - x, f.z - z);
-      if (d < r && f.state !== 'jump') {
+      if (d < r && f.state !== 'jump' && f.state !== 'hooked') {
         f.state = 'flee'; f.timer = 0.8 + Math.random() * 0.8;
         f.fleeDir = Math.atan2(f.x - x, f.z - z) + (Math.random() - 0.5) * 0.8;
       }
