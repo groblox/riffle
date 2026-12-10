@@ -5,6 +5,15 @@ import { clamp, smoothstep, lerp } from '../noise.js';
 import { streamCenter, waterLevel, streamHalfW, lateral, WF_Z, bioAt } from '../world/shape.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
+// a non-finite number (NaN, ±Infinity) must never reach an AudioParam: it throws, or poisons the param for good
+const fin = (v, d = 0) => (Number.isFinite(v) ? v : d);
+const NO_SP = Object.freeze({ g: 1, pan: 0, d: 0 });
+// music off: the bus falls with this time constant, and the element is paused once it's 4.8 time constants
+// down, i.e. under -41 dB, so the stop itself can't be heard
+const MUSIC_FADE_TC = 1.5;
+const MUSIC_PAUSE_AFTER = MUSIC_FADE_TC * 4.8;
+const OUT_POOL_MAX = 48; // idle output chains kept per bus for reuse
+const UNLOCK_EVENTS = ['pointerdown', 'keydown'];
 
 export class AudioEngine {
   constructor() {
@@ -19,10 +28,14 @@ export class AudioEngine {
     this.timers = {};
     this.onHeard = null; // callback(id) when a species is heard
     this.fire = null;    // { x, y, z, k } while a campfire burns
+    this.liveOuts = [];  // output chains in use, each released once its sounds have played out
+    this.outPools = new Map(); // bus -> idle output chains
+    this._sp = { g: 1, pan: 0, d: 0 }; // spatial() scratch
+    this.lastT = null;   // ctx.currentTime at the previous update, so timers count audio seconds
   }
 
   init() {
-    if (this.ctx) { this.ctx.resume(); return; }
+    if (this.ctx) { this.ctx.resume().catch(() => {}); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     const ctx = this.ctx = new AC({ latencyHint: 'interactive' });
     this.sr = ctx.sampleRate;
@@ -63,18 +76,53 @@ export class AudioEngine {
           if (this.trackEl && !this.trackEl.paused) this.trackEl.pause();
         } else {
           this.ctx.resume().catch(() => {});
-          if (this.trackOn && this.musicOn && this.trackEl && this.trackEl.paused) this.trackEl.play().catch(() => {});
+          if (this.trackOn && this.musicOn && this.trackEl && this.trackEl.paused) this.playTrack();
         }
       });
     }
+    this.armUnlock();
   }
 
+  // A context made without a user gesture (the `?play` link clicks Enter for you) starts suspended under the
+  // browser's autoplay policy, and the music element refuses to play. The first real pointer press or key then
+  // resumes the context and retries the music; the listener removes itself once sound is running.
+  armUnlock() {
+    if (this._unlock) return;
+    const h = this._unlock = () => {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      if (ctx.state !== 'running') ctx.resume().then(() => this.disarmUnlock(), () => {});
+      const el = this.trackEl;
+      if (el && this.musicOn) {
+        if (this.trackOn) { if (el.paused) this.playTrack(); }
+        else if (this.musicBlocked) this.startTrack(3);
+        // inside the gesture, so the element is allowed to play from now on (mobile browsers need this)
+        else if (el.paused) el.play().then(() => { if (!this.trackOn) el.pause(); }, () => {});
+      }
+      if (ctx.state === 'running' && !this.musicBlocked) this.disarmUnlock();
+    };
+    for (const e of UNLOCK_EVENTS) window.addEventListener(e, h, { capture: true, passive: true });
+  }
+  disarmUnlock() {
+    if (!this._unlock || this.musicBlocked || !this.ctx || this.ctx.state !== 'running') return;
+    for (const e of UNLOCK_EVENTS) window.removeEventListener(e, this._unlock, { capture: true });
+    this._unlock = null;
+  }
+
+  // whether a call could actually be heard: only then may it count as a 'heard' discovery
+  audible() { return !this.muted && this.volume > 0 && !!this.ctx && this.ctx.state === 'running'; }
+
+  // set an AudioParam toward v, ignoring anything non-finite
+  tgt(param, v, now, k) { if (Number.isFinite(v)) param.setTargetAtTime(v, now, k); }
+
   setVolume(v) {
+    if (!Number.isFinite(v)) return;
     this.volume = v;
     if (this.ready) for (const b of [this.sfx, this.ambBus]) b.gain.setTargetAtTime(v, this.ctx.currentTime, 0.1);
   }
-  setMusicVolume(v) { this.musicVolume = v; }
+  setMusicVolume(v) { if (Number.isFinite(v)) this.musicVolume = v; }
   setWaterVolume(v) {
+    if (!Number.isFinite(v)) return;
     this.waterVolume = v;
     if (this.ready) this.waterBus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.1);
   }
@@ -157,6 +205,7 @@ export class AudioEngine {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(gain, t); g.gain.setValueAtTime(gain, t + Math.max(0, len - fade)); g.gain.linearRampToValueAtTime(0.0001, t + len);
     s.connect(g).connect(dest); s.start(t, from, len * rate + 0.01);
+    this.hold(dest, t + len); // the output chain stays connected until the whole recording has played
     return sm;
   }
   // one knock (with whatever chatter follows it) cut from the stone recordings; bigger stones ring lower
@@ -174,27 +223,56 @@ export class AudioEngine {
   }
 
   // ---- routing helpers ----
+  // gain and pan of a sound at (x, y, z) for the listener. Returns a shared scratch object: read it before the
+  // next call.
   spatial(x, y, z, ref = 10, roll = 1.2) {
-    const L = this.listener;
+    const L = this.listener, o = this._sp;
     const dx = x - L.x, dy = y - L.y, dz = z - L.z;
     const d = Math.hypot(dx, dy, dz);
-    const g = 1 / Math.pow(1 + d / ref, roll);
-    const pan = clamp((dx * L.rx + dz * L.rz) / Math.max(d, 1) * 0.9, -0.95, 0.95);
-    return { g, pan, d };
+    if (!Number.isFinite(d)) { o.g = 0; o.pan = 0; o.d = 0; return o; }
+    o.g = 1 / Math.pow(1 + d / ref, roll);
+    o.pan = clamp((dx * L.rx + dz * L.rz) / Math.max(d, 1) * 0.9, -0.95, 0.95);
+    if (!Number.isFinite(o.pan)) o.pan = 0;
+    o.d = d;
+    return o;
   }
+  // an output chain (gain -> panner -> bus, with a send to the reverb) for one sound. It's released once
+  // ctx.currentTime passes `life` seconds from now, or later if the sounds routed into it run longer (each
+  // sound pushes the release back to its own end: see hold()). Released chains go back to a pool for reuse.
   out(pan = 0, gain = 1, wet = 0.2, bus = this.sfx, life = 4.5) {
     const ctx = this.ctx;
-    const g = ctx.createGain(); g.gain.value = gain;
-    const p = ctx.createStereoPanner(); p.pan.value = pan;
-    g.connect(p).connect(bus);
-    let w = null;
-    if (wet > 0) { w = ctx.createGain(); w.gain.value = wet; p.connect(w).connect(this.reverb); }
-    if (life > 0) {
-      setTimeout(() => {
-        try { g.disconnect(); p.disconnect(); if (w) w.disconnect(); } catch {}
-      }, life * 1000);
+    let pool = this.outPools.get(bus);
+    if (!pool) this.outPools.set(bus, pool = []);
+    let r = pool.pop();
+    if (!r) {
+      const g = ctx.createGain(), p = ctx.createStereoPanner(), w = ctx.createGain();
+      p.connect(bus); p.connect(w).connect(this.reverb);
+      r = { g, p, w, bus, end: 0 };
+      g._o = r;
     }
-    return g;
+    r.g.gain.value = fin(gain); r.p.pan.value = clamp(fin(pan), -1, 1); r.w.gain.value = Math.max(0, fin(wet));
+    r.g.connect(r.p);
+    r.end = ctx.currentTime + Math.max(0.05, fin(life, 4.5));
+    this.liveOuts.push(r);
+    return r.g;
+  }
+  // keep the output chain `dest` (if it is one from out()) connected until at least ctx time `until`
+  hold(dest, until) {
+    const r = dest && dest._o;
+    if (r && Number.isFinite(until) && until + 0.25 > r.end) r.end = until + 0.25;
+  }
+  // release the output chains whose sounds have all finished
+  sweepOuts(now) {
+    const live = this.liveOuts;
+    for (let i = live.length - 1; i >= 0; i--) {
+      const r = live[i];
+      if (now < r.end) continue;
+      live[i] = live[live.length - 1]; live.pop();
+      try { r.g.disconnect(); } catch {}
+      const pool = this.outPools.get(r.bus);
+      if (pool.length < OUT_POOL_MAX) pool.push(r);
+      else { try { r.p.disconnect(); r.w.disconnect(); } catch {} }
+    }
   }
   // a recording at a spot in the world (placed and attenuated like the synthesized calls); false if it hasn't loaded
   voice(key, x, y, z, { ref = 25, roll = 0.9, gain = 1, wet = 0.4, rate = 1, delay = 0, from = 0, dur, fade = 0.1, pick } = {}) {
@@ -227,6 +305,7 @@ export class AudioEngine {
     this.env(g.gain, t0, attack, peak, dur);
     o.connect(g).connect(dest);
     o.start(t0); o.stop(t0 + attack + dur + 0.05);
+    this.hold(dest, t0 + attack + dur + 0.05);
     return o;
   }
   burst(dest, t0, dur, peak, type = 'bandpass', freq = 1000, q = 1, freq1 = null, buf = this.white) {
@@ -237,6 +316,7 @@ export class AudioEngine {
     const g = ctx.createGain(); this.env(g.gain, t0, Math.min(0.004, dur * 0.2), peak, dur);
     s.connect(f).connect(g).connect(dest);
     s.start(t0, Math.random() * 2); s.stop(t0 + dur + 0.05);
+    this.hold(dest, t0 + dur + 0.05);
   }
 
   // a struck body: a handful of damped sine modes [freq, decay time constant (s), level], the way a stone,
@@ -248,6 +328,7 @@ export class AudioEngine {
       const g = ctx.createGain();
       g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(a, t0 + 0.0012); g.gain.setTargetAtTime(0, t0 + 0.0012, d);
       o.connect(g).connect(dest); o.start(t0); o.stop(t0 + d * 8 + 0.01);
+      this.hold(dest, t0 + d * 8 + 0.01);
     }
   }
   // one air bubble ringing as it forms (Minnaert resonance): a sine that rises in pitch as it dies away.
@@ -260,6 +341,7 @@ export class AudioEngine {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(a, t0 + 0.0015); g.gain.setTargetAtTime(0, t0 + 0.0015, 1 / dd);
     o.connect(g).connect(dest); o.start(t0); o.stop(t0 + T + 0.02);
+    this.hold(dest, t0 + T + 0.02);
   }
   // dry paper fluttering: band-limited noise whose level jitters every few milliseconds
   flutter(dest, t0, dur, peak, freq = 2600, q = 0.9, rate = 45) {
@@ -275,6 +357,7 @@ export class AudioEngine {
     }
     g.gain.linearRampToValueAtTime(0.0001, t0 + dur + 0.03);
     s.connect(hp).connect(f).connect(g).connect(dest); s.start(t0, Math.random() * 3); s.stop(t0 + dur + 0.08);
+    this.hold(dest, t0 + dur + 0.08);
   }
   // old leather flexing: stick-slip, a train of tiny ticks through a woody resonance, slowing then catching
   creak(dest, t0, dur, peak, f = 560) {
@@ -291,10 +374,11 @@ export class AudioEngine {
   play(name, o = {}) {
     if (!this.ready || this.muted) return;
     const ctx = this.ctx, t = ctx.currentTime + 0.01;
-    const sp = o.x !== undefined ? this.spatial(o.x, o.y ?? 0, o.z, o.ref ?? 10) : { g: 1, pan: 0, d: 0 };
+    const sp = o.x !== undefined ? this.spatial(o.x, o.y ?? 0, o.z, o.ref ?? 10) : NO_SP;
     const gain = (o.gain ?? 1) * sp.g;
-    if (gain < 0.004) return;
+    if (!(gain >= 0.004)) return; // (NaN too)
     const wet = o.wet ?? clamp(0.12 + sp.d / 120, 0.1, 0.6);
+    // the chain lives at least this long, and longer for any recording or note that outlasts it (see hold())
     const out = this.out(sp.pan, gain, wet, this.sfx, name === 'thunder' ? 7.0 : 4.0);
     const size = o.size ?? 1;
     switch (name) {
@@ -528,12 +612,17 @@ export class AudioEngine {
     }
   }
 
-  heard(id) { if (this.onHeard) this.onHeard(id); }
+  // a species counts as 'heard' only if its call could actually be heard: not while muted, with Effects at 0,
+  // or with the sound suspended
+  heard(id) { if (this.onHeard && this.audible()) this.onHeard(id); }
 
+  // (cached: the shaper copies the curve, so one array serves every call)
   distCurve(k) {
+    const cache = this._dist || (this._dist = {});
+    if (cache[k]) return cache[k];
     const n = 1024, c = new Float32Array(n);
     for (let i = 0; i < n; i++) { const x = i / n * 2 - 1; c[i] = (1 + k) * x / (1 + k * Math.abs(x)); }
-    return c;
+    return (cache[k] = c);
   }
 
   // ---- songs (scheduled by update) ----
@@ -628,17 +717,75 @@ export class AudioEngine {
     }
     this.heard('elk');
   }
-  cricket(pan, gain, rate) {
-    const out = this.out(pan, gain, 0.2, this.ambBus, 0.35);
-    const t = this.ctx.currentTime + 0.02;
-    const f = rand(4100, 4500);
-    for (let i = 0; i < 3; i++) this.tone(out, 'sine', f, f, t + i * 0.045 * rate, 0.025, 0.05, 0.003);
+  // The steady little sounds (cricket chirps, rain drips, fire crackles) come many times a second, so rather
+  // than build a fresh node graph for each one they play on a few persistent voices, round robin, whose
+  // envelopes are re-scheduled each time.
+  voiceChain(src, pan, wet, bus) {
+    const ctx = this.ctx;
+    const g = ctx.createGain(); g.gain.value = 0;
+    const p = ctx.createStereoPanner(); p.pan.value = pan;
+    const w = ctx.createGain(); w.gain.value = wet;
+    src.connect(g).connect(p).connect(bus); p.connect(w).connect(this.reverb);
+    return { g, p };
   }
+  // one cricket's chirp: three short pulses on its own always-running oscillator
+  cricket(c, gain, rate) {
+    const ctx = this.ctx;
+    if (!c.v) {
+      const o = ctx.createOscillator(); o.frequency.value = 4300; o.start();
+      c.v = this.voiceChain(o, c.pan, 0.2, this.ambBus); c.v.o = o;
+    }
+    const t = ctx.currentTime + 0.02, f = rand(4100, 4500), peak = Math.max(fin(0.05 * gain), 0.0002), gp = c.v.g.gain;
+    c.v.o.frequency.setValueAtTime(f, t);
+    gp.cancelScheduledValues(t);
+    let tp = t;
+    for (let i = 0; i < 3; i++) {
+      tp = t + i * 0.045 * rate;
+      gp.setValueAtTime(0.0001, tp); gp.exponentialRampToValueAtTime(peak, tp + 0.003); gp.exponentialRampToValueAtTime(0.0001, tp + 0.028);
+    }
+    gp.setValueAtTime(0, tp + 0.03);
+  }
+  // a raindrop on the water: a tiny bubble whose pitch flicks up
   bubble(pan, gain) {
-    const out = this.out(pan, gain, 0.1, this.ambBus, 0.25);
-    const t = this.ctx.currentTime + 0.01;
-    const f = rand(350, 1300);
-    this.tone(out, 'sine', f, f * rand(1.4, 2.6), t, rand(0.02, 0.07), rand(0.15, 0.4), 0.002);
+    const ctx = this.ctx;
+    if (!this.drips) {
+      this.drips = Array.from({ length: 8 }, () => {
+        const o = ctx.createOscillator(); o.start();
+        const v = this.voiceChain(o, 0, 0.1, this.ambBus); v.o = o;
+        return v;
+      });
+      this.dripI = 0;
+    }
+    const v = this.drips[this.dripI++ % this.drips.length];
+    const t = ctx.currentTime + 0.01, f = rand(350, 1300), dur = rand(0.02, 0.07);
+    const peak = Math.max(fin(rand(0.15, 0.4) * gain), 0.0002), gp = v.g.gain, fp = v.o.frequency;
+    v.p.pan.setValueAtTime(clamp(fin(pan), -1, 1), t);
+    fp.cancelScheduledValues(t); fp.setValueAtTime(f, t); fp.exponentialRampToValueAtTime(f * rand(1.4, 2.6), t + dur);
+    gp.cancelScheduledValues(t);
+    gp.setValueAtTime(0.0001, t); gp.exponentialRampToValueAtTime(peak, t + 0.002); gp.exponentialRampToValueAtTime(0.0001, t + 0.002 + dur);
+    gp.setValueAtTime(0, t + 0.004 + dur);
+  }
+  // one burst of filtered noise on a pooled crackle voice (a looping noise source -> filter -> gain)
+  crackle(pan, t, dur, peak, type, freq, q) {
+    const ctx = this.ctx;
+    if (!this.crackles) {
+      this.crackles = Array.from({ length: 5 }, () => {
+        const s = this.noiseSrc(this.white, rand(0.9, 1.1));
+        const f = ctx.createBiquadFilter();
+        const v = this.voiceChain(f, 0, 0.12, this.sfx);
+        s.connect(f); v.f = f;
+        return v;
+      });
+      this.crackleI = 0;
+    }
+    const v = this.crackles[this.crackleI++ % this.crackles.length];
+    if (v.f.type !== type) v.f.type = type;
+    v.f.frequency.setValueAtTime(freq, t); v.f.Q.setValueAtTime(q, t);
+    v.p.pan.setValueAtTime(clamp(fin(pan), -1, 1), t);
+    const gp = v.g.gain, a = Math.min(0.004, dur * 0.2), pk = Math.max(fin(peak), 0.0002);
+    gp.cancelScheduledValues(t);
+    gp.setValueAtTime(0.0001, t); gp.exponentialRampToValueAtTime(pk, t + a); gp.exponentialRampToValueAtTime(0.0001, t + a + dur);
+    gp.setValueAtTime(0, t + a + dur + 0.002);
   }
 
   // ---- campfire: a low roar with crackles and the odd pop, only while a camp is pitched (this.fire set by Camp) ----
@@ -656,15 +803,16 @@ export class AudioEngine {
     const a = this.fireAmb;
     if (!f) { a.g.gain.setTargetAtTime(0, now, 0.3); return; }
     const sp = this.spatial(f.x, f.y, f.z, 3, 1.3);
-    a.g.gain.setTargetAtTime(0.16 * sp.g * f.k, now, 0.2); a.p.pan.setTargetAtTime(sp.pan, now, 0.2);
-    if (sp.g * f.k < 0.01) return;
-    this.crackleAcc += dt * (5 + 8 * f.k);
+    const fk = fin(f.k), sg = sp.g, span = sp.pan;
+    this.tgt(a.g.gain, 0.16 * sg * fk, now, 0.2); this.tgt(a.p.pan, span, now, 0.2);
+    if (!(sg * fk >= 0.01)) return;
+    this.crackleAcc += dt * (5 + 8 * fk);
     while (this.crackleAcc > 1) {
       this.crackleAcc -= 1;
-      const t = now + rand(0.01, 0.06);
-      const out = this.out(clamp(sp.pan + rand(-0.15, 0.15), -1, 1), sp.g * Math.min(f.k, 1.4), 0.12, this.sfx, 0.25);
-      if (Math.random() < 0.1) { this.burst(out, t, rand(0.01, 0.025), rand(0.3, 0.55), 'bandpass', rand(700, 1400), 1.5); this.burst(out, t + 0.004, 0.006, 0.25, 'highpass', 4000, 0.7); }
-      else this.burst(out, t, rand(0.003, 0.012), rand(0.05, 0.25), 'bandpass', rand(1800, 5200), rand(1.5, 4));
+      const t = now + rand(0.01, 0.06), lvl = sg * Math.min(fk, 1.4), pan = span + rand(-0.15, 0.15);
+      // the odd pop (a wood knot bursting) over the steady fine crackle
+      if (Math.random() < 0.1) { this.crackle(pan, t, rand(0.01, 0.025), rand(0.3, 0.55) * lvl, 'bandpass', rand(700, 1400), 1.5); this.crackle(pan, t + 0.004, 0.006, 0.25 * lvl, 'highpass', 4000, 0.7); }
+      else this.crackle(pan, t, rand(0.003, 0.012), rand(0.05, 0.25) * lvl, 'bandpass', rand(1800, 5200), rand(1.5, 4));
     }
   }
 
@@ -721,8 +869,14 @@ export class AudioEngine {
       g.connect(p).connect(this.waterBus);
       this.amb.bed = { g, p, w: 1, wT: 1, next: 0, take: 0 };
     }
+    this.swells = [this.amb.brook, this.amb.riffle, this.amb.plunge, this.amb.bed];
+    // equal-power crossfade ramps for the creek takes (the param copies them, so they're made once)
+    const N = 32;
+    this.xfUp = new Float32Array(N); this.xfDn = new Float32Array(N);
+    for (let i = 0; i < N; i++) { this.xfUp[i] = Math.sin(i / (N - 1) * Math.PI / 2); this.xfDn[i] = Math.cos(i / (N - 1) * Math.PI / 2); }
     this.cricketAcc = 0; this.dripAcc = 0;
-    this.next = { wren: rand(6, 20), chick: rand(4, 15), wood: rand(20, 50), owl: rand(10, 40), coyote: rand(40, 120), elk: rand(30, 90), thunder: rand(15, 40) };
+    // (the chickadee waits a while: a 'heard' card shouldn't pop up the moment you arrive)
+    this.next = { wren: rand(6, 20), chick: rand(45, 120), wood: rand(20, 50), owl: rand(10, 40), coyote: rand(40, 120), elk: rand(30, 90), thunder: rand(15, 40) };
     this.crickets = Array.from({ length: 5 }, () => ({ pan: rand(-0.9, 0.9), gain: rand(0.25, 0.7), period: rand(0.45, 0.7), acc: Math.random() }));
   }
 
@@ -730,18 +884,26 @@ export class AudioEngine {
   updateBed() {
     const b = this.amb.bed, set = this.samples && this.samples.creek;
     if (!set) return;
-    const ctx = this.ctx, X = 2.5;
-    if (b.next === 0) b.next = ctx.currentTime + 0.1;
-    if (ctx.currentTime < b.next - 1) return;
+    const ctx = this.ctx, now = ctx.currentTime;
+    if (b.next === 0) b.next = now + 0.1;
+    if (now < b.next - 1) return;
     const sm = set[b.take++ % set.length], rate = rand(0.95, 1.04);
-    const from = 0.15, len = (sm.buffer.duration - 0.3) / rate, t = b.next;
+    const from = 0.15, len = (sm.buffer.duration - 0.3) / rate;
+    // after a long stall (a hitch, a backgrounded tab) the planned start can already be in the past, and curves
+    // scheduled there would overlap: start the take from now instead
+    const t = Math.max(b.next, now + 0.05), X = Math.min(2.5, len / 3);
+    if (!(len > 0.5)) { b.next = now + 1; return; }
     const s = ctx.createBufferSource(); s.buffer = sm.buffer; s.playbackRate.value = rate;
-    const g = ctx.createGain();
-    // equal-power ramps, so the swap doesn't dip
-    const N = 32, up = new Float32Array(N), dn = new Float32Array(N);
-    for (let i = 0; i < N; i++) { up[i] = Math.sin(i / (N - 1) * Math.PI / 2); dn[i] = Math.cos(i / (N - 1) * Math.PI / 2); }
-    g.gain.setValueAtTime(0, t); g.gain.setValueCurveAtTime(up, t, X); g.gain.setValueCurveAtTime(dn, t + len - X, X);
-    s.connect(g).connect(b.g); s.start(t, from, len * rate);
+    const g = ctx.createGain(); g.gain.value = 0;
+    try {
+      // equal-power ramps, so the swap doesn't dip
+      g.gain.setValueCurveAtTime(this.xfUp, t, X); g.gain.setValueCurveAtTime(this.xfDn, t + len - X, X);
+      s.connect(g).connect(b.g); s.start(t, from, len * rate);
+    } catch (e) {
+      try { s.disconnect(); g.disconnect(); } catch {}
+      b.next = now + 1; // try again in a moment
+      return;
+    }
     b.next = t + len - X;
   }
 
@@ -800,13 +962,31 @@ export class AudioEngine {
     this.trackGain = ctx.createGain(); this.trackGain.gain.value = 0;
     ctx.createMediaElementSource(el).connect(this.trackGain).connect(this.musicBus);
     el.addEventListener('ended', () => { this.trackOn = false; this.musicT = rand(25, 55); });
-    el.addEventListener('error', () => { this.trackOn = false; this.musicT = rand(25, 55); });
+    el.addEventListener('playing', () => { this.musicErrors = 0; });
+    el.addEventListener('error', () => this.trackFailed());
+    this.musicErrors = 0; this.musicBlocked = false; this.playTok = 0;
     // this runs inside the click that started the sound, so priming the element here lets it play later
     // without one (mobile browsers otherwise refuse)
     el.src = this.nextTrack();
     el.play().then(() => { if (!this.trackOn) el.pause(); }).catch(() => {});
     this.trackOn = false;
     this.musicT = 8;
+  }
+
+  // the loaded piece couldn't be fetched or decoded: move the playlist on to the next one rather than retry it.
+  // If every piece fails in a row (offline, say), rest a few minutes before trying again.
+  trackFailed() {
+    const wasOn = this.trackOn;
+    this.trackOn = false;
+    this.musicErrors++;
+    if (this.musicErrors >= this.tracks.length) {
+      if (this.musicErrors === this.tracks.length) console.warn('[audio] no music track would load; trying again later');
+      this.musicErrors = 0;
+      this.musicT = 300;
+      return;
+    }
+    this.trackEl.src = this.nextTrack();
+    if (wasOn) this.musicT = 1.5; // it was meant to be playing: start the next one shortly
   }
 
   // shuffled without repeats until all have played, and never the same piece twice running
@@ -819,18 +999,30 @@ export class AudioEngine {
     return this.tracks[this.lastTrack];
   }
 
+  // play the element. An autoplay refusal leaves the track waiting for the first gesture (see armUnlock); a play
+  // interrupted by a pause or a new source is ignored; a broken file is handled by the element's error event.
+  playTrack() {
+    const tok = ++this.playTok;
+    this.trackEl.play().then(() => { if (this.musicBlocked) { this.musicBlocked = false; this.disarmUnlock(); } }, (e) => {
+      if (tok !== this.playTok || (e && e.name === 'AbortError')) return;
+      this.trackOn = false;
+      if (e && e.name === 'NotAllowedError') { this.musicBlocked = true; this.musicT = 10; this.armUnlock(); }
+      else this.musicT = Math.max(this.musicT, 2);
+    });
+  }
+
   updateMusic(dt) {
     const now = this.ctx.currentTime, el = this.trackEl;
-    this.musicBus.gain.setTargetAtTime(this.musicOn ? this.musicVolume * 1.8 : 0, now, this.musicOn ? 0.15 : 1.5);
+    this.musicBus.gain.setTargetAtTime(this.musicOn ? fin(this.musicVolume) * 1.8 : 0, now, this.musicOn ? 0.15 : MUSIC_FADE_TC);
     if (!this.musicOn) {
-      // fade out, then pause where it was so it picks up from there
+      // fade out, then pause where it was so it picks up from there (only once the fade is inaudible)
       this.offT = (this.offT ?? 0) + dt;
-      if (this.trackOn && !el.paused && this.offT > 4) el.pause();
+      if (this.trackOn && !el.paused && this.offT > MUSIC_PAUSE_AFTER) el.pause();
       return;
     }
     this.offT = 0;
     if (this.trackOn) {
-      if (el.paused) el.play().catch(() => {});
+      if (el.paused && !this.musicBlocked) this.playTrack();
       return;
     }
     this.musicT -= dt;
@@ -844,12 +1036,12 @@ export class AudioEngine {
   // begin the loaded piece from the top, fading in over `fade` seconds
   startTrack(fade) {
     const now = this.ctx.currentTime, el = this.trackEl;
-    el.currentTime = 0;
+    try { el.currentTime = 0; } catch {}
     this.trackOn = true;
     this.trackGain.gain.cancelScheduledValues(now);
     this.trackGain.gain.setValueAtTime(0, now);
     this.trackGain.gain.linearRampToValueAtTime(1.4, now + fade);
-    el.play().catch(() => { this.trackOn = false; this.musicT = 10; });
+    this.playTrack();
   }
 
   // jump to the next piece now, whether one is playing or we're in a quiet spell. Returns its title.
@@ -858,14 +1050,37 @@ export class AudioEngine {
     const el = this.trackEl;
     el.pause();
     el.src = this.nextTrack();
+    this.musicErrors = 0;
     this.startTrack(1.2);
     this.offT = 0;
     return this.titles[Object.keys(this.titles)[this.lastTrack]];
   }
 
-  update(dt, st) {
+  // seconds of audio since the last update. The audio timers (calls, crickets, drips, crackles, the music's
+  // quiet spells) count these rather than the frame's dt, which the game clamps on slow frames: on a 10 fps
+  // device they'd otherwise run at half speed. While the context is suspended nothing can be heard, so they
+  // hold; with no usable clock at all, fall back to the frame's dt.
+  audioDt(dt, now) {
+    const last = this.lastT;
+    this.lastT = now;
+    if (this.ctx.state !== 'running') return 0;
+    if (last === null || !Number.isFinite(now)) return clamp(fin(dt), 0, 0.5);
+    const d = now - last;
+    return Number.isFinite(d) && d >= 0 ? Math.min(d, 0.5) : clamp(fin(dt), 0, 0.5);
+  }
+
+  // move a level (and pan) toward its target; non-finite values are skipped, so a NaN from the world can never
+  // reach an AudioParam
+  set(n, v, pan, now) {
+    if (Number.isFinite(v)) n.g.gain.setTargetAtTime(v, now, 0.25);
+    if (pan !== undefined && Number.isFinite(pan)) n.p.pan.setTargetAtTime(clamp(pan, -1, 1), now, 0.25);
+  }
+
+  update(frameDt, st) {
     if (!this.ready) return;
     const ctx = this.ctx, now = ctx.currentTime;
+    const dt = this.audioDt(frameDt, now);
+    this.sweepOuts(now);
     const L = this.listener;
     L.x = st.camPos.x; L.y = st.camPos.y; L.z = st.camPos.z;
     L.rx = st.right.x; L.rz = st.right.z;
@@ -881,37 +1096,36 @@ export class AudioEngine {
     const near = 1 / Math.pow(1 + distEff / 7, 1.4);
     const sx = streamCenter(hearZ);
     const panStream = clamp(((sx - L.x) * L.rx + (hearZ - L.z) * L.rz) / Math.max(1, Math.hypot(sx - L.x, hearZ - L.z)) * 0.6, -0.8, 0.8);
-    const a = this.amb, k = 0.25;
-    const set = (n, v, pan) => { n.g.gain.setTargetAtTime(v, now, k); if (pan !== undefined) n.p.pan.setTargetAtTime(pan, now, k); };
+    const a = this.amb;
     const turb = st.turb ?? 0.3;
     // slow swells, so the creek breathes rather than drones
-    for (const n of [a.brook, a.riffle, a.plunge, a.bed]) {
+    for (const n of this.swells) {
       if (Math.random() < dt * 0.4) n.wT = rand(0.65, 1.25);
       n.w += (n.wT - n.w) * Math.min(1, dt * 0.8);
     }
-    set(a.rumble, 0.1 * near + 0.02, panStream * 0.5);
+    this.set(a.rumble, 0.1 * near + 0.02, panStream * 0.5, now);
     const rec = this.samples && this.samples.creek ? 1 : 0;
-    set(a.babble, 0.1 * near * (0.6 + turb) * (1 - rec * 0.45), panStream);
-    set(a.sparkle, 0.018 * near * (0.5 + turb), panStream);
-    set(a.brook, 0.36 * near * (0.7 + turb * 0.6) * a.brook.w * (1 - rec * 0.35), panStream);
-    set(a.bed, 0.45 * near * (0.75 + turb * 0.5) * (0.8 + a.bed.w * 0.2), panStream * 0.7);
+    this.set(a.babble, 0.1 * near * (0.6 + turb) * (1 - rec * 0.45), panStream, now);
+    this.set(a.sparkle, 0.018 * near * (0.5 + turb), panStream, now);
+    this.set(a.brook, 0.36 * near * (0.7 + turb * 0.6) * a.brook.w * (1 - rec * 0.35), panStream, now);
+    this.set(a.bed, 0.45 * near * (0.75 + turb * 0.5) * (0.8 + a.bed.w * 0.2), panStream * 0.7, now);
     this.updateBed();
-    set(a.riffle, 0.3 * near * (0.25 + turb) * a.riffle.w, panStream * 0.8);
+    this.set(a.riffle, 0.3 * near * (0.25 + turb) * a.riffle.w, panStream * 0.8, now);
     // waterfall point source
     const wf = this.spatial(streamCenter(WF_Z + 0.8), waterLevel(WF_Z + 0.8), WF_Z + 0.8, 10, 1.3);
-    set(a.fall, 0.2 * wf.g, wf.pan); set(a.fallHi, 0.04 * wf.g, wf.pan);
-    set(a.plunge, 0.38 * wf.g * a.plunge.w, wf.pan);
+    this.set(a.fall, 0.2 * wf.g, wf.pan, now); this.set(a.fallHi, 0.04 * wf.g, wf.pan, now);
+    this.set(a.plunge, 0.38 * wf.g * a.plunge.w, wf.pan, now);
     // wind
     const wind = st.wind;
     const alt = smoothstep(10, 120, zoom);
-    set(a.wind, (0.06 + wind * 0.25) * (0.5 + alt * 0.8 + st.gust * 0.6), 0);
+    this.set(a.wind, (0.06 + wind * 0.25) * (0.5 + alt * 0.8 + st.gust * 0.6), 0, now);
     const bio = bioAt(fx, fz);
-    set(a.leaves, (0.015 + bio.forest * 0.06) * (0.3 + st.gust * 1.4) * wind * (st.season < 1.6 ? 1 : 0.2), 0);
+    this.set(a.leaves, (0.015 + bio.forest * 0.06) * (0.3 + st.gust * 1.4) * wind * (st.season < 1.6 ? 1 : 0.2), 0, now);
     // rain
-    set(a.rain, st.rain * 0.22, 0); set(a.rainLow, st.rain * 0.3, 0);
+    this.set(a.rain, st.rain * 0.22, 0, now); this.set(a.rainLow, st.rain * 0.3, 0, now);
 
     // rain drips on water
-    if (st.rain > 0.1) { this.dripAcc += dt * st.rain * 25; while (this.dripAcc > 1) { this.dripAcc -= 1; this.bubble(rand(-0.9, 0.9), 0.05 * st.rain); } }
+    if (st.rain > 0.1) { this.dripAcc += dt * fin(st.rain) * 25; while (this.dripAcc > 1) { this.dripAcc -= 1; this.bubble(rand(-0.9, 0.9), 0.05 * st.rain); } }
     this.updateFire(dt, this.fire);
 
     const day = 1 - st.night;
@@ -920,7 +1134,7 @@ export class AudioEngine {
     if (st.night > 0.3 && !winter && st.rain < 0.5) {
       for (const c of this.crickets) {
         c.acc += dt / c.period;
-        if (c.acc > 1) { c.acc -= 1; this.cricket(c.pan, c.gain * 0.25 * st.night, 1); }
+        if (c.acc > 1) { c.acc -= 1; this.cricket(c, c.gain * 0.25 * st.night, 1); }
       }
     }
     // birds & night calls
