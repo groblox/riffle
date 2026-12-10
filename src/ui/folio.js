@@ -16,7 +16,8 @@ const upright = () => { try { return matchMedia('(orientation: portrait) and (ma
 const CATS = [
   { id: 'Fish', label: 'Fish' },
   { id: 'Birds', label: 'Birds' },
-  { id: 'Insects', label: 'Insects' },
+  // the millipede isn't an insect: it is filed as one of the other invertebrates, on the same ribbon
+  { id: 'Insects', label: 'Insects', head: 'Insects & kin', cats: ['Insects', 'Other invertebrates'] },
   { id: 'Mammals', label: 'Mammals' },
   { id: 'Herps', label: 'Herps', cats: ['Reptiles', 'Amphibians'] },
   { id: 'Plants', label: 'Plants' },
@@ -62,12 +63,13 @@ export class Folio {
     this.sel = null;
     this.turning = null;
     this.want = false; this.timers = [];
+    this.next = null; // a discovery made while the book is open: the page to open at next time
     this.meta = loadJSON('riffle.foundMeta', {});
     el.innerHTML = `
       <div class="folio-back"></div>
       <div class="folio">
         <div class="cover cover-r"></div>
-        <div class="tabs">${CATS.map((c) => `<button class="tab" data-c="${c.id}"><span>${c.label}</span></button>`).join('')}</div>
+        <div class="tabs" role="group" aria-label="Sections">${CATS.map((c) => `<button class="tab" type="button" data-c="${c.id}" aria-pressed="false"><span>${c.label}</span></button>`).join('')}</div>
         <div class="page right"><div class="entry"></div><i class="corner"></i></div>
         <div class="spine"></div>
         <div class="leaf">
@@ -84,7 +86,7 @@ export class Folio {
           </div>
           <div class="leaf-out"><div class="emboss"><span>Field Notes</span><em>Riffle Creek</em></div><i class="strap"></i></div>
         </div>
-        <button class="folio-close" title="Close (J)">&times;</button>
+        <button class="folio-close" type="button" title="Close (J)" aria-label="Close the field guide"><span aria-hidden="true">&times;</span></button>
       </div>`;
     this.$ = (s) => el.querySelector(s);
     this.folioEl = this.$('.folio');
@@ -150,7 +152,48 @@ export class Folio {
   }
 
   // fully open and readable (not merely on its way)
-  isOpen() { return this.el.classList.contains('ready'); }
+  isOpen() { return this.want && this.el.classList.contains('ready'); }
+
+  // The first time the book is drawn, the GPU has to build the shaders for its leather and paper grain, the ink
+  // washes, the torn page edges, the 3D leaves, the fades and the blurred backdrop, and that held up the whole page
+  // for over half a second on the first opening. So the book goes through its whole opening once ahead of time,
+  // unseen (all but transparent, beneath the HUD), and turns a leaf, while the world is still loading: the same
+  // stages and transitions as setOpen, without its sounds or any change to what the book shows.
+  warm() {
+    if (this.warming || this.warmed || this.want) return;
+    const cl = this.el.classList;
+    const wait = (ms) => new Promise((res) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(res)), ms));
+    const still = () => this.warming;
+    this.warming = true;
+    cl.add('warm', 'shown');
+    (async () => {
+      await wait(450); if (!still()) return;
+      cl.add('unclasp');
+      await wait(200); if (!still()) return;
+      cl.add('open');
+      await wait(1100); if (!still()) return;
+      cl.add('ready');
+      const fl = (this.warmFlip = document.createElement('div'));
+      fl.className = 'flip fwd';
+      fl.innerHTML = `<div class="face front"><div class="entry">${this.$('.entry').innerHTML}</div></div><div class="face rear"></div>`;
+      this.folioEl.appendChild(fl);
+      await wait(700); if (!still()) return;
+      // put it away at once (no closing transitions), then hand back to the normal rules
+      cl.add('warm-snap');
+      cl.remove('shown', 'unclasp', 'open', 'ready');
+      fl.remove(); this.warmFlip = null;
+      await wait(0); if (!still()) return;
+      this.warming = false; this.warmed = true;
+      cl.remove('warm', 'warm-snap');
+    })();
+  }
+  // stop warming at once (the book is wanted for real)
+  endWarm() {
+    if (!this.warming) return;
+    this.warming = false;
+    this.el.classList.remove('warm', 'warm-snap', 'shown', 'unclasp', 'open', 'ready');
+    if (this.warmFlip) { this.warmFlip.remove(); this.warmFlip = null; }
+  }
 
   // the book's choreography, one class per stage:
   //   shown   the closed book comes up into view and rests, cover showing
@@ -161,11 +204,13 @@ export class Folio {
   setOpen(want) {
     if (want === this.want) return;
     this.want = want;
+    this.endWarm();
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
     const cl = this.el.classList, sound = (s) => this.ui.cb.bookSound && this.ui.cb.bookSound(s);
     const at = (ms, fn) => this.timers.push(setTimeout(fn, ms));
     if (want) {
+      if (this.next) { this.cat = catOf(this.next).id; this.sel = this.next.id; this.next = null; }
       this.render();
       let t = 0;
       // the cover comes up in about 0.3 s and is held still for half a second before it opens
@@ -186,9 +231,11 @@ export class Folio {
   record(id, how, when) {
     this.meta[id] = { how, when };
     this.ui.save('riffle.foundMeta', JSON.stringify(this.meta));
-    // open to the newest entry next time
+    // open to the newest entry next time; while the book is open the page being read stays put
     const g = GUIDE.find((e) => e.id === id);
-    if (g) { this.cat = catOf(g).id; this.sel = id; }
+    if (!g) return;
+    if (this.want) this.next = g;
+    else { this.cat = catOf(g).id; this.sel = id; }
   }
 
   // next / previous entry, running on into the neighbouring category at either end. A leaf turns when the
@@ -265,7 +312,7 @@ export class Folio {
       <div class="latin">${g.latin}</div>
       <p class="note">${g.fact}</p>
       <div class="when">${how}${m && m.when ? ` · ${m.when}` : ''}${this.best(g.id)}</div>
-      <div class="stamp">${g.cat}</div>` : `
+      <div class="stamp">${g.cat.replace(/^Other /, '')}</div>` : `
       <div class="plate empty"><div class="q">?</div></div>
       <h3 class="unk">${g.heard ? 'A sound of the canyon' : 'Not yet recorded'}</h3>
       <p class="note dim">${g.heard ? 'Something out there calls at certain hours. Listen, and note it down when you hear it.' : 'Somewhere along the creek. Keep your eyes open and ' + (this.ui.touch ? 'tap' : 'click') + ' what you find.'}</p>`;
@@ -277,6 +324,12 @@ export class Folio {
     return Number.isFinite(b[id]) && b[id] > 0 ? ` · best on the fly ${b[id]} cm` : '';
   }
 
+  // new finds while the book may be open: bring the counts and sketches up to date on the page being read
+  refresh() {
+    if (this.turning) this.turning.finish();
+    this.render();
+  }
+
   render(_turn, keepEntry) {
     const found = this.ui.found;
     this.$('.pg-count').textContent = `${found.size} of ${GUIDE.length}`;
@@ -286,6 +339,7 @@ export class Folio {
       const c = CATS.find((x) => x.id === b.dataset.c);
       const n = GUIDE.filter((g) => inCat(c, g)), f = n.filter((g) => found.has(g.id)).length;
       b.classList.toggle('on', b.dataset.c === this.cat);
+      b.setAttribute('aria-pressed', String(b.dataset.c === this.cat));
       b.classList.toggle('full', f === n.length);
       b.title = `${c.label}: ${f} of ${n.length}`;
     });
@@ -293,7 +347,7 @@ export class Folio {
     const tabs = this.$('.tabs'), on = tabs.querySelector('.on');
     if (on && tabs.scrollWidth > tabs.clientWidth + 1) tabs.scrollTo({ left: on.offsetLeft - (tabs.clientWidth - on.offsetWidth) / 2, behavior: this.isOpen() ? 'smooth' : 'auto' });
     const nf = list.filter((g) => found.has(g.id)).length;
-    this.$('.pg-cat').innerHTML = `<span>${cat.label}</span><em>${nf} / ${list.length}</em>`;
+    this.$('.pg-cat').innerHTML = `<span>${cat.head || cat.label}</span><em>${nf} / ${list.length}</em>`;
     if (!this.sel || !list.some((g) => g.id === this.sel)) this.sel = (list.find((g) => found.has(g.id)) || list[0]).id;
     const idx = this.$('.index'), keep = idx.dataset.cat === this.cat ? idx.scrollLeft : 0;
     idx.innerHTML = list.map((g, i) => {

@@ -87,9 +87,9 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 | **Two fingers** | drag sideways or twist to orbit, drag up or down to tilt |
 | **Tap** | the same as a click; the name of whatever you tapped shows for a moment |
 | **Hold, then drag** | carry a small stone, or trail your hand through the water. Holding still shows what's under your finger |
-| **Buttons at the left** | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite, **Places** (landmarks and campsites). **Hide** folds them away |
+| **Tool buttons** (down the left side; along the bottom with the phone on its side) | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite, **Places** (landmarks and campsites). **Hide** folds them away |
 | **Tap or swipe** in the field guide | turn a leaf: the right half forward, the left half back (the ribbons switch sections) |
-| **Flick** a discovery card | send it away, up or to the side |
+| **Flick** a discovery card | send it away, up or to the side. On a phone the card is compact and lets taps through to the world; its **×** closes it |
 
 While pitching a camp, tap to move the ghost and use the **Rotate / Pitch here / Cancel** buttons. Sitting down brings up **Get up** (and **Sleep till dawn** in the tent at night). In photo mode, **Save photo** and **Copy view link** sit beside the faint eye at the top right, which brings the interface back. Phones and tablets start on Low quality, and the view widens when the phone is held upright.
 
@@ -126,22 +126,23 @@ The panel in the lower right sets the time of day, weather (clear, cloudy, rain)
 
 | | |
 |---|---|
-| **Fish** | rainbow, brown and cutthroat trout that hold in the current and rise to sip insects |
-| **Birds** | American dippers, a great blue heron that flies the creek, soaring ravens |
-| **Insects** | butterflies, meadowhawk and darner dragonflies, grasshoppers, fireflies, midges |
-| **Small animals** | chipmunks, lizards, chorus frogs |
-| **Under the stones** | about half the stones hide something: beetles, millipedes and tiger salamanders on land; sculpin, stonefly nymphs and caddisfly larvae in the creek |
+| **Fish** | rainbow, brown, cutthroat and brook trout and mountain whitefish that hold in the current and rise to sip insects |
+| **Birds** | American dippers, a great blue heron that flies the creek, a belted kingfisher, ravens and red-tailed hawks overhead; heard more than seen: the canyon wren, mountain chickadee, red-naped sapsucker and great horned owl |
+| **Insects** | western tiger swallowtail, mourning cloak and painted lady butterflies, meadowhawk and darner dragonflies, grasshoppers, fireflies, midges |
+| **Mammals** | least chipmunks, golden-mantled ground squirrels, desert cottontails and mule deer; elk bugling and coyotes after dark |
+| **Reptiles and amphibians** | sagebrush lizards, western whiptails, terrestrial garter snakes, boreal chorus frogs and Woodhouse's toads |
+| **Under the stones** | about half the stones hide something: ground beetles, millipedes and tiger salamanders on land; mottled sculpin, stonefly nymphs and caddisfly larvae in the creek |
 | **Fossils** | six kinds from the rocks of Colorado and Utah (trilobite, ammonite, Knightia, Florissant leaf, brachiopod, crinoid), under about 3% of the liftable stones |
 
 **Plants.**
 
-- **Colorado side:** quaking aspens that drop gold leaves when shaken, Engelmann spruce in several growth forms, red-osier dogwood, reeds, and wildflowers that bloom when clicked.
+- **Colorado side:** quaking aspens that drop gold leaves when shaken, Engelmann spruce in several growth forms, Gambel oak, red-osier dogwood and willow, reeds, and wildflowers that bloom when clicked (Colorado blue columbine, Indian paintbrush, purple aster, blanketflower).
 - **Desert side:** juniper, sagebrush, rabbitbrush, yucca, prickly pear and Mormon tea.
 - **Grass:** about 190k tufts.
 
 **Camp.** A dome tent, two folding chairs, a stone fire ring with a live fire and drifting smoke, a table with a lantern that comes on at dusk, and a woodpile with an axe in the stump. Stoke the fire, toggle the lantern, sit by the fire, or crawl into the tent and look out through the door.
 
-**Field guide.** A worn leather folio with a cloth tab for each category. Its 43 entries fill in as you click on, hear or uncover things. Each entry has a pen-and-watercolour sketch, a Latin name, a handwritten note, and when and how you found it. Your progress is saved in the browser.
+**Field guide.** A worn leather folio with a cloth ribbon for each section: Fish, Birds, Insects, Mammals, Herps, Plants, Rocks and Fossils. Its 56 entries fill in as you click on, hear or uncover things (the millipede, no insect, is filed with the other invertebrates on the Insects ribbon). A find made while the book is open doesn't turn the page you're reading; the book opens at it next time. Each entry has a pen-and-watercolour sketch, a Latin name, a handwritten note, and when and how you found it. Your progress is saved in the browser.
 
 **Sound.** Most of the sound is synthesized live in WebAudio:
 

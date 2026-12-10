@@ -53,6 +53,14 @@ button { font: inherit; color: inherit; }
 .hud { position: absolute; inset: 0; transition: opacity .8s ease; }
 .hud.hidden { opacity: 0; visibility: hidden; }
 .hud.photo > *:not(.never-hide) { opacity: 0; pointer-events: none !important; transform: translateY(6px); }
+/* photo mode: the armed tool's hint and the hover label go too; a fish on the line keeps its readout */
+.hud.photo > .tool-chip { opacity: 0 !important; }
+.tooltip.photo { display: none; }
+.hud.photo > .fish-hud.on.fight { opacity: 1; transform: translate(-50%, 0); }
+body.touch .hud.photo > .fish-hud.on.fight { transform: none; }
+/* keyboard focus is always visible */
+#ui button:focus-visible, #ui input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#ui .seg button:focus-visible, #ui .tab:focus-visible, #ui .cell:focus-visible { outline-offset: -2px; }
 .hud > * { transition: opacity .5s ease, transform .5s ease; }
 .glass { background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); border-radius: 16px; box-shadow: 0 10px 40px rgba(0,0,0,0.18); }
 .brand { position: absolute; top: 20px; left: 24px; display: flex; align-items: baseline; gap: 10px; text-shadow: 0 1px 12px rgba(0,0,0,0.45); }
@@ -87,6 +95,11 @@ button { font: inherit; color: inherit; }
 .sep { height: 1px; background: var(--line); margin: 1px 0; }
 .foot { gap: 6px; }
 .foot .seg button { padding: 5px 4px; }
+/* the dock's last row doesn't fit its 272 px on one line (with finger-sized buttons even less so): quality on one
+   line, the buttons spread out on the next, so every one of them (photo mode included) stays inside the dock */
+.foot { flex-wrap: wrap; row-gap: 7px; }
+.foot .seg.quality { flex: 1 0 100%; }
+.foot-btns { display: flex; align-items: center; justify-content: space-between; flex: 1 0 100%; }
 .lbl { color: var(--ink-dim); display: inline-flex; }
 .lbl.small { font-size: 11.5px; }
 .ib { background: none; border: 1px solid transparent; border-radius: 10px; padding: 5px; cursor: pointer; color: var(--ink-dim); display: inline-flex; transition: all .2s; }
@@ -122,6 +135,11 @@ kbd { display: inline-block; font-family: var(--sans); font-size: 10.5px; paddin
 .toast.discover { pointer-events: auto; touch-action: none; cursor: grab; text-align: left; padding: 13px 16px 14px; border-color: rgba(242, 166, 90, 0.3); transform: translateX(-12px); max-width: 330px; }
 .toast.discover.in { transform: none; }
 .toast.discover.out { transform: translateX(-8px); }
+.toast.discover { padding-right: 38px; position: relative; }
+.t-x { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: none; border-radius: 50%; background: none; color: var(--ink-faint); cursor: pointer; pointer-events: auto; }
+.t-x svg { width: 14px; height: 14px; }
+.t-x:hover { color: var(--ink); background: rgba(255,255,255,0.08); }
+body.touch .t-x { width: 40px; height: 40px; top: 2px; right: 2px; }
 .t-c { float: right; color: var(--ink-faint); letter-spacing: 0.06em; }
 .t-k { font-size: 10.5px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--accent); }
 .t-n { font-family: var(--serif); font-size: 20px; font-weight: 500; margin-top: 3px; }
@@ -284,6 +302,11 @@ kbd { display: inline-block; font-family: var(--sans); font-size: 10.5px; paddin
   .folio { width: min(1080px, calc(100vw - 110px), calc((100vh - 44px) * 1.56)); }
 }
 .guide { z-index: 5; }
+/* opened once, unseen, while the world loads, so the GPU builds the book's shaders before the first real opening
+   (Folio.warm): all but transparent, beneath the HUD, nothing to press; put away again without transitions */
+.guide.warm { opacity: .004 !important; z-index: -1 !important; transition: none !important; }
+.guide.warm, .guide.warm * { pointer-events: none !important; }
+.guide.warm-snap *, .guide.warm-snap *::before, .guide.warm-snap *::after { transition: none !important; animation: none !important; }
 /* touch: the book has the whole screen, so the game's own buttons step aside while it is open */
 body.touch.guide-open .hud > * { opacity: 0 !important; pointer-events: none !important; }
 
@@ -368,7 +391,9 @@ body.touch .pa { min-height: 44px; padding: 0 16px 0 14px; font-size: 13px; }
 
 /* Places: a small popover to fly to a landmark or campsite */
 .places-t svg { width: 22px; height: 22px; }
-.places { position: absolute; z-index: 2; width: 232px; overflow-y: auto; padding: 6px; pointer-events: auto; touch-action: pan-y; overscroll-behavior: contain; }
+.places { position: absolute; z-index: 2; width: 232px; overflow-y: auto; padding: 6px; pointer-events: auto; touch-action: pan-y; overscroll-behavior: contain; background: var(--glass-strong); }
+/* the hints step aside while the popover is open (they'd show through it), and while a tool is armed or a card is up */
+.hud.places-open .hints, .hud:has(> .tool-chip.on) .hints-touch, #ui:has(#discoveries .toast) .hints-touch { opacity: 0 !important; }
 .places[hidden] { display: none; }
 .pl-h { padding: 8px 10px 4px; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); }
 .pl-h:first-child { padding-top: 4px; }
@@ -385,6 +410,13 @@ body.touch .pl { min-height: 46px; justify-content: center; }
 body.touch .ib { padding: 9px; }
 body.touch .seg button { padding: 10px 4px; }
 body.touch .foot .seg button { padding: 10px 4px; }
+body.touch .foot { row-gap: 8px; }
+/* the camp buttons own the space above the tray while they're up (the tool's hint would sit on top of them) */
+.hud:has(> .ctx.on) > .tool-chip { opacity: 0 !important; pointer-events: none !important; }
+/* the version stamp goes to the bottom right corner, under the dock, clear of the tray's last button */
+body.touch .ver { left: auto; right: calc(8px + env(safe-area-inset-right)); bottom: env(safe-area-inset-bottom); line-height: 1.1; }
+body.touch .ver-notes { left: auto; right: 0; }
+body.touch .tool-chip { white-space: normal; }
 body.touch .dock-inner { gap: 11px; }
 body.touch input[type=range] { height: 32px; }
 body.touch input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -9.5px; }
@@ -411,8 +443,24 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   .toast .toast-sk { height: 96px; }
   /* the open dock is the whole bottom of the screen: the touch buttons step out of its way */
   .dock:not(.collapsed) ~ .tray, .dock:not(.collapsed) ~ .ctx, .dock:not(.collapsed) ~ .tool-chip, .dock:not(.collapsed) ~ .hints-touch { opacity: 0 !important; pointer-events: none !important; }
-  /* the labelled tray fills the lower left, so the first-visit hints sit up top instead */
-  body.touch .hints-touch { bottom: auto; top: calc(66px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: min(330px, calc(100vw - 32px)); }
+  /* the labelled tray fills the lower left, so the first-visit hints sit up top instead, to the right of it */
+  body.touch .hints-touch { bottom: auto; top: calc(66px + env(safe-area-inset-top)); left: calc(152px + env(safe-area-inset-left)); right: calc(16px + env(safe-area-inset-right));
+    width: auto; max-width: 330px; font-size: 12.5px; gap: 6px; }
+  /* cards come and go without catching fingers meant for the world (only their close button does) */
+  .toast.discover { pointer-events: none; }
+}
+/* a phone held upright: compact discovery cards (sketch beside the name, no fact: it's in the field guide) clear of
+   the tray, and the other toasts wait below the card */
+@media (max-width: 700px) and (min-height: 501px) {
+  .toast.discover { display: grid; grid-template-columns: 84px minmax(0, 1fr); column-gap: 12px; align-items: center; padding: 10px 40px 10px 10px; }
+  .toast.discover .toast-sk { grid-row: 1 / span 3; width: 84px; height: 56px; margin: 0; align-self: center; }
+  .toast.discover .t-f { display: none; }
+  .toast.discover .t-n { font-size: 17px; margin-top: 1px; }
+  .toast.discover .t-l { font-size: 12px; }
+  .toast.discover .t-c { float: none; margin-left: 6px; }
+  #ui:has(#discoveries .toast) #toasts { top: calc(150px + env(safe-area-inset-top)); left: calc(152px + env(safe-area-inset-left)); right: calc(16px + env(safe-area-inset-right));
+    width: auto; transform: none; align-items: stretch; }
+  #ui:has(#discoveries .toast) .toast:not(.discover) { max-width: 100%; }
 }
 /* phones on their side: little height to spare */
 @media (max-height: 500px) {
@@ -420,6 +468,12 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   .t-f { margin-top: 4px; }
   #discoveries { width: 300px; right: auto; }
   body.touch #discoveries { left: calc(16px + env(safe-area-inset-left)); }
+  .toast.discover { pointer-events: none; }
+  /* toasts move over to the right of a discovery card */
+  #ui:has(#discoveries .toast) #toasts { left: calc(50% + 166px + env(safe-area-inset-left) / 2); width: calc(100vw - 364px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
+  #ui:has(#discoveries .toast) .toast:not(.discover) { max-width: 100%; }
+  /* the open dock takes the right of the screen: the tray, camp buttons, tool hint and first-visit hints step out of its way */
+  .dock:not(.collapsed) ~ .tray, .dock:not(.collapsed) ~ .ctx, .dock:not(.collapsed) ~ .tool-chip, .dock:not(.collapsed) ~ .hints-touch { opacity: 0 !important; pointer-events: none !important; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .tab { height: 31px; width: 90px; font-size: 15px; }
@@ -441,12 +495,13 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   body.touch .tb span { font-size: 9.5px; line-height: 1; letter-spacing: 0.01em; }
   .fold-t svg { transform: rotate(90deg); }
   .tray.folded .fold-t svg { transform: rotate(-90deg); }
-  body.touch .ctx { bottom: calc(68px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); justify-content: flex-start; }
+  body.touch .ctx { bottom: calc(68px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(212px + env(safe-area-inset-right)); justify-content: flex-start; }
   body.touch .tool-chip { top: auto !important; left: calc(12px + env(safe-area-inset-left)) !important; bottom: calc(68px + env(safe-area-inset-bottom)); transform: none; }
   body.touch .tool-chip.on { transform: none; }
   body.touch .fish-hud, body.touch .fish-hud.on { bottom: calc(70px + env(safe-area-inset-bottom)); }
   body.touch .hints-touch { bottom: calc(70px + env(safe-area-inset-bottom)); }
-  .dock:not(.collapsed) .dock-inner { max-height: calc(100vh - 120px); overflow-y: auto; }
+  /* short enough to stay below the field guide button */
+  .dock:not(.collapsed) .dock-inner { max-height: calc(100vh - 170px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
   .intro-inner { padding: 12px; }
   .intro h1 { font-size: 56px; margin: 4px 0; }
   .sub { margin-bottom: 14px; font-size: 16px; }

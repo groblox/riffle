@@ -50,6 +50,7 @@ export function touchText(s) {
   if (!s) return s;
   return s
     .replace(/ · (R rotate|Esc cancel|C to move|X to pack up|Z to sleep till dawn|Esc to get up)/g, '')
+    .replace(' · V for the next one', ' · tap Campsites again for the next one')
     .replace('click to pitch', 'tap to move it')
     .replace('drag or A/D to look around', 'drag to look around')
     .replace('scroll to look closer', 'pinch to look closer')
@@ -85,57 +86,59 @@ export class UI {
       </div>
       <div id="hud" class="hud hidden">
         <div class="brand"><span class="name">Riffle</span><span class="clock">5:00 pm</span><span class="dot">·</span><span class="season">Autumn</span></div>
-        <button class="guide-btn glass" title="Field Guide (J)">${ICONS.book}<span>Field Guide</span><span class="count">0/0</span></button>
+        <button class="guide-btn glass" type="button" title="Field Guide (J)" aria-label="Field guide" aria-haspopup="dialog" aria-expanded="false">${ICONS.book}<span>Field Guide</span><span class="count">0/0</span></button>
         <div class="dock glass">
           <div class="dock-head">
-            <button class="ib play" title="Pause time (P)">${ICONS.pause}</button>
+            <button class="ib play" type="button" title="Pause time (P)" aria-label="Pause time" aria-pressed="false">${ICONS.pause}</button>
             <div class="tod-label">Golden hour</div>
-            <button class="ib collapse" title="Collapse panel">${ICONS.chevron}</button>
+            <button class="ib collapse" type="button" title="Collapse panel" aria-label="Collapse panel" aria-expanded="true">${ICONS.chevron}</button>
           </div>
           <div class="dock-body"><div class="dock-inner">
-            <input type="range" class="time" min="0" max="24" step="0.01" value="17" title="Time of day">
+            <input type="range" class="time" min="0" max="24" step="0.01" value="17" title="Time of day" aria-label="Time of day">
             <div class="row">
-              <div class="seg weather">
-                <button data-w="clear" class="on" title="Clear">${ICONS.sun}</button>
-                <button data-w="cloudy" title="Cloudy">${ICONS.cloud}</button>
-                <button data-w="rain" title="Rain">${ICONS.rain}</button>
+              <div class="seg weather" role="group" aria-label="Weather">
+                <button type="button" data-w="clear" class="on" title="Clear" aria-label="Clear" aria-pressed="true">${ICONS.sun}</button>
+                <button type="button" data-w="cloudy" title="Cloudy" aria-label="Cloudy" aria-pressed="false">${ICONS.cloud}</button>
+                <button type="button" data-w="rain" title="Rain" aria-label="Rain" aria-pressed="false">${ICONS.rain}</button>
               </div>
-              <div class="seg season">
-                <button data-s="0" title="Summer">${ICONS.leafS}</button>
-                <button data-s="1" class="on" title="Autumn">${ICONS.leafA}</button>
-                <button data-s="2" title="Winter">${ICONS.snow}</button>
+              <div class="seg season" role="group" aria-label="Season">
+                <button type="button" data-s="0" title="Summer" aria-label="Summer" aria-pressed="false">${ICONS.leafS}</button>
+                <button type="button" data-s="1" class="on" title="Autumn" aria-label="Autumn" aria-pressed="true">${ICONS.leafA}</button>
+                <button type="button" data-s="2" title="Winter" aria-label="Winter" aria-pressed="false">${ICONS.snow}</button>
               </div>
             </div>
             <div class="row slider-row">
               <span class="lbl" title="Wind">${ICONS.wind}</span><span class="name">Wind</span>
-              <input type="range" class="wind" min="0" max="1.6" step="0.01" value="0.6">
+              <input type="range" class="wind" min="0" max="1.6" step="0.01" value="0.6" aria-label="Wind">
             </div>
             <div class="sep"></div>
             <div class="row slider-row">
-              <button class="ib mute" title="Mute everything (M)">${ICONS.sound}</button><span class="name">Effects</span>
-              <input type="range" class="vol" min="0" max="1" step="0.01" value="0.7"><span class="val vol-val">70</span>
+              <button class="ib mute" type="button" title="Mute everything (M)" aria-label="Mute everything" aria-pressed="false">${ICONS.sound}</button><span class="name">Effects</span>
+              <input type="range" class="vol" min="0" max="1" step="0.01" value="0.7" aria-label="Effects volume"><span class="val vol-val">70</span>
             </div>
             <div class="row slider-row">
               <span class="lbl" title="The creek and the falls">${ICONS.water}</span><span class="name">River</span>
-              <input type="range" class="wvol" min="0" max="1" step="0.01" value="0.7"><span class="val wvol-val">70</span>
+              <input type="range" class="wvol" min="0" max="1" step="0.01" value="0.7" aria-label="River volume"><span class="val wvol-val">70</span>
             </div>
             <div class="row slider-row">
-              <button class="ib music on" title="Music on / off (N)">${ICONS.music}</button><span class="name">Music</span>
-              <input type="range" class="mvol" min="0" max="1" step="0.01" value="0.7"><span class="val mvol-val">70</span>
-              <button class="ib skip" title="Next piece of music">${ICONS.skip}</button>
+              <button class="ib music on" type="button" title="Music on / off (N)" aria-label="Music" aria-pressed="true">${ICONS.music}</button><span class="name">Music</span>
+              <input type="range" class="mvol" min="0" max="1" step="0.01" value="0.7" aria-label="Music volume"><span class="val mvol-val">70</span>
+              <button class="ib skip" type="button" title="Next piece of music" aria-label="Next piece of music">${ICONS.skip}</button>
             </div>
             <div class="sep"></div>
             <div class="row foot">
-              <div class="seg quality" title="Graphics quality">
-                <button data-q="0">Low</button><button data-q="1" class="on">High</button><button data-q="2">Ultra</button>
+              <div class="seg quality" title="Graphics quality" role="group" aria-label="Graphics quality">
+                <button type="button" data-q="0" aria-pressed="false">Low</button><button type="button" data-q="1" class="on" aria-pressed="true">High</button><button type="button" data-q="2" aria-pressed="false">Ultra</button>
               </div>
-              <button class="ib fish-d" title="Fly fishing (L)">${ICONS.rod}</button>
-              <button class="ib camp" title="Pitch a camp (C)">${ICONS.tent}</button>
-              <button class="ib visit" title="Fly to a campsite (V)">${ICONS.pin}</button>
-              <button class="ib places-d" title="Places: fly to a landmark or campsite" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}</button>
-              <button class="ib photo" title="Hide interface (H)">${ICONS.camera}</button>
+              <div class="foot-btns">
+                <button class="ib fish-d" type="button" title="Fly fishing (L)" aria-label="Fly fishing" aria-pressed="false">${ICONS.rod}</button>
+                <button class="ib camp" type="button" title="Pitch a camp (C)" aria-label="Pitch a camp" aria-pressed="false">${ICONS.tent}</button>
+                <button class="ib visit" type="button" title="Fly to a campsite (V)" aria-label="Fly to a campsite">${ICONS.pin}</button>
+                <button class="ib places-d" type="button" title="Places: fly to a landmark or campsite" aria-label="Places" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}</button>
+                <button class="ib photo" type="button" title="Hide interface (H)" aria-label="Photo mode: hide the interface">${ICONS.camera}</button>
+              </div>
             </div>
-            <div class="fps"></div>
+            <div class="fps" aria-hidden="true"></div>
           </div></div>
         </div>
         <div class="hints hints-touch glass">
@@ -143,33 +146,34 @@ export class UI {
           <div class="hint"><b>Two fingers</b> turn and tilt the view</div>
           <div class="hint"><b>Tap</b> creatures, trees, flowers, rocks, water</div>
           <div class="hint"><b>Hold</b>, then drag, to carry a stone or trail a hand</div>
-          <div class="hint"><b>Buttons</b> at the left: skip a stone, plant, float a leaf, fish, whistle, camp, fly to a campsite</div>
+          <div class="hint"><b>Tool buttons</b> skip a stone, plant, float a leaf, fish, whistle, camp, and fly to a campsite or any of the <b>Places</b></div>
+          <div class="hint"><b>The book</b> up top is your field guide</div>
         </div>
-        <div class="tray">
-          <button class="tb" data-tool="stone">${ICONS.stone}<span>Skip a stone</span></button>
-          <button class="tb" data-tool="flower">${ICONS.flower}<span>Plant</span></button>
-          <button class="tb" data-tool="leaf">${ICONS.boat}<span>Leaf boat</span></button>
-          <button class="tb" data-tool="fish">${ICONS.rod}<span>Fish</span></button>
-          <button class="tb whistle">${ICONS.whistle}<span>Whistle</span></button>
-          <button class="tb camp-t">${ICONS.tent}<span>Camp</span></button>
-          <button class="tb visit-t">${ICONS.pin}<span>Campsites</span></button>
-          <button class="tb places-t" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}<span>Places</span></button>
-          <button class="tb fold-t" aria-expanded="true">${ICONS.chevron}<span>Hide</span></button>
+        <div class="tray" role="toolbar" aria-label="Tools">
+          <button class="tb" type="button" data-tool="stone" aria-pressed="false">${ICONS.stone}<span>Skip a stone</span></button>
+          <button class="tb" type="button" data-tool="flower" aria-pressed="false">${ICONS.flower}<span>Plant</span></button>
+          <button class="tb" type="button" data-tool="leaf" aria-pressed="false">${ICONS.boat}<span>Leaf boat</span></button>
+          <button class="tb" type="button" data-tool="fish" aria-pressed="false">${ICONS.rod}<span>Fish</span></button>
+          <button class="tb whistle" type="button">${ICONS.whistle}<span>Whistle</span></button>
+          <button class="tb camp-t" type="button" aria-pressed="false">${ICONS.tent}<span>Camp</span></button>
+          <button class="tb visit-t" type="button">${ICONS.pin}<span>Campsites</span></button>
+          <button class="tb places-t" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}<span>Places</span></button>
+          <button class="tb fold-t" type="button" aria-expanded="true">${ICONS.chevron}<span>Hide</span></button>
         </div>
-        <div class="fish-hud glass">
+        <div class="fish-hud glass" role="status" aria-live="polite">
           <div class="fh-row"><div class="fh-t"></div><button class="fh-fly" type="button" title="Change the fly (K)"></button></div>
           <div class="fh-bar"><i></i><b></b></div>
           <div class="fh-steer"><span class="fh-run"></span><i class="fh-rod"></i></div>
         </div>
-        <div class="tool-chip glass"></div>
-        <div class="ctx"></div>
+        <div class="tool-chip glass" role="status"></div>
+        <div class="ctx" role="toolbar" aria-label="Camp"></div>
         <div class="places glass" id="places" role="group" aria-label="Places" hidden></div>
         <div class="photo-actions never-hide">
           <button class="pa pa-save glass" type="button" title="Save a PNG of this view">${ICONS.save}<span>Save photo</span></button>
           <button class="pa pa-link glass" type="button" title="Copy a link to this view">${ICONS.link}<span>Copy view link</span></button>
           <div class="pa-note glass" role="status" aria-live="polite"></div>
         </div>
-        <button class="unhide never-hide glass" aria-label="Show the interface">${ICONS.eye}</button>
+        <button class="unhide never-hide glass" type="button" aria-label="Show the interface">${ICONS.eye}</button>
         <div class="hints hints-mouse">
           <div class="hint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> wander</div>
           <div class="hint"><kbd>Scroll</kbd> zoom · <kbd>Right-drag</kbd> / <kbd>Q</kbd><kbd>E</kbd> orbit</div>
@@ -177,16 +181,19 @@ export class UI {
           <div class="hint"><kbd>Drag</kbd> through water to trail your hand</div>
           <div class="hint"><kbd>Drag</kbd> a small stone to carry, stack or throw it · <kbd>Click</kbd> one to turn it over</div>
           <div class="hint"><kbd>F</kbd> skip a stone · <kbd>G</kbd> plant a flower · <kbd>B</kbd> float a leaf</div>
-          <div class="hint"><kbd>L</kbd> fly fishing</div>
-          <div class="hint"><kbd>C</kbd> pitch a camp · <kbd>R</kbd> rotate it · <kbd>X</kbd> pack it up · <kbd>V</kbd> fly to a campsite</div>
+          <div class="hint"><kbd>L</kbd> fly fishing · <kbd>K</kbd> change the fly</div>
+          <div class="hint"><kbd>C</kbd> pitch a camp · <kbd>R</kbd> rotate it · <kbd>X</kbd> pack it up · <kbd>Z</kbd> sleep till dawn in the tent</div>
+          <div class="hint"><kbd>V</kbd> fly to a campsite · the compass in the panel lists all the Places</div>
+          <div class="hint"><kbd>J</kbd> field guide · <kbd>Esc</kbd> close, cancel or get up</div>
+          <div class="hint"><kbd>T</kbd> an hour on · <kbd>P</kbd> pause time · <kbd>M</kbd> mute · <kbd>N</kbd> music</div>
           <div class="hint"><kbd>Space</kbd> whistle · <kbd>H</kbd> hide UI · <kbd>?</kbd> hints</div>
         </div>
       </div>
       <div id="tooltip" class="tooltip"></div>
-      <div id="toasts"></div>
-      <div id="discoveries"></div>
+      <div id="toasts" role="status" aria-live="polite"></div>
+      <div id="discoveries" role="status" aria-live="polite"></div>
       ${SKETCH_DEFS}
-      <div id="guide" class="guide"></div>
+      <div id="guide" class="guide" role="dialog" aria-label="Field guide"></div>
       <div id="flash"></div>
     `;
     this.$ = (s) => root.querySelector(s);
@@ -197,11 +204,50 @@ export class UI {
     this.disc = this.$('#discoveries');
     this.discQueue = []; this.discBusy = false;
     this.guide = this.$('#guide');
+    // the bits written every frame or so, looked up once (and only written when what they show changes)
+    this.el = {
+      clock: this.$('.brand .clock'), season: this.$('.brand .season'), time: this.$('.time'), tod: this.$('.tod-label'), fps: this.$('.fps'),
+      fish: this.$('.fish-hud'), fhT: this.$('.fh-t'), fhFly: this.$('.fh-fly'), fhBar: this.$('.fh-bar'), fhBarI: this.$('.fh-bar i'), fhBarB: this.$('.fh-bar b'),
+      fhSteer: this.$('.fh-steer'), fhRod: this.$('.fh-rod'), fhRun: this.$('.fh-run'), count: this.$('.guide-btn .count'), chip: this.$('.tool-chip'), ctx: this.$('.ctx'), tray: this.$('.tray'),
+    };
+    this.shown = new Map(); // element -> { key: last value written }
     this.folio = new Folio(this, this.guide);
     this.bindControls();
     this.renderGuide();
     this.setTouch(coarse());
-    addEventListener('resize', () => this.tool && this.setTool(this.tool));
+    addEventListener('resize', () => { if (this.tool) this.setTool(this.tool); this.placeCtx(); });
+    // draw the field guide once, unseen, while the world is still loading, so its first real opening doesn't stall
+    // while the GPU builds its shaders (see Folio.warm)
+    const idle = window.requestIdleCallback || ((f) => setTimeout(f, 300));
+    idle(() => this.folio.warm(), { timeout: 1500 });
+  }
+
+  // write a property only when its value changes (these run every frame)
+  put(el, key, v) {
+    let m = this.shown.get(el);
+    if (!m) this.shown.set(el, (m = {}));
+    if (m[key] === v) return false;
+    m[key] = v;
+    if (key === 'text') el.textContent = v;
+    else if (key === 'class') el.className = v;
+    else if (key === 'disabled') el.disabled = v;
+    else if (key === 'value') el.value = v;
+    else el.style[key] = v;
+    return true;
+  }
+
+  // a column of tool buttons (a phone held upright): what sits beside it (the armed tool's hint, the camp buttons)
+  // starts clear of its widest button; in a row along the bottom (on its side) the CSS places them
+  trayEdge() {
+    const tray = this.el.tray;
+    if (!this.touch || getComputedStyle(tray).flexDirection !== 'column') return null;
+    let right = 0;
+    for (const b of tray.children) if (b.offsetParent) right = Math.max(right, b.getBoundingClientRect().right);
+    return right ? right + 10 : null;
+  }
+  placeCtx() {
+    const ctx = this.el.ctx, x = ctx.classList.contains('on') ? this.trayEdge() : null;
+    ctx.style.left = x == null ? '' : `${Math.round(x)}px`;
   }
 
   // touch mode: finger-sized hints and the tool tray instead of the keyboard ones (CSS keys off body.touch)
@@ -212,13 +258,16 @@ export class UI {
   }
 
   setTool(t) {
-    this.root.querySelectorAll('.tray [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
+    this.root.querySelectorAll('.tray [data-tool]').forEach((b) => { b.classList.toggle('on', b.dataset.tool === t); b.setAttribute('aria-pressed', String(b.dataset.tool === t)); });
     this.$('.fish-d').classList.toggle('on', t === 'fish');
-    const chip = this.$('.tool-chip');
+    this.$('.fish-d').setAttribute('aria-pressed', String(t === 'fish'));
+    const chip = this.el.chip;
     if (t && t !== 'fish') { // (fishing has its own readout)
       const r = this.$(`.tray [data-tool="${t}"]`).getBoundingClientRect();
+      const x = this.trayEdge() ?? r.right + 10;
       chip.textContent = TOOLS[t];
-      chip.style.top = `${r.top + r.height / 2}px`; chip.style.left = `${r.right + 10}px`;
+      chip.style.top = `${r.top + r.height / 2}px`; chip.style.left = `${Math.round(x)}px`;
+      chip.style.maxWidth = `${Math.round(innerWidth - x - 12)}px`;
     }
     this.tool = t || null;
     chip.classList.toggle('on', !!t && t !== 'fish');
@@ -239,6 +288,7 @@ export class UI {
       el.appendChild(b);
     }
     el.classList.toggle('on', buttons.length > 0);
+    this.placeCtx();
   }
 
   load(k) { try { return localStorage.getItem(k); } catch { return null; } }
@@ -290,6 +340,8 @@ export class UI {
     const fold = (on) => {
       dock.classList.toggle('collapsed', on);
       this.$('.collapse').title = on ? 'Show controls' : 'Collapse panel';
+      this.$('.collapse').setAttribute('aria-label', this.$('.collapse').title);
+      this.$('.collapse').setAttribute('aria-expanded', String(!on));
       this.save('riffle.dockFolded', on ? '1' : '0');
     };
     // on a phone it starts folded: open, it would cover half the view
@@ -300,7 +352,7 @@ export class UI {
     this.$('.mute').addEventListener('click', () => cb.toggleMute());
     this.$('.music').addEventListener('click', () => cb.toggleMusic());
     this.$('.skip').addEventListener('click', () => cb.skipMusic && cb.skipMusic());
-    this.$('.photo').addEventListener('click', () => this.toggleHidden());
+    this.$('.ib.photo').addEventListener('click', () => this.toggleHidden());
     this.$('.camp').addEventListener('click', () => cb.toggleCamp && cb.toggleCamp());
     this.$('.guide-btn').addEventListener('click', () => this.toggleGuide());
     // the touch tray
@@ -333,6 +385,8 @@ export class UI {
   bindPlaces() {
     const pop = this.$('#places');
     this.placesTriggers = [this.$('.places-d'), this.$('.places-t')];
+    // keep the hints out from under the popover while it is open
+    new MutationObserver(() => this.hud.classList.toggle('places-open', !pop.hidden)).observe(pop, { attributes: true, attributeFilter: ['hidden'] });
     for (const b of this.placesTriggers) b.addEventListener('click', () => this.togglePlaces(true, b));
     pop.addEventListener('click', (e) => {
       const b = e.target.closest('.pl');
@@ -436,47 +490,70 @@ export class UI {
     this.noteTimer = setTimeout(() => { el.classList.remove('on'); if (el.contains(document.activeElement)) document.activeElement.blur(); }, url ? 9000 : 2200);
   }
 
-  setSeg(sel, btn) { this.root.querySelectorAll(`${sel} button`).forEach((b) => b.classList.toggle('on', b === btn)); }
-  selectSeg(sel, attr, val) { this.root.querySelectorAll(`${sel} button`).forEach((b) => b.classList.toggle('on', b.dataset[attr] === String(val))); }
+  setSeg(sel, btn) { this.root.querySelectorAll(`${sel} button`).forEach((b) => { b.classList.toggle('on', b === btn); b.setAttribute('aria-pressed', String(b === btn)); }); }
+  selectSeg(sel, attr, val) { this.root.querySelectorAll(`${sel} button`).forEach((b) => { const on = b.dataset[attr] === String(val); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); }
 
-  setPaused(p) { this.$('.play').innerHTML = p ? ICONS.play : ICONS.pause; }
-  setMuted(m) { this.$('.mute').innerHTML = m ? ICONS.mute : ICONS.sound; }
-  setMusic(on) { this.$('.music').classList.toggle('on', on); }
-  setCamp(on) { this.$('.camp').classList.toggle('on', on); this.$('.camp-t').classList.toggle('on', on); }
+  // the buttons' names say what a press will do now
+  setPaused(p) {
+    const b = this.$('.play');
+    b.innerHTML = p ? ICONS.play : ICONS.pause;
+    b.title = p ? 'Let time run (P)' : 'Pause time (P)';
+    b.setAttribute('aria-label', p ? 'Let time run' : 'Pause time');
+    b.setAttribute('aria-pressed', String(p));
+  }
+  setMuted(m) {
+    const b = this.$('.mute');
+    b.innerHTML = m ? ICONS.mute : ICONS.sound;
+    b.title = m ? 'Unmute (M)' : 'Mute everything (M)';
+    b.setAttribute('aria-pressed', String(m));
+  }
+  setMusic(on) { const b = this.$('.music'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+  setCamp(on) {
+    for (const b of [this.$('.camp'), this.$('.camp-t')]) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+  }
   toggleHidden(force) {
     this.hidden = force ?? !this.hidden;
-    if (this.hidden) this.togglePlaces(false);
+    if (this.hidden) { this.togglePlaces(false); this.tooltip.classList.remove('on'); }
     else this.$('.pa-note').classList.remove('on');
     this.hud.classList.toggle('photo', this.hidden);
     this.toasts.classList.toggle('photo', this.hidden);
     this.disc.classList.toggle('photo', this.hidden);
+    this.tooltip.classList.toggle('photo', this.hidden);
+    this.$('.ib.photo').setAttribute('aria-pressed', String(this.hidden));
   }
   toggleHints() { this.$('.hints-mouse').classList.toggle('faded'); }
   // the touch hints step aside once the fingers have found their way (a few gestures in)
   touched() { if (++this.gestures >= 4) this.$('.hints-touch').classList.add('faded'); }
 
+  // called every frame: nothing is rebuilt unless the minute, the season or the light has changed
   setClock(hours, season) {
     const h = Math.floor(hours), m = Math.floor((hours - h) * 60);
-    const ap = h >= 12 ? 'pm' : 'am';
-    const hh = ((h + 11) % 12) + 1;
-    this.$('.clock').textContent = `${hh}:${String(m).padStart(2, '0')} ${ap}`;
-    this.$('.season').textContent = season < 0.5 ? 'Summer' : season < 1.5 ? 'Autumn' : 'Winter';
-    this.clockStr = `${hh}:${String(m).padStart(2, '0')} ${ap}, ${this.$('.season').textContent.toLowerCase()}`;
-    const t = this.$('.time');
-    if (document.activeElement !== t) t.value = hours;
+    const E = this.el, sn = season < 0.5 ? 0 : season < 1.5 ? 1 : 2;
+    if (this.clockH !== h || this.clockM !== m || this.clockS !== sn) {
+      this.clockH = h; this.clockM = m; this.clockS = sn;
+      const ap = h >= 12 ? 'pm' : 'am', hh = ((h + 11) % 12) + 1, name = ['Summer', 'Autumn', 'Winter'][sn];
+      const time = `${hh}:${String(m).padStart(2, '0')} ${ap}`;
+      this.put(E.clock, 'text', time);
+      this.put(E.season, 'text', name);
+      this.clockStr = `${time}, ${name.toLowerCase()}`;
+    }
+    // the slider follows the clock in steps of its own grain (0.01 h), and not while it is being dragged
+    const tv = Math.round(hours * 100) / 100;
+    if (document.activeElement !== E.time && this.timeV !== tv) { this.timeV = tv; E.time.value = tv; }
     let label = 'Night';
     if (hours >= 5 && hours < 6.5) label = 'Dawn';
     else if (hours >= 6.5 && hours < 8.5) label = 'Morning light';
     else if (hours >= 8.5 && hours < 15.5) label = 'Day';
     else if (hours >= 15.5 && hours < 18.2) label = 'Golden hour';
     else if (hours >= 18.2 && hours < 19.5) label = 'Dusk';
-    this.$('.tod-label').textContent = label;
+    this.put(E.tod, 'text', label);
   }
-  setFps(f) { this.$('.fps').textContent = f ? `${f} fps` : ''; }
+  setFps(f) { this.put(this.el.fps, 'text', f ? `${f} fps` : ''); }
 
   // above: for a finger, the label sits above the touch point (centred, kept on screen) so the finger doesn't hide it
   showTooltip(text, x, y, hint, above) {
-    if (!text) { this.tooltip.classList.remove('on'); return; }
+    // nothing floats over the view in photo mode
+    if (!text || this.hidden) { if (this.tooltipOn !== false) { this.tooltipOn = false; this.tooltip.classList.remove('on'); } return; }
     if (this.touch) hint = touchText(hint);
     const key = text + (hint || '');
     if (this.tooltipKey !== key) {
@@ -489,7 +566,7 @@ export class UI {
       const tx = Math.min(Math.max(x - w / 2, 8), innerWidth - w - 8), ty = Math.max(y - h - 56, 8);
       this.tooltip.style.transform = `translate(${tx}px, ${ty}px)`;
     } else this.tooltip.style.transform = `translate(${x + 16}px, ${y + 14}px)`;
-    this.tooltip.classList.add('on');
+    if (this.tooltipOn !== true) { this.tooltipOn = true; this.tooltip.classList.add('on'); }
   }
 
   toast(html, cls = '', ms = 4200) {
@@ -509,7 +586,7 @@ export class UI {
     this.found.add(id);
     this.save('riffle.found', JSON.stringify([...this.found]));
     this.folio.record(id, how, this.clockStr);
-    this.discQueue.push(`${sketchSVG(id, 'toast-sk')}<div class="t-k">${how === 'heard' ? 'Heard' : how === 'caught' ? 'Caught' : 'New'} · ${e.cat} <span class="t-c">${this.found.size}/${GUIDE.length}</span></div><div class="t-n">${e.name}</div><div class="t-l">${e.latin}</div><div class="t-f">${e.fact}</div>`);
+    this.discQueue.push(`${sketchSVG(id, 'toast-sk')}<button class="t-x" type="button" aria-label="Dismiss" title="Dismiss">${ICONS.close}</button><div class="t-k">${how === 'heard' ? 'Heard' : how === 'caught' ? 'Caught' : 'New'} · ${e.cat} <span class="t-c">${this.found.size}/${GUIDE.length}</span></div><div class="t-n">${e.name}</div><div class="t-l">${e.latin}</div><div class="t-f">${e.fact}</div>`);
     this.pumpDiscoveries();
     this.renderGuide();
     this.$('.guide-btn').classList.add('pulse');
@@ -528,9 +605,18 @@ export class UI {
     let gone = false;
     const done = (ms) => { if (gone) return; gone = true; clearTimeout(timer); setTimeout(() => { el.remove(); this.discBusy = false; this.pumpDiscoveries(); }, ms); };
     const timer = setTimeout(() => { el.classList.remove('in'); el.classList.add('out'); done(700); }, 6500);
+    // the close button (the only part a finger can press on a phone, where the card lets taps through to the world)
+    el.querySelector('.t-x').addEventListener('click', () => {
+      el.style.transition = 'transform .25s ease-out, opacity .25s ease-out';
+      el.style.transform = 'translateY(-12px)'; el.style.opacity = '0';
+      done(260);
+    });
     // flick it away: up, or off to either side
     let p = null;
-    el.addEventListener('pointerdown', (e) => { p = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); el.style.transition = 'none'; });
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.t-x')) return;
+      p = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); el.style.transition = 'none';
+    });
     el.addEventListener('pointermove', (e) => {
       if (!p) return;
       const dx = e.clientX - p.x, dy = Math.min(0, e.clientY - p.y);
@@ -553,8 +639,8 @@ export class UI {
   }
 
   renderGuide() {
-    this.$('.guide-btn .count').textContent = `${this.found.size}/${GUIDE.length}`;
-    this.folio.render();
+    this.put(this.el.count, 'text', `${this.found.size}/${GUIDE.length}`);
+    this.folio.refresh();
   }
   toggleGuide(force) {
     const open = force ?? !this.folio.want;
@@ -562,6 +648,7 @@ export class UI {
     if (open) this.togglePlaces(false);
     this.folio.setOpen(open);
     document.body.classList.toggle('guide-open', open);
+    this.$('.guide-btn').setAttribute('aria-expanded', String(open));
     if (open && this.touch && innerHeight > innerWidth && innerWidth < 900) this.toast('Turn your phone sideways for a bigger book', 'small', 2600);
     // the book has the keyboard while it's open (A / D turn its pages instead of walking)
     this.cb.setControls && this.cb.setControls(!open);
@@ -569,28 +656,28 @@ export class UI {
 
   // the fly-fishing readout: what is happening; a bar (the cast's power, with a tick at the power your aim needs, or
   // the line's tension); the rod and the fish's run while playing one; and the fly on the line. No text hides it.
+  // Called every frame while fishing: each value is only written when it changes. `fight` (a fish on, steering)
+  // keeps it showing in photo mode.
   setFishHud(text, bar, o = {}) {
-    const el = this.$('.fish-hud');
-    el.classList.toggle('on', !!text);
+    const E = this.el, put = (el, k, v) => this.put(el, k, v);
+    put(E.fish, 'class', `fish-hud glass${text ? ' on' : ''}${text && o.steer ? ' fight' : ''}`);
     if (!text) return;
-    if (this.fhText !== text) { this.fhText = text; this.$('.fh-t').textContent = this.touch ? touchText(text) : text; }
-    const fb = this.$('.fh-fly');
-    fb.textContent = o.fly === 'nymph' ? 'Nymph' : 'Dry fly'; fb.disabled = !o.canSwap;
-    this.$('.fh-bar').style.display = bar == null ? 'none' : '';
+    if (this.fhText !== text) { this.fhText = text; put(E.fhT, 'text', this.touch ? touchText(text) : text); }
+    put(E.fhFly, 'text', o.fly === 'nymph' ? 'Nymph' : 'Dry fly');
+    put(E.fhFly, 'disabled', !o.canSwap);
+    put(E.fhBar, 'display', bar == null ? 'none' : '');
     if (bar != null) {
-      const i = this.$('.fh-bar i'), b = this.$('.fh-bar b'), cast = o.mark != null;
-      i.style.width = `${Math.round(Math.min(1, bar) * 100)}%`;
-      i.classList.toggle('hot', cast ? bar > o.mark + 0.25 : bar > 0.8);
-      b.style.display = cast ? '' : 'none';
-      if (cast) b.style.left = `${Math.round(o.mark * 100)}%`;
+      const cast = o.mark != null;
+      put(E.fhBarI, 'width', `${Math.round(Math.min(1, bar) * 100)}%`);
+      put(E.fhBarI, 'class', (cast ? bar > o.mark + 0.25 : bar > 0.8) ? 'hot' : '');
+      put(E.fhBarB, 'display', cast ? '' : 'none');
+      if (cast) put(E.fhBarB, 'left', `${Math.round(o.mark * 100)}%`);
     }
-    const st = this.$('.fh-steer');
-    st.style.display = o.steer ? '' : 'none';
+    put(E.fhSteer, 'display', o.steer ? '' : 'none');
     if (o.steer) {
-      this.$('.fh-rod').style.left = `${50 + o.steer.side * 45}%`;
-      const r = this.$('.fh-run');
-      r.textContent = o.steer.run < 0 ? '◀ fish' : o.steer.run > 0 ? 'fish ▶' : '';
-      r.className = `fh-run ${o.steer.run < 0 ? 'l' : 'r'}`;
+      put(E.fhRod, 'left', `${(50 + o.steer.side * 45).toFixed(1)}%`);
+      put(E.fhRun, 'text', o.steer.run < 0 ? '◀ fish' : o.steer.run > 0 ? 'fish ▶' : '');
+      put(E.fhRun, 'class', `fh-run ${o.steer.run < 0 ? 'l' : 'r'}`);
     }
   }
 
