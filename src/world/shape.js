@@ -16,10 +16,26 @@ const noise = new Simplex(1337);
 const noiseB = new Simplex(4242);
 const G = (z, c, s) => Math.exp(-(((z - c) / s) ** 2));
 
+// Beyond the play area the canyon swings round out of sight at both ends (OWN-001), so a look along the creek
+// ends on rock rather than a straight corridor into the haze: below the meadow it bends west, the sandstone
+// wall closing across the view; above the falls it bends east, under a granite buttress. Each bend starts
+// 20 m past the camera's bounds (|z| > VIEW.z + 20; nothing inside the play area moves), turns soon and
+// eases out into a dog-leg that has run straight again before the end of the profile, so the far ring,
+// the water ribbon and the GPU profile all follow the same line.
+// (with the meander the channel never runs steeper than ~1.35 m across per m along z)
+export const BEND = { z0: 118, len: 220, off: 100 };
+export function bendOffset(z) {
+  const t = clamp((Math.abs(z) - BEND.z0) / BEND.len, 0, 1);
+  if (t <= 0) return 0;
+  const u = 1 - Math.pow(1 - t, 1.5);   // front-loaded: turns soon after it starts, straightens out slowly
+  return (z > 0 ? -1 : 1) * BEND.off * u * u * u * (u * (u * 6 - 15) + 10);
+}
+const bendSlope = (z) => (bendOffset(z + 0.05) - bendOffset(z - 0.05)) / 0.1;
 function rawCenter(z) {
   return 15 * Math.sin(z * 0.019 + 0.6) + 7 * Math.sin(z * 0.043 + 2.1) + 2.0 * Math.sin(z * 0.103 + 0.3)
     // straighten a little at the waterfall
-    - 3.0 * G(z, WF_Z, 10) * Math.sin(z * 0.043 + 2.1);
+    - 3.0 * G(z, WF_Z, 10) * Math.sin(z * 0.043 + 2.1)
+    + bendOffset(z);
 }
 export const WF_DROP = 1.9;   // waterfall height (m)
 export const WF_LEN = 0.85;   // horizontal length of the falling jet (m)
@@ -199,6 +215,32 @@ export function outcropBand(x, z, d = Math.abs(lateral(x, z)), hw = streamHalfW(
   return Math.exp(-((bz / 1.8) ** 2)) * (1 - S(16, 26, d + noise.noise2(x * 0.05, z * 0.05) * 5)) * S(hw * 1.15, hw * 1.7, d);
 }
 
+// The rock on the outside of each bend, standing across the old straight line of the valley (x ~ 8 below the
+// meadow, x ~ -15 above the falls) so the view along the creek ends on it. Both are zero inside |z| <= BEND.z0.
+// Below the meadow: extra height for the sandstone wall (more terraces, a fin of the plateau).
+function sandstoneFin(x, z) {
+  if (z <= BEND.z0) return 0;
+  const b = Math.exp(-(((x - 6) / 78) ** 2) - (((z - 226) / 40) ** 2));
+  return 46 * b * S(BEND.z0, BEND.z0 + 50, z);
+}
+// Above the falls: a granite spur running down out of the west hills to the creek, which swings round its
+// toe. Steep cliff bands broken by ledges (where the forest holds on), its crest climbing back into the hills.
+function graniteButtress(x, z) {
+  if (z >= -BEND.z0) return 0;
+  const wx = x + 9 * noise.noise2(x * 0.02 + 4.4, z * 0.02), wz = z + 9 * noise.noise2(x * 0.02 - 1.9, z * 0.02 + 6.1);
+  const [d, t] = segDist(wx, wz, 26, -204, -118, -250);
+  const w = 30 + 14 * t;
+  if (d > w * 1.6) return 0;
+  // the crest climbs from the toe to the root; the flanks are cliffs
+  const H = 36 + 40 * S(0, 0.7, t);
+  let h = H * S(1.45, 0.45, d / w) * (0.85 + 0.25 * noise.ridged2(wx * 0.03 + 1.3, wz * 0.03 - 2.7, 3));
+  // benched: cliff bands with ledges between, each band a little different in height
+  const step = 10 + 3 * noise.noise2(wx * 0.013, wz * 0.013 + 3.3);
+  const tt = h / step, fi = Math.floor(tt), fr = tt - fi;
+  h = h * 0.35 + (fi + S(0.45, 0.95, fr)) * step * 0.65;
+  return h * S(BEND.z0, BEND.z0 + 50, -z);
+}
+
 // Returns height and fills biome weights.
 const _bio = { canyon: 0, forest: 0, riparian: 0, bank: 0, arid: 0 };
 export function terrainBase(x, z, bio = _bio) {
@@ -244,12 +286,17 @@ export function terrainBase(x, z, bio = _bio) {
     if (ob > 0) h += ob * (0.25 + 0.5 * Math.max(0, noise.noise2(x * 0.3 + 4.1, z * 0.3)));
   }
 
+  // through the bends the walls keep their distance square to the creek (x - c is measured across z)
+  let kb = 1;
+  if (Math.abs(z) > BEND.z0) { const sm = s - bendSlope(z); kb = k / Math.sqrt(1 + sm * sm); }
+
   // East canyon walls (Utah sandstone, terraced)
-  let e = dxRaw - eastDist(z);
+  let e = dxRaw - eastDist(z) * kb;
   e += noise.fbm2(x * 0.018, z * 0.018, 4) * 14 + noise.noise2(x * 0.06, z * 0.06) * 3;
   let canyon = 0;
   if (e > -12) {
-    const hRamp = 52 * Math.pow(S(-8, 46, e), 0.9);
+    // on the outside of the down-valley bend the wall stands far higher, a sandstone fin across the view
+    const hRamp = (52 + sandstoneFin(x, z)) * Math.pow(S(-8, 46, e), 0.9);
     const step = 7.2 + 1.5 * noiseB.noise2(x * 0.01, z * 0.01);
     const t = hRamp / step;
     const fi = Math.floor(t), fr = t - fi;
@@ -263,7 +310,7 @@ export function terrainBase(x, z, bio = _bio) {
   }
 
   // West forested hills (Colorado side)
-  let wv = -dxRaw - westDist(z);
+  let wv = -dxRaw - westDist(z) * kb;
   wv += noise.fbm2(x * 0.02 + 5, z * 0.02, 3) * 10;
   let forest = 0;
   if (wv > -15) {
@@ -272,6 +319,8 @@ export function terrainBase(x, z, bio = _bio) {
     // the foothills give way to the mountain proper
     const mtn = mountain(x, z), mw = S(-25, 40, wv);
     h += hill * (1 - mw) + Math.max(mtn, hill * 0.6) * mw;
+    // on the outside of the up-valley bend a granite buttress rises straight out of the hills
+    if (z < -BEND.z0) h += graniteButtress(x, z) * S(-8, 26, wv);
     if (LAKE.y) h = cirque(x, z, h);
     forest = S(-14, 6, wv);
   }
@@ -532,15 +581,26 @@ export function getProfileTexture() {
     data[o] = P.slope[i]; data[o + 1] = P.depth[i]; data[o + 2] = P.turb[i]; data[o + 3] = P.curv[i];
   }
   profileTex = new THREE.DataTexture(data, PROFILE_N, 2, THREE.RGBAFormat, THREE.FloatType);
-  profileTex.magFilter = THREE.LinearFilter; profileTex.minFilter = THREE.LinearFilter;
+  // Float32 textures are only filterable with OES_texture_float_linear, which many phones and Safari lack
+  // (there a linear filter silently samples black and the creek, pool and banks render wrong). Fetch the
+  // texels unfiltered and interpolate in the shader instead: exact, full precision, on every WebGL2 GPU.
+  profileTex.magFilter = THREE.NearestFilter; profileTex.minFilter = THREE.NearestFilter;
+  profileTex.generateMipmaps = false;
   profileTex.wrapS = profileTex.wrapT = THREE.ClampToEdgeWrapping;
   profileTex.needsUpdate = true;
   return profileTex;
 }
-// GLSL helpers to sample profile
+// GLSL helpers to sample profile: a manual 2-tap linear interpolation between the two nearest texels
+// (the same lookup as sampleP on the CPU), so nothing depends on float texture filtering
 export const profileGLSL = /* glsl */`
 uniform sampler2D uProfile;
-vec4 profileA(float z){ float u = (z - (${PZ0.toFixed(1)})) / (${(PZ1 - PZ0).toFixed(1)}); u = (u*${(PROFILE_N - 1).toFixed(1)} + 0.5)/${PROFILE_N.toFixed(1)}; return texture2D(uProfile, vec2(u, 0.25)); }
-vec4 profileB(float z){ float u = (z - (${PZ0.toFixed(1)})) / (${(PZ1 - PZ0).toFixed(1)}); u = (u*${(PROFILE_N - 1).toFixed(1)} + 0.5)/${PROFILE_N.toFixed(1)}; return texture2D(uProfile, vec2(u, 0.75)); }
+vec4 profileRow(float z, int row){
+  float f = clamp((z - (${PZ0.toFixed(1)})) / (${(PZ1 - PZ0).toFixed(1)}), 0.0, 1.0) * ${(PROFILE_N - 1).toFixed(1)};
+  float i0 = min(floor(f), ${(PROFILE_N - 2).toFixed(1)});
+  int i = int(i0);
+  return mix(texelFetch(uProfile, ivec2(i, row), 0), texelFetch(uProfile, ivec2(i + 1, row), 0), clamp(f - i0, 0.0, 1.0));
+}
+vec4 profileA(float z){ return profileRow(z, 0); }
+vec4 profileB(float z){ return profileRow(z, 1); }
 float waterLevelAt(float z){ return profileA(z).y; }
 `;
