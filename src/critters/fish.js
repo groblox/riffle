@@ -2,7 +2,8 @@
 // dart from disturbances and sip insects from the surface.
 import * as THREE from 'three';
 import { RNG, clamp } from '../noise.js';
-import { flowAt, waterLevel, waterDepthAt, isWater, streamCenter, streamHalfW, streamSlope, BOUNDS } from '../world/shape.js';
+import { flowAt, waterLevel, waterDepthAt, groundAt, isWater, streamCenter, streamHalfW, streamSlope, BOUNDS } from '../world/shape.js';
+import { rockTopAt } from '../world/rocks.js';
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { lerpAngle } from './kit.js';
 import { splashFx } from '../fx/particles.js';
@@ -165,22 +166,37 @@ const SPECIES = [
   { id: 'whitefish', label: 'Mountain Whitefish' },
 ];
 
+const ROCK_CELL = 4;
+const rockCellKey = (cx, cz) => ((cx + 1024) << 12) | (cz + 1024);
+
 export class Fishes {
   constructor(scene, ctx, count = 24) {
     this.ctx = ctx;
     this.rng = new RNG(808);
     this.list = [];
+    this.rockGrid = new Map();
+    this.buildRockGrid(ctx?.water?.rocks || []);
     const geo = fishGeometry();
     const rng = this.rng;
     let tries = 0;
-    while (this.list.length < count && tries++ < 5000) {
+    while (this.list.length < count && tries++ < 8000) {
       // favour pools
       const zr = rng.next();
       const z = zr < 0.35 ? rng.range(-34, -20) : zr < 0.6 ? rng.range(55, 82) : rng.range(-BOUNDS, BOUNDS);
       const hw = streamHalfW(z);
       const lat = rng.range(-0.6, 0.6) * hw;
       const x = streamCenter(z) + lat * Math.sqrt(1 + streamSlope(z) ** 2);
-      if (waterDepthAt(x, z) < 0.5) continue;
+      const depth = waterDepthAt(x, z);
+      if (depth < 0.5) continue;
+      const y0 = waterLevel(z) - clamp(depth * 0.55, 0.22, 0.45);
+      if (!this.rockClear(x, z, y0, 0.55) || !this.fishClear(x, z, y0, Math.PI, 0.55)) continue;
+      const minGap = tries < 3000 ? 1.5 : tries < 5500 ? 0.9 : 0.5;
+      let crowded = false;
+      for (let i = 0; i < this.list.length; i++) {
+        const o = this.list[i];
+        if (Math.hypot(o.home.x - x, o.home.z - z) < minGap) { crowded = true; break; }
+      }
+      if (crowded) continue;
       const r = rng.next(), sp = r < 0.13 ? 2 : r < 0.36 ? 1 : r < 0.5 ? 3 : r < 0.62 ? 4 : 0;
       const mat = fishMaterial(sp);
       const mesh = new THREE.Mesh(geo, mat);
@@ -189,7 +205,7 @@ export class Fishes {
       mesh.castShadow = false; mesh.receiveShadow = true;
       scene.add(mesh);
       const f = {
-        mesh, mat, x, z, y: waterLevel(z) - 0.3, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
+        mesh, mat, x, z, y: y0, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
         target: { x, z }, len: L, species: sp, vy: 0, pitch: 0, nextRise: rng.range(8, 40), nextJump: rng.range(100, 400), flee: 0,
         pick: { r: Math.max(0.35, L), label: SPECIES[sp].label, guide: SPECIES[sp].id, kind: 'fish', sys: this },
       };
@@ -197,6 +213,151 @@ export class Fishes {
       this.list.push(f);
     }
     this.flow = { x: 0, z: 0 };
+    this._av = { x: 0, z: 0 };
+    this._push = { x: 0, z: 0, hit: false };
+  }
+
+  buildRockGrid(rocks) {
+    const grid = this.rockGrid;
+    grid.clear();
+    for (let i = 0; i < rocks.length; i++) {
+      const rk = rocks[i];
+      const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+      const R = Math.max(rk.r, rk.r * (rk.zs || 1));
+      const hw = streamHalfW(cz), k = Math.sqrt(1 + streamSlope(cz) ** 2);
+      if (Math.abs(cx - streamCenter(cz)) > (hw + R + 5) * k) continue;
+      if (rk.y > waterLevel(cz) + 0.5) continue;
+      const pad = R * 1.15 + 1.4;
+      const x0 = Math.floor((cx - pad) / ROCK_CELL), x1 = Math.floor((cx + pad) / ROCK_CELL);
+      const z0 = Math.floor((cz - pad) / ROCK_CELL), z1 = Math.floor((cz + pad) / ROCK_CELL);
+      for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+        const key = rockCellKey(gx, gz);
+        let bucket = grid.get(key);
+        if (!bucket) { bucket = []; grid.set(key, bucket); }
+        bucket.push(rk);
+      }
+    }
+  }
+
+  rocksAt(x, z) {
+    return this.rockGrid.get(rockCellKey(Math.floor(x / ROCK_CELL), Math.floor(z / ROCK_CELL)));
+  }
+
+  rockTop(x, z, pad = 0) {
+    const L = this.rocksAt(x, z);
+    if (!L) return -Infinity;
+    let mx = -Infinity;
+    for (let i = 0; i < L.length; i++) {
+      const rk = L[i];
+      if (rk.moving) continue;
+      const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+      const R = Math.max(rk.r, rk.r * (rk.zs || 1)) * 1.15 + pad;
+      const dx = x - cx, dz = z - cz;
+      if (dx * dx + dz * dz > R * R) continue;
+      const t = rockTopAt(rk, x, z);
+      if (t > mx) mx = t;
+    }
+    return mx;
+  }
+
+  rockClear(x, z, y, pad = 0.12) {
+    const L = this.rocksAt(x, z);
+    if (!L) return true;
+    for (let i = 0; i < L.length; i++) {
+      const rk = L[i];
+      if (rk.moving) continue;
+      if (rk.y + rk.h < y - 0.1) continue;
+      const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+      const R = Math.max(rk.r, rk.r * (rk.zs || 1));
+      const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+      const reach = R * 1.12 + pad;
+      if (d2 >= reach * reach) continue;
+      if (rockTopAt(rk, x, z) > y - 0.08) return false;
+      if (pad > 0) {
+        const d = Math.sqrt(d2) || 1e-4;
+        const step = Math.min(pad, d);
+        if (rockTopAt(rk, x - (dx / d) * step, z - (dz / d) * step) > y - 0.08) return false;
+      }
+    }
+    return true;
+  }
+
+  fishClear(x, z, y, heading, len) {
+    const fx = Math.sin(heading), fz = Math.cos(heading);
+    const nx = x + fx * len * 0.54, nz = z + fz * len * 0.54;
+    const tx = x - fx * len * 0.48, tz = z - fz * len * 0.48;
+    if (!this.rockClear(x, z, y, 0.12)) return false;
+    if (!this.rockClear(nx, nz, y, 0.1)) return false;
+    if (!this.rockClear(tx, tz, y, 0.06)) return false;
+    return true;
+  }
+
+  rockAvoidance(x, z, y, fx, fz, len, out) {
+    const L = this.rocksAt(x, z);
+    let ax = 0, az = 0;
+    if (L) {
+      for (let i = 0; i < L.length; i++) {
+        const rk = L[i];
+        if (rk.moving) continue;
+        if (rk.y + rk.h < y - 0.12) continue;
+        const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+        const R = Math.max(rk.r, rk.r * (rk.zs || 1));
+        const infl = R * 1.08 + len * 0.65 + 0.65;
+        const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+        if (d2 >= infl * infl) continue;
+        const d = Math.sqrt(d2) || 1e-4;
+        const ux = dx / d, uz = dz / d;
+        const ahead = -(fx * ux + fz * uz); // positive when swimming toward rock
+        const tight = d < R * 1.05 + len * 0.55 + 0.22;
+        if (ahead < -0.3 && !tight) continue;
+        const w = clamp((infl - d) / Math.max(0.25, infl - R * 0.85), 0, 1.8);
+        // steer radially out plus smoothly tangent around the rock's nearer open side
+        const cross = fx * (-uz) - fz * (-ux); // >0 rock on left -> turn right
+        const sgn = cross >= 0 ? 1 : -1;
+        const tx = -uz * sgn, tz = ux * sgn;
+        const radW = tight ? 1.35 : 0.7;
+        ax += (ux * radW + tx * 0.85) * w;
+        az += (uz * radW + tz * 0.85) * w;
+      }
+    }
+    out.x = ax; out.z = az;
+    return out;
+  }
+
+  pushOutOfRocks(x, z, y, fx, fz, len, maxStep, out) {
+    const L = this.rocksAt(x, z);
+    let px = 0, pz = 0, hit = false;
+    if (L) {
+      const noseX = x + fx * len * 0.54, noseZ = z + fz * len * 0.54;
+      const tailX = x - fx * len * 0.48, tailZ = z - fz * len * 0.48;
+      for (let i = 0; i < L.length; i++) {
+        const rk = L[i];
+        if (rk.moving) continue;
+        if (rk.y + rk.h < y - 0.1) continue;
+        const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+        const R = Math.max(rk.r, rk.r * (rk.zs || 1));
+        const pad = len * 0.56 + 0.14;
+        const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+        const reach = R * 1.15 + pad;
+        if (d2 >= reach * reach) continue;
+        const d = Math.sqrt(d2) || 1e-4;
+        const ux = dx / d, uz = dz / d;
+        const step = Math.min(pad, d);
+        if (
+          rockTopAt(rk, x, z) > y - 0.08
+          || rockTopAt(rk, noseX, noseZ) > y - 0.08
+          || rockTopAt(rk, tailX, tailZ) > y - 0.08
+          || rockTopAt(rk, x - ux * step, z - uz * step) > y - 0.08
+        ) {
+          hit = true;
+          px += ux; pz += uz;
+        }
+      }
+    }
+    if (!hit) { out.x = x; out.z = z; out.hit = false; return out; }
+    const pl = Math.hypot(px, pz) || 1;
+    out.x = x + (px / pl) * maxStep; out.z = z + (pz / pl) * maxStep; out.hit = true;
+    return out;
   }
 
   scare(x, z, r) {
@@ -236,9 +397,20 @@ export class Fishes {
         else { desired = flowSp > 0.08 ? upstream : f.heading + Math.sin(f.timer) * 0.3; swimT = flowSp * 0.98; amp = 0.04 + flowSp * 0.03; }
         if (f.timer < 0) {
           f.timer = rng.range(2, 8);
-          for (let k = 0; k < 8; k++) {
+          for (let k = 0; k < 10; k++) {
             const tx = f.home.x + rng.range(-4, 4), tz = f.home.z + rng.range(-5, 5);
-            if (waterDepthAt(tx, tz) > 0.45) { f.target.x = tx; f.target.z = tz; break; }
+            if (waterDepthAt(tx, tz) <= 0.45) continue;
+            const ty = waterLevel(tz) - clamp(waterDepthAt(tx, tz) * 0.55, 0.2, 0.9);
+            if (!this.rockClear(tx, tz, ty, f.len * 0.65 + 0.25)) continue;
+            if (!this.rockClear((f.x + tx) * 0.5, (f.z + tz) * 0.5, f.y, f.len * 0.5 + 0.12)) continue;
+            let nearOther = false;
+            for (let j = 0; j < this.list.length; j++) {
+              const g = this.list[j];
+              if (g === f) continue;
+              if (Math.hypot(g.x - tx, g.z - tz) < 0.7 || Math.hypot(g.target.x - tx, g.target.z - tz) < 0.7) { nearOther = true; break; }
+            }
+            if (nearOther) continue;
+            f.target.x = tx; f.target.z = tz; break;
           }
         }
         if (f.nextRise < 0 && depth > 0.3) { f.state = 'rise'; f.nextRise = rng.range(15, 50); }
@@ -278,19 +450,97 @@ export class Fishes {
           audio && audio.play('splash', { x: f.x, y: wl, z: f.z, gain: 0.9, size: 0.8 });
         }
       } else {
-        // steer
-        f.heading = lerpAngle(f.heading, desired, Math.min(1, dt * (f.state === 'flee' ? 6 : 2.2)));
+        // steer away from submerged boulders, shallows, and nearby fish
+        const fx0 = Math.sin(f.heading), fz0 = Math.cos(f.heading);
+        const av = this.rockAvoidance(f.x, f.z, f.y, fx0, fz0, f.len, this._av);
+        let ax = av.x, az = av.z;
+        // light separation from nearby fish (TR-131)
+        let sepX = 0, sepZ = 0;
+        for (let j = 0; j < this.list.length; j++) {
+          const g = this.list[j];
+          if (g === f || g.state === 'hooked' || g.state === 'jump') continue;
+          const dx = f.x - g.x, dz = f.z - g.z, d = Math.hypot(dx, dz);
+          const sepR = Math.max(0.48, (f.len + g.len) * 0.75);
+          if (d < sepR) {
+            const ux = d > 1e-4 ? dx / d : Math.cos(f.home.x * 13.7 + f.species);
+            const uz = d > 1e-4 ? dz / d : Math.sin(f.home.z * 13.7 + f.species);
+            const k = (sepR - d) / sepR;
+            const push = k * (d < 0.3 ? 1.4 : 0.75);
+            sepX += ux * push; sepZ += uz * push;
+            if (d < 0.38) { ax += ux * k * 0.9; az += uz * k * 0.9; }
+          }
+        }
+        // look-ahead for shallows and rocks
+        const lh1 = f.len * 0.65 + 0.4, lh2 = f.len * 0.65 + 0.85;
+        const blocked1 = waterDepthAt(f.x + fx0 * lh1, f.z + fz0 * lh1) < 0.3 || !this.rockClear(f.x + fx0 * lh1, f.z + fz0 * lh1, f.y, 0.14);
+        const blocked2 = !blocked1 && (waterDepthAt(f.x + fx0 * lh2, f.z + fz0 * lh2) < 0.3 || !this.rockClear(f.x + fx0 * lh2, f.z + fz0 * lh2, f.y, 0.14));
+        if (blocked1 || blocked2) {
+          const leftH = f.heading + 0.85, rightH = f.heading - 0.85;
+          const ld = waterDepthAt(f.x + Math.sin(leftH) * 0.85, f.z + Math.cos(leftH) * 0.85)
+            * (this.rockClear(f.x + Math.sin(leftH) * 0.85, f.z + Math.cos(leftH) * 0.85, f.y, 0.16) ? 1 : 0);
+          const rd = waterDepthAt(f.x + Math.sin(rightH) * 0.85, f.z + Math.cos(rightH) * 0.85)
+            * (this.rockClear(f.x + Math.sin(rightH) * 0.85, f.z + Math.cos(rightH) * 0.85, f.y, 0.16) ? 1 : 0);
+          const turnH = ld > rd + 0.02 ? leftH : rd > ld + 0.02 ? rightH : f.heading + (f.species % 2 ? 0.9 : -0.9);
+          const w = blocked1 ? 1.6 : 0.9;
+          ax += Math.sin(turnH) * w; az += Math.cos(turnH) * w;
+          if (f.state === 'flee') f.fleeDir = lerpAngle(f.fleeDir, turnH, Math.min(1, dt * 4));
+        }
+        if (ax * ax + az * az > 0.01) {
+          const aLen = Math.hypot(ax, az);
+          const avoidH = Math.atan2(ax, az);
+          desired = lerpAngle(desired, avoidH, clamp(aLen * 0.75, 0, 1));
+          if (f.state === 'flee') f.fleeDir = lerpAngle(f.fleeDir, avoidH, Math.min(1, dt * 3.5));
+        }
+        const turnRate = f.state === 'flee' ? 6.0 : 2.6;
+        const dh = Math.atan2(Math.sin(desired - f.heading), Math.cos(desired - f.heading));
+        const maxTurn = Math.min(0.38, (f.state === 'flee' ? 7.0 : 3.6) * dt);
+        f.heading += clamp(dh * Math.min(1, dt * turnRate), -maxTurn, maxTurn);
         f.swim += (swimT - f.swim) * Math.min(1, dt * 3);
         const fx = Math.sin(f.heading), fz = Math.cos(f.heading);
-        // avoid shallows ahead
-        const ax = f.x + fx * 0.8, az = f.z + fz * 0.8;
-        if (waterDepthAt(ax, az) < 0.3) { f.heading += dt * 3.5 * (f.species % 2 ? 1 : -1); if (f.state === 'flee') f.fleeDir += 0.4; }
-        const nx = f.x + (fx * f.swim + fl.x) * dt, nz = f.z + (fz * f.swim + fl.z) * dt;
-        if (waterDepthAt(nx, nz) > 0.22) { f.x = nx; f.z = nz; }
-        else { f.x -= fl.x * dt * 0.2; }
+        let nx = f.x + (fx * f.swim + fl.x + sepX) * dt;
+        let nz = f.z + (fz * f.swim + fl.z + sepZ) * dt;
+        const noseX = nx + fx * f.len * 0.52, noseZ = nz + fz * f.len * 0.52;
+        if (waterDepthAt(nx, nz) > 0.24 && waterDepthAt(noseX, noseZ) > 0.16 && this.fishClear(nx, nz, f.y, f.heading, f.len)) {
+          f.x = nx; f.z = nz;
+        } else {
+          // try smooth rock push-out / tangential slide rather than entering a boulder
+          const p = this.pushOutOfRocks(f.x + sepX * dt, f.z + sepZ * dt, f.y, fx, fz, f.len, Math.max(0.8, f.swim) * dt * 1.35, this._push);
+          if (p.hit && waterDepthAt(p.x, p.z) > 0.22) {
+            f.x = p.x; f.z = p.z;
+          } else {
+            const slideX = f.x + (fl.x * 0.15 + sepX * 0.5) * dt, slideZ = f.z + (fl.z * 0.15 + sepZ * 0.5) * dt;
+            if (waterDepthAt(slideX, slideZ) > 0.24 && this.fishClear(slideX, slideZ, f.y, f.heading, f.len)) {
+              f.x = slideX; f.z = slideZ;
+            } else {
+              f.x -= fl.x * dt * 0.15;
+            }
+          }
+          // if target is blocked behind a boulder, pick a fresh target soon
+          if (f.state === 'hold' || f.state === 'cruise') f.timer = Math.min(f.timer, 0.35);
+        }
+        // if a rock was placed onto this fish or a turn swung its nose into a boulder, push out cleanly
+        if (!this.fishClear(f.x, f.z, f.y, f.heading, f.len)) {
+          const esc = this.pushOutOfRocks(f.x, f.z, f.y, fx, fz, f.len, 2.2 * dt, this._push);
+          if (esc.hit && waterDepthAt(esc.x, esc.z) > 0.2) { f.x = esc.x; f.z = esc.z; }
+        }
+        const wlNow = waterLevel(f.z);
+        const depthNow = waterDepthAt(f.x, f.z);
+        const bedNow = Math.max(
+          groundAt(f.x, f.z),
+          groundAt(f.x + fx * f.len * 0.5, f.z + fz * f.len * 0.5),
+          groundAt(f.x - fx * f.len * 0.5, f.z - fz * f.len * 0.5),
+        );
+        const rockBed = Math.max(
+          this.rockTop(f.x, f.z, 0.08),
+          this.rockTop(f.x + fx * f.len * 0.5, f.z + fz * f.len * 0.5, 0.08),
+        );
+        const minY = Math.max(bedNow, rockBed) + 0.06;
+        const maxY = wlNow - Math.max(0.11, f.len * 0.22);
         if (f.state !== 'rise' && f.state !== 'jumpPrep') {
-          const ty = waterLevel(f.z) - clamp(depth * 0.55, 0.16, 1.1) + Math.sin(U.uTime.value * 0.7 + f.home.x) * 0.03;
-          f.y += (ty - f.y) * Math.min(1, dt * 1.5);
+          const ty = clamp(wlNow - clamp(depthNow * 0.55, 0.16, 1.1) + Math.sin(U.uTime.value * 0.7 + f.home.x) * 0.03, Math.min(minY, maxY), maxY);
+          f.y += (ty - f.y) * Math.min(1, dt * 2.0);
+          if (f.y < minY && minY <= maxY) f.y = minY;
+          if (f.y > maxY) f.y = maxY;
         }
         f.pitch *= Math.exp(-dt * 4);
       }
