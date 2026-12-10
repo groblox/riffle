@@ -3,6 +3,7 @@
 // unclasps, and opens like a book (the front cover swings over on the spine); closing runs the other way.
 // Its leaves turn with A / D or the arrow keys, or a sideways swipe.
 import { GUIDE } from './guide.js';
+import { loadJSON } from '../core/storage.js';
 import fauna from './sketches/fauna.js';
 import insects from './sketches/insects.js';
 import flora from './sketches/flora.js';
@@ -61,7 +62,7 @@ export class Folio {
     this.sel = null;
     this.turning = null;
     this.want = false; this.timers = [];
-    this.meta = JSON.parse(ui.load('riffle.foundMeta') || '{}');
+    this.meta = loadJSON('riffle.foundMeta', {});
     el.innerHTML = `
       <div class="folio-back"></div>
       <div class="folio">
@@ -272,9 +273,8 @@ export class Folio {
 
   // your biggest of this kind on the fly rod, if you've landed one
   best(id) {
-    let b = {};
-    try { b = JSON.parse(this.ui.load('riffle.bestCatch') || '{}'); } catch { /* none yet */ }
-    return b[id] ? ` · best on the fly ${b[id]} cm` : '';
+    const b = loadJSON('riffle.bestCatch', {});
+    return Number.isFinite(b[id]) && b[id] > 0 ? ` · best on the fly ${b[id]} cm` : '';
   }
 
   render(_turn, keepEntry) {

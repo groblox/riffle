@@ -25,9 +25,16 @@ import { UI } from './ui/ui.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
-import { WF_Z, WF_LEN, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
+import { WF_Z, WF_LEN, VIEW, PZ1, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
 
 const params = new URLSearchParams(location.search);
+// a numeric URL param, or `dflt` when it is missing, empty or not a finite number; in range it is returned untouched
+const num = (name, lo, hi, dflt) => {
+  const s = params.get(name);
+  if (s == null || s.trim() === '') return dflt;
+  const v = Number(s);
+  return Number.isFinite(v) ? clamp(v, lo, hi) : dflt;
+};
 const canvas = document.getElementById('c');
 let renderer;
 try {
@@ -189,7 +196,7 @@ async function boot() {
   ui.setProgress(0.45, 'Growing aspens and grass…');
   await tick();
   // phones and tablets start on Low (High is tuned for a desktop graphics card)
-  const qIdx = params.has('q') ? parseInt(params.get('q'), 10) : ui.touch ? 0 : 1;
+  const qIdx = Math.round(num('q', 0, QUALITY.length - 1, ui.touch ? 0 : 1));
   app.quality = QUALITY[qIdx];
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
   app.veg = new Vegetation(scene, rockData, 1, 1.6);
@@ -248,14 +255,17 @@ async function boot() {
   app.windUser = 0.6; app.windBase = 0.6;
   app.seasonTarget = 1; U.uSeason.value = 1;
   const c = app.controls;
-  if (params.has('t')) app.sky.time = parseFloat(params.get('t'));
-  if (params.has('x')) c.target.x = c.smoothTarget.x = parseFloat(params.get('x'));
-  if (params.has('z')) c.target.z = c.smoothTarget.z = parseFloat(params.get('z'));
-  if (params.has('d')) c.dist = c.distT = parseFloat(params.get('d'));
-  if (params.has('yaw')) c.yaw = c.yawT = parseFloat(params.get('yaw'));
-  if (params.has('p')) c.pitchOffset = c.pitchOffsetT = parseFloat(params.get('p'));
-  if (params.has('pause')) app.sky.paused = true;
-  if (params.has('season')) { app.seasonTarget = U.uSeason.value = parseFloat(params.get('season')); }
+  // (garbage is ignored and out-of-range values are clamped; a Copy view link's own values pass through unchanged)
+  const t0 = num('t', -Infinity, Infinity, app.sky.time) % 24;
+  app.sky.time = t0 < 0 ? t0 + 24 : t0;
+  c.target.x = c.smoothTarget.x = num('x', -PZ1, PZ1, c.target.x);
+  c.target.z = c.smoothTarget.z = num('z', -PZ1, PZ1, c.target.z);
+  c.dist = c.distT = num('d', 3.5, VIEW.maxDist, c.distT);
+  const yaw0 = num('yaw', -1e4, 1e4, c.yawT);
+  c.yaw = c.yawT = Math.abs(yaw0) > Math.PI ? Math.atan2(Math.sin(yaw0), Math.cos(yaw0)) : yaw0;
+  c.pitchOffset = c.pitchOffsetT = num('p', -0.5, 0.6, c.pitchOffsetT);
+  if (params.has('pause')) { app.sky.paused = true; ui.setPaused(true); }
+  app.seasonTarget = U.uSeason.value = num('season', 0, 2, app.seasonTarget);
   if (params.has('rain')) { app.sky.rainTarget = U.uRain.value = 1; app.sky.cloudTarget = U.uCloud.value = 0.95; }
 
   // (a finger "leaves" every time it lifts; touch tracks its own presence in Controls)
@@ -265,9 +275,10 @@ async function boot() {
   canvas.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') ui.touched(); });
   if (ui.touch) c.touch = true;
 
+  const dprScale = num('dpr', 0.5, 3, 1);
   function resize() {
     const q = app.quality;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2) * q.dpr * (params.has('dpr') ? parseFloat(params.get('dpr')) : 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2) * q.dpr * dprScale;
     const w = Math.max(2, Math.floor(window.innerWidth * dpr)), h = Math.max(2, Math.floor(window.innerHeight * dpr));
     renderer.setPixelRatio(1);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -426,88 +437,94 @@ async function boot() {
   // ---- frame loop ----
   let last = performance.now();
   const sunScreen = new THREE.Vector3();
-  let fpsAcc = 0, fpsN = 0, flash = 0;
+  let fpsAcc = 0, fpsN = 0, flash = 0, frameErrors = 0;
   app.gust = 0;
   const right = new THREE.Vector3(), camFwd = new THREE.Vector3();
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(Math.max((now - last) / 1000, 0), 0.05);
     last = now;
-    fpsAcc += dt; fpsN++;
-    if (fpsAcc > 1) {
-      const fps = fpsN / fpsAcc;
-      ui.setFps(Math.round(fps));
-      fpsAcc = 0; fpsN = 0;
-      // first-run safety net: if the default preset is struggling, step down once and say so
-      if (entered && !params.has('q') && app.quality === QUALITY[1] && !app.qualityChecked) {
-        app.fpsLog = (app.fpsLog || []).concat(fps);
-        if (app.fpsLog.length >= 6) {
-          app.qualityChecked = true;
-          const avg = app.fpsLog.slice(2).reduce((a, b) => a + b, 0) / (app.fpsLog.length - 2);
-          if (avg < 32) { app.setQuality(0); ui.selectSeg('.quality', 'q', 0); ui.toast('Switched to Low quality for a smoother frame rate', '', 3500); }
+    // a single bad frame (a NaN somewhere, a critter in an odd state) must never freeze the canyon: log it, skip the
+    // rest of this update and still draw
+    try {
+      fpsAcc += dt; fpsN++;
+      if (fpsAcc > 1) {
+        const fps = fpsN / fpsAcc;
+        ui.setFps(Math.round(fps));
+        fpsAcc = 0; fpsN = 0;
+        // first-run safety net: if the default preset is struggling, step down once and say so
+        if (entered && !params.has('q') && app.quality === QUALITY[1] && !app.qualityChecked) {
+          app.fpsLog = (app.fpsLog || []).concat(fps);
+          if (app.fpsLog.length >= 6) {
+            app.qualityChecked = true;
+            const avg = app.fpsLog.slice(2).reduce((a, b) => a + b, 0) / (app.fpsLog.length - 2);
+            if (avg < 32) { app.setQuality(0); ui.selectSeg('.quality', 'q', 0); ui.toast('Switched to Low quality for a smoother frame rate', '', 3500); }
+          }
         }
       }
+      U.uTime.value += dt;
+      const t = U.uTime.value;
+
+      if (!entered) c.yawT += dt * 0.04;
+      c.update(dt);
+      camera.updateMatrixWorld();
+      U.uCamPos.value.copy(camera.position);
+
+      // season & wind
+      U.uSeason.value += (app.seasonTarget - U.uSeason.value) * Math.min(1, dt * 0.6);
+      U.uSnow.value = smoothstep(1.4, 2.0, U.uSeason.value);
+      app.gust = smoothstep(0.3, 0.9, 0.5 + 0.5 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1.3));
+      const wv = U.uWind.value;
+      const wa = 0.7 + Math.sin(t * 0.017) * 0.3;
+      wv.x = Math.cos(wa); wv.y = Math.sin(wa);
+      wv.z += ((app.windBase ?? 0.6) * (0.75 + app.gust * 0.5) - wv.z) * Math.min(1, dt * 0.8);
+
+      app.sky.update(dt, c.smoothTarget, c.dist * 1.1 + 22);
+      app.sky.follow(camera.position);
+      ui.setClock(app.sky.time, U.uSeason.value);
+
+      app.interact.update(dt);
+      app.water.update(dt);
+      app.rocks.update(dt);
+      camera.getWorldDirection(camFwd);
+      app.veg.update(dt, camera.position, camFwd);
+      const cur = app.interact.cursor;
+      app.fish.update(dt);
+      app.fishing.update(dt);
+      app.butterflies.update(dt, c.smoothTarget);
+      app.dragonflies.update(dt);
+      app.ravens.update(dt);
+      app.hawks.update(dt);
+      app.dippers.update(dt);
+      app.kingfishers.update(dt);
+      for (const h of app.herons) h.update(dt, camera.position);
+      for (const s of [app.chipmunks, app.squirrels, app.cottontails, app.lizards, app.whiptails, app.snakes, app.frogs, app.toads]) s.update(dt, cur);
+      app.deer.update(dt, cur, camera.position);
+      app.hoppers.update(dt);
+      app.under.update(dt);
+      app.camp.update(dt);
+      syncContext();
+      app.fossils.update(dt);
+      ambientFx(dt);
+      app.leaves.update(dt);
+      const light = app.parts.uniforms.uLight.value;
+      const sl = U.uSunIntensity.value * 0.18 + 0.05;
+      light.set(U.uSkyAmb.value.r * 1.4 + sl * U.uSunColor.value.r, U.uSkyAmb.value.g * 1.4 + sl * U.uSunColor.value.g, U.uSkyAmb.value.b * 1.4 + sl * U.uSunColor.value.b);
+      app.parts.update(dt, camera, app.height);
+      app.silt.uniforms.uLight.value.copy(light);
+      app.silt.update(dt, camera, app.height);
+      app.sparks.update(dt, camera, app.height);
+
+      // audio
+      right.copy(camFwd).cross(camera.up).normalize();
+      audio.update(dt, {
+        camPos: camera.position, right, focus: c.smoothTarget, zoom: c.dist, wind: wv.z, gust: app.gust, rain: U.uRain.value,
+        night: U.uNight.value, season: U.uSeason.value, turb: clamp(streamTurb(c.smoothTarget.z) + 0.3, 0, 1.5),
+        onThunder: () => { flash = 1; ui.flash(0.8); },
+      });
+    } catch (e) {
+      if (frameErrors++ % 100 === 0) console.error(`frame update failed (${frameErrors}×)`, e);
     }
-    U.uTime.value += dt;
-    const t = U.uTime.value;
-
-    if (!entered) c.yawT += dt * 0.04;
-    c.update(dt);
-    camera.updateMatrixWorld();
-    U.uCamPos.value.copy(camera.position);
-
-    // season & wind
-    U.uSeason.value += (app.seasonTarget - U.uSeason.value) * Math.min(1, dt * 0.6);
-    U.uSnow.value = smoothstep(1.4, 2.0, U.uSeason.value);
-    app.gust = smoothstep(0.3, 0.9, 0.5 + 0.5 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1.3));
-    const wv = U.uWind.value;
-    const wa = 0.7 + Math.sin(t * 0.017) * 0.3;
-    wv.x = Math.cos(wa); wv.y = Math.sin(wa);
-    wv.z += ((app.windBase ?? 0.6) * (0.75 + app.gust * 0.5) - wv.z) * Math.min(1, dt * 0.8);
-
-    app.sky.update(dt, c.smoothTarget, c.dist * 1.1 + 22);
-    app.sky.follow(camera.position);
-    ui.setClock(app.sky.time, U.uSeason.value);
-
-    app.interact.update(dt);
-    app.water.update(dt);
-    app.rocks.update(dt);
-    camera.getWorldDirection(camFwd);
-    app.veg.update(dt, camera.position, camFwd);
-    const cur = app.interact.cursor;
-    app.fish.update(dt);
-    app.fishing.update(dt);
-    app.butterflies.update(dt, c.smoothTarget);
-    app.dragonflies.update(dt);
-    app.ravens.update(dt);
-    app.hawks.update(dt);
-    app.dippers.update(dt);
-    app.kingfishers.update(dt);
-    for (const h of app.herons) h.update(dt, camera.position);
-    for (const s of [app.chipmunks, app.squirrels, app.cottontails, app.lizards, app.whiptails, app.snakes, app.frogs, app.toads]) s.update(dt, cur);
-    app.deer.update(dt, cur, camera.position);
-    app.hoppers.update(dt);
-    app.under.update(dt);
-    app.camp.update(dt);
-    syncContext();
-    app.fossils.update(dt);
-    ambientFx(dt);
-    app.leaves.update(dt);
-    const light = app.parts.uniforms.uLight.value;
-    const sl = U.uSunIntensity.value * 0.18 + 0.05;
-    light.set(U.uSkyAmb.value.r * 1.4 + sl * U.uSunColor.value.r, U.uSkyAmb.value.g * 1.4 + sl * U.uSunColor.value.g, U.uSkyAmb.value.b * 1.4 + sl * U.uSunColor.value.b);
-    app.parts.update(dt, camera, app.height);
-    app.silt.uniforms.uLight.value.copy(light);
-    app.silt.update(dt, camera, app.height);
-    app.sparks.update(dt, camera, app.height);
-
-    // audio
-    right.copy(camFwd).cross(camera.up).normalize();
-    audio.update(dt, {
-      camPos: camera.position, right, focus: c.smoothTarget, zoom: c.dist, wind: wv.z, gust: app.gust, rain: U.uRain.value,
-      night: U.uNight.value, season: U.uSeason.value, turb: clamp(streamTurb(c.smoothTarget.z) + 0.3, 0, 1.5),
-      onThunder: () => { flash = 1; ui.flash(0.8); },
-    });
 
     // render
     renderer.shadowMap.needsUpdate = true;
