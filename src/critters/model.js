@@ -20,6 +20,8 @@ export const band = (x, c, w) => Math.exp(-(((x - c) / w) ** 2));
 //   c             a flat colour instead
 //   cap           [start, end] rounding of the ends, as a fraction of the end radius
 //   mottle, mottleF  amplitude and frequency of a faint colour noise (fur, scales)
+//   bump(q)       optional relief: a fraction to swell the section by at that point (warts, ridges); colour(q) then
+//                 sees it as q.bump, so raised spots can be painted too
 export function loft(rings, opts = {}) {
   const rad = opts.rad || 14, sub = opts.sub || 4, n = rings.length;
   const R = (i) => rings[Math.max(0, Math.min(n - 1, i))];
@@ -65,8 +67,13 @@ export function loft(rings, opts = {}) {
       const ang = (j / rad) * Math.PI * 2, c = Math.cos(ang), s = Math.sin(ang);
       const cx = Math.sign(c) * Math.pow(Math.abs(c), e), cy = Math.sign(s) * Math.pow(Math.abs(s), e);
       const P = q.p.clone().addScaledVector(Sd, cx * q.w).addScaledVector(N, cy * (cy > 0 ? q.hu : q.hd));
+      const qq = { u: L > 0 ? q.s / L : 0, cx, cy, p: P, a: Math.atan2(c, s), bump: 0 };
+      if (opts.bump) {
+        qq.bump = opts.bump(qq);
+        if (qq.bump) P.copy(q.p).addScaledVector(Sd, cx * q.w * (1 + qq.bump)).addScaledVector(N, cy * (cy > 0 ? q.hu : q.hd) * (1 + qq.bump));
+      }
       pos.push(P.x, P.y, P.z);
-      col.push(...colorAt({ u: L > 0 ? q.s / L : 0, cx, cy, p: P, a: Math.atan2(c, s) }));
+      col.push(...colorAt(qq));
     }
   }
   for (let i = 0; i < m - 1; i++) for (let j = 0; j < rad; j++) {
@@ -151,14 +158,42 @@ export function wingGeo({ len, le, te, nu = 12, nv = 6, camber = 0.06, color, fi
   return g;
 }
 
-// eyes: a dark glossy ball each side, optionally set in a ring (eye-ring or iris) -- parts for build()
-export function eyes(x, y, z, r, iris = [0.015, 0.013, 0.012], ring = null, ringK = 1.35) {
+// eyes: a dark glossy ball each side, optionally set in a ring (eye-ring or lid) -- parts for build()
+// x is the eye's centre on the head surface. The ring is sunk into the head and the iris pushed out past it, so the
+// dark eye always shows as a disc framed by a rim of the ring colour (a ring of the same centre and a bigger radius
+// would swallow the iris whole). glint adds a tiny, soft catch-light up and forward on each eye, as a fraction of r
+// (default: on for ringed eyes, off for bare ones such as a heron's iris + pupil pair; 0 for none).
+export function eyes(x, y, z, r, iris = [0.015, 0.013, 0.012], ring = null, ringK = 1.35, glint = null) {
   const out = [];
+  if (glint === null) glint = ring ? 0.2 : 0;
+  // centre-to-centre gap between ring and iris: the iris clears the ring's outer face by about 0.45 r
+  const gap = ring ? r * Math.max(0.5, ringK - 0.55) : 0;
+  const ringX = x - gap * 0.6, irisX = x + gap * 0.4;
   for (const s of [1, -1]) {
-    if (ring) out.push({ p: [s * x * 0.97, y, z], s: [r * ringK, r * ringK, r * ringK], c: ring, seg: 10 });
-    out.push({ p: [s * x, y, z], s: [r, r, r], c: iris, seg: 10 });
+    if (ring) out.push({ p: [s * ringX, y, z], s: [r * ringK, r * ringK, r * ringK], c: ring, seg: 12 });
+    out.push({ p: [s * irisX, y, z], s: [r, r, r], c: iris, seg: 12 });
+    if (glint > 0) {
+      // on the iris surface, out, up and a little forward (toward +z, where every head here faces)
+      const gr = r * glint, k = r * 0.93 - gr * 0.35;
+      out.push({ p: [s * (irisX + 0.78 * k), y + 0.5 * k, z + 0.38 * k], s: [gr, gr, gr], c: [0.42, 0.42, 0.4], seg: 6 });
+    }
   }
   return out;
+}
+
+// Ease a heading toward a target by at most maxStep radians, along the shorter way round (no single-frame snaps).
+// Use as: h = turnToward(h, target, rate * dt), rate about 4 rad/s for ordinary turns, about 10 when fleeing.
+const TAU = Math.PI * 2;
+export function turnToward(cur, target, maxStep) {
+  let d = (target - cur) % TAU;
+  if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU;
+  return cur + (d > maxStep ? maxStep : d < -maxStep ? -maxStep : d);
+}
+// signed shortest difference target - cur, in -pi..pi
+export function angleDiff(cur, target) {
+  let d = (target - cur) % TAU;
+  if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU;
+  return d;
 }
 
 // a limb or appendage along a list of joints, tapering by the given radii (round section)
