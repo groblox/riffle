@@ -366,9 +366,10 @@ function tentMaterial(glow) {
 function dirtMaterial(firePos) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.96, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   patchMaterial(mat, {
-    uniforms: { uFirePos: { value: firePos } },
+    uniforms: { uDirtFire: { value: firePos } },
     vertexHead: 'attribute float aEdge; varying float vEdge; varying vec3 vDWP;',
-    fragmentHead: `${commonGLSL}\nuniform vec2 uFirePos; varying float vEdge; varying vec3 vDWP;`,
+    // own name: commonGLSL already declares the shared vec4 uFirePos (its w is 0 while the fire is out)
+    fragmentHead: `${commonGLSL}\nuniform vec2 uDirtFire; varying float vEdge; varying vec3 vDWP;`,
     vertex: { project_vertex: '$\n vEdge = aEdge; vDWP = (modelMatrix * vec4(transformed, 1.0)).xyz;' },
     fragment: {
       map_fragment: /* glsl */`
@@ -378,7 +379,7 @@ function dirtMaterial(firePos) {
         float a = 1.0 - smoothstep(0.5, 1.0, vEdge + (n1.r - 0.5) * 0.5 + (n2.g - 0.5) * 0.14);
         vec3 soil = mix(vec3(0.27, 0.2, 0.14), vec3(0.42, 0.33, 0.23), n2.b) * (0.85 + 0.3 * n3.r);
         soil = mix(soil, vec3(0.5, 0.45, 0.38), smoothstep(0.7, 0.85, n3.a) * 0.5); // grit
-        float d = distance(vDWP.xz, uFirePos) + (n2.r - 0.5) * 0.18;
+        float d = distance(vDWP.xz, uDirtFire) + (n2.r - 0.5) * 0.18;
         soil = mix(soil, vec3(0.33, 0.32, 0.3), (1.0 - smoothstep(0.4, 0.95, d)) * 0.75);  // ash
         soil = mix(soil, vec3(0.04, 0.035, 0.03), 1.0 - smoothstep(0.18, 0.5, d));     // charcoal
         soil *= mix(1.0, 0.65, uWet);
@@ -522,6 +523,8 @@ export class Camp {
     pg.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
     pg.setIndex(idx);
     this.firePos2 = new THREE.Vector2();
+    this.audioFire = { x: 0, y: 0, z: 0, k: 0 }; // reused every frame for the fire's sound
+    this.sleepTimer = 0;
     this.patch = new THREE.Mesh(pg, dirtMaterial(this.firePos2));
     this.patch.receiveShadow = true; this.patch.visible = false; this.patch.frustumCulled = false;
     this.patch.renderOrder = -1;
@@ -810,6 +813,7 @@ export class Camp {
     if (!this.seated) return false;
     const a = this.app, it = this.seated;
     this.seated = null;
+    if (this.sleepTimer) { clearTimeout(this.sleepTimer); this.sleepTimer = 0; }
     a.controls.stand();
     a.audio.play(it.id === 'tent' ? 'zip' : 'rustle', { x: it.wx, y: it.wy + 0.4, z: it.wz, gain: it.id === 'tent' ? 0.6 : 0.3, size: 0.4 });
     return true;
@@ -819,7 +823,14 @@ export class Camp {
     const a = this.app;
     if (!this.seated || this.seated.id !== 'tent' || U.uNight.value < 0.5 || !a.sky) return;
     a.ui.flash(0.25);
-    setTimeout(() => { a.sky.time = 6.2; a.ui.toast('<div class="t-n">Morning</div><div class="t-l">you slept until first light</div>', 'small', 3000); }, 400);
+    clearTimeout(this.sleepTimer);
+    this.sleepTimer = setTimeout(() => {
+      this.sleepTimer = 0;
+      // got up (or moved) before dozing off: no skipping to dawn
+      if (this.seated?.id !== 'tent') return;
+      a.sky.time = 6.2;
+      a.ui.toast('<div class="t-n">Morning</div><div class="t-l">you slept until first light</div>', 'small', 3000);
+    }, 400);
   }
 
   stoke(k = 1) {
@@ -881,9 +892,14 @@ export class Camp {
           this.ghostMat.color.set(this.ghostOk ? 0x9dffb0 : 0xff7a66);
         }
       } else this.root.visible = false;
-      this.placeLabel = this.ghostOk ? (this.site ? `Pitch camp · ${this.site.name}` : 'Pitch camp here') : 'Can’t camp here';
+      // tooltip strings: rebuilt only when what they say changes
+      const labelKey = this.ghostOk ? (this.site ? this.site.name : '') : null;
+      if (labelKey !== this.labelKey || this.why !== this.hintWhy) {
+        this.labelKey = labelKey; this.hintWhy = this.why;
+        this.placeLabel = this.ghostOk ? (this.site ? `Pitch camp · ${this.site.name}` : 'Pitch camp here') : 'Can’t camp here';
+        this.placeHint = (this.ghostOk ? 'click to pitch' : this.why || '') + ' · R rotate · Esc cancel';
+      }
       this.siteRingMat.opacity = 0.28 + 0.12 * Math.sin(t * 3);
-      this.placeHint = (this.ghostOk ? 'click to pitch' : this.why || '') + ' · R rotate · Esc cancel';
       this.ghostMat.opacity = 0.3 + 0.08 * Math.sin(t * 5);
       a.audio.fire = null;
       this.light.intensity = 0;
@@ -904,10 +920,12 @@ export class Camp {
     // flame cards face the camera; taller when stoked
     const cam = a.camera.position;
     const yaw = Math.atan2(cam.x - f.wx, cam.z - f.wz);
-    this.flames.children.forEach((m, i) => {
+    const fc = this.flames.children;
+    for (let i = 0; i < fc.length; i++) {
+      const m = fc[i];
       m.rotation.y = yaw;
       if (i < 2) m.scale.y = (i ? 0.8 : 1) * (0.75 + 0.35 * k) * (0.92 + 0.12 * Math.sin(t * (6 + i * 3.7)));
-    });
+    }
     // lantern glows at dusk and after
     this.mats.glass.emissiveIntensity = this.lantern ? 0.22 + 4.2 * smoothstep(0.15, 0.7, night) * (0.95 + 0.05 * Math.sin(t * 13)) : 0;
     this.tentPick.hint = night > 0.5 ? 'click to crawl in (and sleep till dawn)' : 'click to crawl in';
@@ -925,6 +943,8 @@ export class Camp {
       this.acc.smoke += dt * (2.2 + 1.5 * k);
       while (this.acc.smoke > 1) { this.acc.smoke -= 1; this.smoke(false); }
     }
-    a.audio.fire = { x: f.wx, y: f.wy + 0.3, z: f.wz, k: clamp(k, 0, 2) };
+    const af = this.audioFire;
+    af.x = f.wx; af.y = f.wy + 0.3; af.z = f.wz; af.k = clamp(k, 0, 2);
+    a.audio.fire = af;
   }
 }
