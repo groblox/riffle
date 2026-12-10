@@ -10,6 +10,7 @@
 //    left or right of centre) to turn it. When it leaps, let go. When it comes in tired, click / tap to net it.
 // A landed fish goes into the field guide (with your best for that kind) and back into the creek.
 import * as THREE from 'three';
+import { loadJSON } from './storage.js';
 import { U } from './env.js';
 import { flowAt, waterLevel, isWater, groundAt, lateral, streamCenter, streamHalfW, streamSlope } from '../world/shape.js';
 import { splashFx } from '../fx/particles.js';
@@ -54,7 +55,7 @@ export class Fishing {
     this.state = 'idle';   // idle · cast · drift · take · fight · net
     this.flyKind = app.ui.load('riffle.fly') === 'nymph' ? 'nymph' : 'dry';
     this.caught = parseInt(app.ui.load('riffle.catches') || '0', 10) || 0;
-    try { this.best = JSON.parse(app.ui.load('riffle.bestCatch') || '{}'); } catch { this.best = {}; }
+    this.best = loadJSON('riffle.bestCatch', {});
     // the line and the rod are thin pre-allocated tubes updated in-place each frame (a GL line is one pixel wide and vanishes against water)
     this.pts = Array.from({ length: N }, () => new THREE.Vector3());
     this.curve = new THREE.CatmullRomCurve3(this.pts);
@@ -481,7 +482,8 @@ export class Fishing {
     const a = this.app, cm = Math.round(f.len * 100), id = f.pick.guide;
     this.caught++;
     a.ui.save('riffle.catches', String(this.caught));
-    const best = !this.best[id] || cm > this.best[id];
+    const prev = this.best[id];
+    const best = !(Number.isFinite(prev) && prev >= cm);   // (a corrupt entry is simply replaced)
     if (best) { this.best[id] = cm; a.ui.save('riffle.bestCatch', JSON.stringify(this.best)); }
     splashFx(a.parts, f.x, waterLevel(f.z), f.z, 0.6);
     a.audio.play('splash', { x: f.x, y: waterLevel(f.z), z: f.z, gain: 0.8, size: 0.6 });
