@@ -2,20 +2,73 @@
 // whiptails), chorus frogs (and Woodhouse's toads), mule deer, garter snakes, grasshoppers.
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
-import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS } from '../world/shape.js';
+import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, VIEW } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial, lerpAngle } from './kit.js';
-import { loft, limb, pair, eyes, mix3, sstep, band } from './model.js';
+import { build, critterMaterial } from './kit.js';
+import { loft, limb, pair, eyes, mix3, sstep, band, turnToward, angleDiff } from './model.js';
 import { splashFx, dustFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
 
-function findSpot(rng, test, tries = 400) {
+const _n = new THREE.Vector3(); // scratch for normalAt (no per-frame allocation)
+
+// inside the part of the valley the camera can actually reach (the focus bounds, and the eye's square), with margin m
+export function inView(x, z, m = 0) {
+  if (Math.abs(z) > VIEW.z - m || Math.abs(x) > VIEW.cam - m || Math.abs(z) > VIEW.cam - m) return false;
+  const c = streamCenter(z);
+  return x > c - VIEW.west + m && x < c + VIEW.east - m;
+}
+
+// Lay a body along the slope it stands on: eased pitch (o.tp, nose up) and roll (o.tr, right side up) from the
+// rise per metre ahead (fwd) and to the right (right), clamped to maxT radians. Apply with rotation order 'YXZ' as
+// rotation.set(-o.tp, heading, o.tr).
+function easeTilt(o, fwd, right, maxT, dt, rate = 8) {
+  const k = Math.min(1, dt * rate);
+  o.tp = (o.tp || 0) + (clamp(Math.atan(fwd), -maxT, maxT) - (o.tp || 0)) * k;
+  o.tr = (o.tr || 0) + (clamp(Math.atan(right), -maxT, maxT) - (o.tr || 0)) * k;
+}
+// the same from the terrain's normal under (x, z)
+function groundTilt(o, x, z, heading, maxT, dt, rate) {
+  const n = normalAt(x, z, _n), sh = Math.sin(heading), ch = Math.cos(heading);
+  easeTilt(o, -(n.x * sh + n.z * ch) / n.y, -(n.x * ch - n.z * sh) / n.y, maxT, dt, rate);
+}
+
+// A coarse grid of the dry rocks, shared by the systems here (filled by the first Lizards, which gets the rock list;
+// main.js builds it before the snakes and frogs). rockTop(x, z): the highest rock top over (x, z), or -Infinity.
+const ROCK_CELL = 4, rockGrid = new Map();
+function indexRocks(rocks) {
+  if (rockGrid.size) return;
+  for (const r of rocks) {
+    if (r.stream || !(r.r > 0.2)) continue;
+    const cx = r.cx ?? r.x, cz = r.cz ?? r.z, R = r.r * 1.3;
+    for (let i = Math.floor((cx - R) / ROCK_CELL); i <= Math.floor((cx + R) / ROCK_CELL); i++) for (let j = Math.floor((cz - R) / ROCK_CELL); j <= Math.floor((cz + R) / ROCK_CELL); j++) {
+      const k = i * 4096 + j; let L = rockGrid.get(k); if (!L) rockGrid.set(k, (L = [])); L.push(r);
+    }
+  }
+}
+function rockTop(x, z) {
+  let y = -Infinity;
+  const L = rockGrid.get(Math.floor(x / ROCK_CELL) * 4096 + Math.floor(z / ROCK_CELL));
+  if (L) for (const r of L) {
+    if (Math.hypot(x - (r.cx ?? r.x), z - (r.cz ?? r.z)) > r.r * 1.3) continue;
+    const t = rockTopAt(r, x, z);
+    if (t > y) y = t;
+  }
+  return y;
+}
+// clear of rocks: no rock top above the ground here or within reach (body length) around
+function clearOfRocks(x, z, g, reach = 0.2) {
+  for (const [dx, dz] of [[0, 0], [reach, 0], [-reach, 0], [0, reach], [0, -reach]]) if (rockTop(x + dx, z + dz) > g + 0.03) return false;
+  return true;
+}
+
+function findSpot(rng, test, tries = 600) {
   for (let i = 0; i < tries; i++) {
     const x = rng.range(-BOUNDS, BOUNDS), z = rng.range(-BOUNDS, BOUNDS);
+    if (!inView(x, z, 4)) continue;
     const g = groundAt(x, z);
     if (g < waterLevel(z) + 0.05) continue;
-    const n = normalAt(x, z);
-    if (n.y < 0.85) continue;
+    const n = normalAt(x, z, _n);
+    if (n.y < 0.92) continue; // gentle ground only (was 0.85): bodies are tilted to the slope, but only so far
     const b = bioAt(x, z);
     const u = Math.abs(lateral(x, z)) / streamHalfW(z);
     if (test({ x, z, g, b, u })) return { x, z };
@@ -146,10 +199,12 @@ export class Chipmunks {
       const bodyPivot = new THREE.Group(); bodyPivot.add(body, tail);
       grp.add(bodyPivot);
       grp.scale.setScalar(spec.scale);
+      grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const c = { grp, body: bodyPivot, tail, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading: rng.range(0, 6.28), sit: 0, hop: 0, tx: s.x, tz: s.z,
-        pick: { r: 0.35 * spec.scale / 1.6, label: spec.label, guide: spec.guide, kind: 'chipmunk', sys: this } };
+      const heading = rng.range(0, 6.28);
+      const c = { grp, body: bodyPivot, tail, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading, headT: heading, sit: 0, hop: 0, tx: s.x, tz: s.z, tp: 0, tr: 0,
+        pick: { r: Math.max(0.3, 0.35 * spec.scale / 1.6), label: spec.label, guide: spec.guide, kind: 'chipmunk', sys: this } };
       c.pick.obj = c;
       this.list.push(c);
     }
@@ -167,6 +222,14 @@ export class Chipmunks {
   }
   update(dt, cursor) {
     const rng = this.rng, t = U.uTime.value;
+    if (!this.rockChecked && rockGrid.size) {
+      // spawned before the rocks were indexed: move any that landed inside a boulder out into the open
+      this.rockChecked = true;
+      for (const c of this.list) if (!clearOfRocks(c.x, c.z, groundAt(c.x, c.z), 0.15)) {
+        const s = findSpot(rng, (p) => this.spec.where(p, rng) && clearOfRocks(p.x, p.z, p.g, 0.15));
+        c.x = c.tx = c.home.x = s.x; c.z = c.tz = c.home.z = s.z;
+      }
+    }
     for (const c of this.list) {
       c.grp.visible = U.uNight.value < 0.55 && U.uSeason.value < 1.7;
       if (!c.grp.visible) continue;
@@ -174,7 +237,9 @@ export class Chipmunks {
       if (cursor && cursor.active && Math.hypot(cursor.x - c.x, cursor.z - c.z) < 1.4 && c.state !== 'run') this.scare(cursor.x, cursor.z, 2);
       if (c.state === 'idle') {
         c.sit += ((Math.sin(t * 0.5 + c.home.x) > 0.2 ? 1 : 0) - c.sit) * Math.min(1, dt * 4);
-        if (rng.next() < dt * 0.8) c.heading += rng.range(-1, 1);
+        // a look about now and then: a new heading, turned to over a quarter second or so
+        if (rng.next() < dt * 0.8) c.headT = c.heading + rng.range(-1, 1);
+        c.heading = turnToward(c.heading, c.headT, 4 * dt);
         c.tail.rotation.x = -0.6 + Math.sin(t * 9) * 0.25 * (rng.next() < 0.5 ? 1 : 0.2);
         if (c.timer < 0) {
           c.state = 'run'; c.speed = 2.8; c.timer = 3;
@@ -184,18 +249,22 @@ export class Chipmunks {
       } else {
         c.sit += (0 - c.sit) * Math.min(1, dt * 10);
         const dx = c.tx - c.x, dz = c.tz - c.z, d = Math.hypot(dx, dz);
-        c.heading = lerpAngle(c.heading, Math.atan2(dx, dz), Math.min(1, dt * 12));
-        const step = Math.min(d, c.speed * dt);
+        // turn at a capped rate (quicker when bolting), and hold back until roughly facing the way to go
+        c.headT = Math.atan2(dx, dz);
+        c.heading = turnToward(c.heading, c.headT, (c.speed > 3.5 ? 10 : 5) * dt);
+        const face = Math.max(0, Math.cos(angleDiff(c.heading, c.headT)));
+        const step = Math.min(d, c.speed * dt * (0.1 + 0.9 * face));
         const nx = c.x + Math.sin(c.heading) * step, nz = c.z + Math.cos(c.heading) * step;
         if (!isWater(nx, nz)) { c.x = nx; c.z = nz; } else { c.tx = c.x - dx; c.tz = c.z - dz; }
         c.hop += dt * 16;
         c.tail.rotation.x = -0.2 + Math.sin(c.hop) * 0.2;
-        if (d < 0.1 || c.timer < 0) { c.state = 'idle'; c.timer = rng.range(1.5, 5); }
+        if (d < 0.1 || c.timer < 0) { c.state = 'idle'; c.timer = rng.range(1.5, 5); c.headT = c.heading; }
       }
       const g = groundAt(c.x, c.z);
       const hopY = c.state === 'run' ? Math.abs(Math.sin(c.hop)) * this.spec.hop : 0;
+      groundTilt(c, c.x, c.z, c.heading, 0.35, dt);
       c.grp.position.set(c.x, g + hopY, c.z);
-      c.grp.rotation.set(0, c.heading, 0);
+      c.grp.rotation.set(-c.tp, c.heading, c.tr);
       c.body.rotation.x = -c.sit * this.spec.sitK;
       c.body.position.z = -c.sit * 0.02;
     }
@@ -224,8 +293,8 @@ const lizardWhip = (q) => {
   c = mix3(c, [0.55, 0.52, 0.42], body * spot * 0.5);
   return mix3(c, [0.58, 0.58, 0.52], sstep(2.2, 2.7, A));
 };
-const LIZARD = { seed: 5151, label: 'Sagebrush Lizard', guide: 'lizard', tail: 1, rocks: 0.7, dash: 0.75, color: lizardSage, lid: [0.4, 0.34, 0.25] };
-export const WHIPTAIL = { seed: 5353, label: 'Western Whiptail', guide: 'whiptail', tail: 1.6, rocks: 0.15, dash: 0.6, color: lizardWhip, lid: [0.3, 0.26, 0.2] };
+const LIZARD = { seed: 5151, label: 'Sagebrush Lizard', guide: 'lizard', scale: 2.0, tail: 1, rocks: 0.7, dash: 0.75, color: lizardSage, lid: [0.4, 0.34, 0.25] };
+export const WHIPTAIL = { seed: 5353, label: 'Western Whiptail', guide: 'whiptail', scale: 2.0, tail: 1.6, rocks: 0.15, dash: 0.6, color: lizardWhip, lid: [0.3, 0.26, 0.2] };
 function lizardGeo(spec) {
   const tl = 0.13 * spec.tail;
   const r = [
@@ -261,32 +330,47 @@ export class Lizards {
     const rng = this.rng = new RNG(spec.seed);
     const geo = lizardGeo(spec);
     const mat = critterMaterial({ key: 'lizard', rough: 0.6 });
-    const basking = rocks.filter((r) => r.kind === 0 && !r.stream && r.r > 0.8 && !r.hoodoo);
+    // index the dry rocks, so a dashing lizard climbs over any rock in its way instead of through it
+    indexRocks(rocks);
+    // basking rocks inside the camera's reach only (no lizard should live where nobody can see it)
+    const basking = rocks.filter((r) => r.kind === 0 && !r.stream && r.r > 0.8 && !r.hoodoo && inView(r.cx ?? r.x, r.cz ?? r.z, 4));
     for (let i = 0; i < count; i++) {
       let s;
-      if (basking.length && rng.chance(spec.rocks)) { const r = basking[rng.int(0, basking.length - 1)]; s = { x: r.cx, z: r.cz, y: rockTopAt(r, r.cx, r.cz), rock: r }; }
-      else { const p = findSpot(rng, ({ b, u }) => b.canyon > 0.5 && u > 3); s = { ...p, y: groundAt(p.x, p.z) }; }
+      if (basking.length && rng.chance(spec.rocks)) { const r = basking[rng.int(0, basking.length - 1)]; s = { x: r.cx, z: r.cz, rock: r }; }
+      else { const p = findSpot(rng, ({ x, z, g, b, u }) => b.canyon > 0.5 && u > 3 && clearOfRocks(x, z, g)); s = { ...p }; }
       const grp = new THREE.Group();
       const m = new THREE.Mesh(geo, mat); grp.add(m);
-      grp.scale.setScalar(2.0);
+      grp.scale.setScalar(spec.scale);
+      grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const L = { grp, m, x: s.x, z: s.z, y: s.y, rock: s.rock, heading: rng.range(0, 6.28), state: 'bask', timer: rng.range(2, 6), push: 0,
+      const heading = rng.range(0, 6.28);
+      const L = { grp, m, x: s.x, z: s.z, y: 0, rock: s.rock, home: { x: s.x, z: s.z }, heading, headT: heading, state: 'bask', timer: rng.range(2, 6), push: 0, tp: 0, tr: 0, climb: 0,
         pick: { r: 0.35, label: spec.label, guide: spec.guide, kind: 'lizard', sys: this } };
+      L.y = this.bodyY(L.x, L.z, heading);
       L.pick.obj = L;
       this.list.push(L);
     }
   }
-  surfaceY(L) {
-    const g = groundAt(L.x, L.z);
-    if (!L.rock) return g;
-    const t = rockTopAt(L.rock, L.x, L.z);
-    return Math.max(g, t);
+  // the top of the ground or of any dry rock at (x, z)
+  surfaceAt(x, z) { return Math.max(groundAt(x, z), rockTop(x, z)); }
+  surfaceY(L) { return this.surfaceAt(L.x, L.z); }
+  // where the body rides: on the surface under its middle, raised if the snout or the base of the tail would poke
+  // into a rise steeper than the body's own (eased, clamped) pitch tp can follow
+  bodyY(x, z, h, tp = 0) {
+    const k = this.spec.scale, sh = Math.sin(h), ch = Math.cos(h), t = Math.tan(tp), rn = 0.09 * k, rt = 0.1 * k;
+    return Math.max(this.surfaceAt(x, z), this.surfaceAt(x + sh * rn, z + ch * rn) - t * rn, this.surfaceAt(x - sh * rt, z - ch * rt) + t * rt);
+  }
+  // A heading back toward home when the lizard has strayed: off its basking rock, or more than ~6 m from its spot
+  homeward(L) {
+    const dx = L.home.x - L.x, dz = L.home.z - L.z, d = Math.hypot(dx, dz);
+    const far = L.rock ? Math.max(1.2, L.rock.r * 0.9) : 6;
+    return d > far ? Math.atan2(dx, dz) + this.rng.range(-0.5, 0.5) : null;
   }
   pickables() { return this.list.filter((l) => l.grp.visible).map((l) => { l.pick.x = l.x; l.pick.y = l.y + 0.05; l.pick.z = l.z; return l.pick; }); }
   scare(x, z, r) {
     for (const L of this.list) if (Math.hypot(L.x - x, L.z - z) < r) {
-      L.state = 'dash'; L.timer = 0.5 + Math.random() * 0.4; L.heading = Math.atan2(L.x - x, L.z - z) + (Math.random() - 0.5);
+      L.state = 'dash'; L.timer = 0.5 + Math.random() * 0.4; L.headT = Math.atan2(L.x - x, L.z - z) + (Math.random() - 0.5);
     }
   }
   update(dt, cursor) {
@@ -296,24 +380,46 @@ export class Lizards {
       if (!L.grp.visible) continue;
       L.timer -= dt;
       if (cursor && cursor.active && Math.hypot(cursor.x - L.x, cursor.z - L.z) < 1.2 && L.state !== 'dash') this.scare(cursor.x, cursor.z, 2);
+      let climbing = false, riseTo = -Infinity;
       if (L.state === 'bask') {
         if (L.timer < 0) {
           const r = rng.next();
           if (r < 0.45) { L.push = 1; L.timer = rng.range(2, 6); this.ctx.onEvent && this.ctx.onEvent('pushup', L); }
-          else if (r < this.spec.dash) { L.state = 'dash'; L.timer = rng.range(0.2, 0.5); L.heading += rng.range(-1.5, 1.5); }
+          else if (r < this.spec.dash) { L.state = 'dash'; L.timer = rng.range(0.2, 0.5); L.headT = this.homeward(L) ?? L.heading + rng.range(-1.5, 1.5); }
           else L.timer = rng.range(2, 6);
         }
         L.push = Math.max(0, L.push - dt * 0.8);
         L.m.position.y = Math.abs(Math.sin(L.push * Math.PI * 5)) * 0.02 * (L.push > 0 ? 1 : 0);
+        L.heading = turnToward(L.heading, L.headT, 4 * dt);
       } else {
-        const nx = L.x + Math.sin(L.heading) * 4.5 * dt, nz = L.z + Math.cos(L.heading) * 4.5 * dt;
-        if (!isWater(nx, nz)) { L.x = nx; L.z = nz; } else L.heading += Math.PI;
+        // a quick pivot, then the dash; no running sideways or backwards while still turning
+        L.heading = turnToward(L.heading, L.headT, 10 * dt);
+        const err = Math.abs(angleDiff(L.heading, L.headT)), go = Math.max(0, Math.cos(err)) ** 2;
+        const nx = L.x + Math.sin(L.heading) * 4.5 * dt * go, nz = L.z + Math.cos(L.heading) * 4.5 * dt * go;
+        if (isWater(nx, nz) || !inView(nx, nz, 1)) {
+          // the water's edge (or the edge of the valley): turn about once, not every frame
+          if (err < 0.4) L.headT = L.heading + Math.PI + rng.range(-0.5, 0.5);
+        } else if (go > 0) {
+          const sN = this.bodyY(nx, nz, L.heading, L.tp);
+          // a rock face ahead: hold there and scramble up it before moving on, rather than popping onto the top
+          if (sN - L.y > 0.05) { riseTo = sN; L.timer = Math.max(L.timer, 0.08); } else { L.x = nx; L.z = nz; }
+        }
         L.m.rotation.y = Math.sin(L.timer * 60) * 0.25;
         if (L.timer < 0) { L.state = 'bask'; L.timer = rng.range(2, 6); L.m.rotation.y = 0; }
       }
-      L.y = this.surfaceY(L);
+      // height: small steps are followed at once, a rise is climbed at about 5 m/s (a 1.4 m boulder in ~0.3 s), and
+      // a drop off a rock edge is a short hop down (~0.2 s); never an instant jump
+      const sy = Math.max(this.bodyY(L.x, L.z, L.heading, L.tp), riseTo);
+      if (sy - L.y > 0.05) { L.y = Math.min(sy, L.y + 5 * dt); climbing = sy - L.y > 0.02; }
+      else if (sy >= L.y) L.y = sy;
+      else L.y += (sy - L.y) * (1 - Math.exp(-dt / 0.07));
+      L.climb += ((climbing ? 1 : 0) - L.climb) * Math.min(1, dt * 14);
+      // lie along the rock or ground underfoot: pitched from snout to tail base, rolled across the shoulders
+      const sh = Math.sin(L.heading), ch = Math.cos(L.heading), k = this.spec.scale, rn = 0.09 * k, rt = 0.1 * k, w = 0.03 * k;
+      easeTilt(L, (this.surfaceAt(L.x + sh * rn, L.z + ch * rn) - this.surfaceAt(L.x - sh * rt, L.z - ch * rt)) / (rn + rt),
+        (this.surfaceAt(L.x + ch * w, L.z - sh * w) - this.surfaceAt(L.x - ch * w, L.z + sh * w)) / (2 * w), 0.6, dt, 10);
       L.grp.position.set(L.x, L.y, L.z);
-      L.grp.rotation.set(0, L.heading, 0);
+      L.grp.rotation.set(-(L.tp + L.climb * 1.1), L.heading, L.tr);
     }
   }
 }
@@ -391,9 +497,10 @@ export class Frogs {
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
       grp.scale.setScalar(spec.scale);
+      grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const f = { grp, state: 'sit', timer: 0, croak: rng.range(2, 20), pick: { r: 0.3, label: spec.label, guide: spec.guide, kind: 'frog', sys: this } };
+      const f = { grp, state: 'sit', timer: 0, croak: rng.range(2, 20), tp: 0, tr: 0, pick: { r: 0.3, label: spec.label, guide: spec.guide, kind: 'frog', sys: this } };
       f.pick.obj = f;
       this.place(f);
       this.list.push(f);
@@ -408,24 +515,30 @@ export class Frogs {
       const x = streamCenter(z) + lat * Math.sqrt(1 + streamSlope(z) ** 2);
       const g = groundAt(x, z), wl = waterLevel(z);
       if (g < wl + 0.02 || g > wl + 0.3) continue;
-      if (streamHalfW(z) > 7) continue;
+      if (streamHalfW(z) > 7 || !inView(x, z, 4) || !clearOfRocks(x, z, g, 0.15)) continue;
       f.x = x; f.z = z; f.y = g;
-      f.heading = Math.atan2(streamCenter(z) - x, 0) ;
+      f.heading = f.headT = Math.atan2(streamCenter(z) - x, 0);
       f.state = 'sit'; f.grp.visible = true;
+      groundTilt(f, x, z, f.heading, 0.4, 1, 1); // settle straight onto the bank slope while unseen
       return;
     }
   }
-  pickables() { return this.list.filter((f) => f.state === 'sit').map((f) => { f.pick.x = f.x; f.pick.y = f.y + 0.05; f.pick.z = f.z; return f.pick; }); }
+  pickables() { return this.list.filter((f) => f.state === 'sit' && f.grp.visible).map((f) => { f.pick.x = f.x; f.pick.y = f.y + 0.05; f.pick.z = f.z; return f.pick; }); }
   scare(x, z, r) { for (const f of this.list) if (f.state === 'sit' && Math.hypot(f.x - x, f.z - z) < r) this.jump(f); }
   jump(f) {
     f.state = 'jump';
     const cx = streamCenter(f.z);
     const dir = Math.sign(cx - f.x) || 1;
-    f.vx = dir * 1.6; f.vz = (Math.random() - 0.5) * 0.6; f.vy = 2.2; f.heading = Math.atan2(f.vx, f.vz);
+    f.vx = dir * 1.6; f.vz = (Math.random() - 0.5) * 0.6; f.vy = 2.2; f.headT = Math.atan2(f.vx, f.vz);
     this.ctx.audio && this.ctx.audio.play('frogeep', { x: f.x, y: f.y, z: f.z, gain: 0.5 });
   }
   update(dt, cursor) {
+    // frogs and toads are down in the mud for the winter, as the lizards are (a plain gate for now; a
+    // leave-and-return comes later)
+    const cold = U.uSeason.value >= 1.6;
     for (const f of this.list) {
+      if (cold) { f.grp.visible = false; continue; }
+      if (f.state !== 'gone') f.grp.visible = true;
       if (f.state === 'sit') {
         if (cursor && cursor.active && Math.hypot(cursor.x - f.x, cursor.z - f.z) < 1.0) this.jump(f);
         f.croak -= dt;
@@ -437,6 +550,7 @@ export class Frogs {
         f.puff = Math.max(0, (f.puff || 0) - dt * 2);
         f.grp.scale.setScalar(this.spec.scale * (1 + Math.sin((f.puff || 0) * 20) * 0.05 * (f.puff > 0 ? 1 : 0)));
       } else if (f.state === 'jump') {
+        f.heading = turnToward(f.heading, f.headT, 10 * dt);
         f.vy -= 9.8 * dt;
         f.x += f.vx * dt; f.z += f.vz * dt; f.y += f.vy * dt;
         const wl = waterLevel(f.z);
@@ -445,13 +559,15 @@ export class Frogs {
           this.ctx.water.disturb(f.x, f.z, 0.35, 0.05);
           this.ctx.audio && this.ctx.audio.play('plop', { x: f.x, y: wl, z: f.z, gain: 0.7 });
           f.state = 'gone'; f.timer = 12 + Math.random() * 20; f.grp.visible = false;
-        } else if (f.y < groundAt(f.x, f.z)) { f.y = groundAt(f.x, f.z); f.state = 'sit'; }
+        } else if (f.y < groundAt(f.x, f.z)) { f.y = groundAt(f.x, f.z); f.state = 'sit'; f.settle = 0.6; }
       } else if (f.state === 'gone') {
         f.timer -= dt;
         if (f.timer < 0) this.place(f);
       }
+      // just landed: settle onto the bank's slope (it doesn't change while the frog sits still)
+      if (f.settle > 0) { f.settle -= dt; groundTilt(f, f.x, f.z, f.heading, 0.4, dt, 10); }
       f.grp.position.set(f.x, f.y, f.z);
-      f.grp.rotation.set(f.state === 'jump' ? -Math.atan2(f.vy, 1.6) * 0.6 : 0, f.heading, 0, 'YXZ');
+      f.grp.rotation.set((f.state === 'jump' ? -Math.atan2(f.vy, 1.6) * 0.6 : 0) - f.tp, f.heading, f.tr, 'YXZ');
     }
   }
 }
@@ -566,6 +682,17 @@ export class Deer {
       { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
     const mat = critterMaterial({ key: 'deer', rough: 0.9 });
     const herd = findSpot(rng, ({ b, u }) => u > 5 && b.canyon < 0.4 && b.arid < 0.3 && b.forest < 0.85);
+    // each deer keeps its own patch of the meadow, at least 6 m from the others'
+    const homes = [];
+    for (let i = 0; i < count; i++) {
+      let h = null;
+      for (let k = 0; k < 80 && !h; k++) {
+        const a = rng.range(0, 6.28), r = rng.range(i ? 6 : 0, 11) * (k < 40 ? 1 : 1.6), x = herd.x + Math.sin(a) * r, z = herd.z + Math.cos(a) * r;
+        if (isWater(x, z) || !inView(x, z, 6) || normalAt(x, z, _n).y < 0.85) continue;
+        if (homes.every((o) => Math.hypot(o.x - x, o.z - z) >= 6)) h = { x, z };
+      }
+      homes.push(h || { x: herd.x + 6.5 * i, z: herd.z });
+    }
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group(), rig = new THREE.Group();
       rig.add(new THREE.Mesh(body, mat));
@@ -580,10 +707,11 @@ export class Deer {
       });
       grp.add(rig);
       grp.scale.setScalar(rng.range(0.85, 1.05));
+      grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const x = herd.x + rng.range(-5, 5), z = herd.z + rng.range(-5, 5);
-      const d = { grp, rig, neck: neckG, headJ, legs, x, z, home: { x, z }, heading: rng.range(0, 6.28), state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
+      const { x, z } = homes[i], heading = rng.range(0, 6.28);
+      const d = { grp, rig, neck: neckG, headJ, legs, x, z, home: { x, z }, heading, headT: heading, avoid: 0, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
         pick: { r: 0.9, label: 'Mule Deer', guide: 'deer', kind: 'deer', sys: this } };
       d.pick.obj = d;
       this.list.push(d);
@@ -593,13 +721,29 @@ export class Deer {
   scare(x, z, r) {
     for (const d of this.list) {
       if (d.state === 'flee' || Math.hypot(d.x - x, d.z - z) > r + 6) continue;
-      d.state = 'flee'; d.timer = this.rng.range(3, 4.5); d.heading = Math.atan2(d.x - x, d.z - z) + this.rng.range(-0.4, 0.4);
+      d.state = 'flee'; d.timer = this.rng.range(3, 4.5); d.headT = Math.atan2(d.x - x, d.z - z) + this.rng.range(-0.4, 0.4); d.avoid = 0;
+    }
+  }
+  // keep the deer from walking into one another: a soft push apart inside ~1.7 m, firm when nearly touching
+  separate(dt) {
+    const L = this.list, min = 1.7;
+    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+      const a = L[i], b = L[j], dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+      if (d >= min) continue;
+      const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0;
+      const push = (min - d) * (d < 1.0 ? 0.5 : Math.min(0.5, dt * 2.5));
+      for (const [o, s] of [[a, -1], [b, 1]]) {
+        const nx = o.x + ux * push * s, nz = o.z + uz * push * s;
+        if (!isWater(nx, nz) && Math.abs(nx) < BOUNDS && Math.abs(nz) < BOUNDS) { o.x = nx; o.z = nz; }
+      }
     }
   }
   update(dt, cursor, camPos) {
     const rng = this.rng;
+    this.separate(dt);
     for (const d of this.list) {
       d.timer -= dt;
+      d.avoid -= dt;
       if (cursor && cursor.active && Math.hypot(cursor.x - d.x, cursor.z - d.z) < 4) this.scare(cursor.x, cursor.z, 0);
       if (camPos && Math.hypot(camPos.x - d.x, camPos.z - d.z) < 7) this.scare(camPos.x, camPos.z, 0);
       let headT = 0, speedT = 0;
@@ -618,17 +762,22 @@ export class Deer {
       } else if (d.state === 'walk') {
         headT = 0.5; speedT = 0.7;
         const dx = d.tx - d.x, dz = d.tz - d.z;
-        d.heading = lerpAngle(d.heading, Math.atan2(dx, dz), Math.min(1, dt * 2));
+        if (d.avoid <= 0) d.headT = Math.atan2(dx, dz);
         if (Math.hypot(dx, dz) < 0.4 || d.timer < 0) { d.state = 'browse'; d.timer = rng.range(3, 9); }
       } else if (d.state === 'flee') {
         headT = -0.25; speedT = 6;
-        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(3, 6); d.home.x = d.x; d.home.z = d.z; }
+        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(3, 6); this.rehome(d); }
       }
+      // turn at a capped rate: an easy amble, a quick wheel when bolting
+      const fleeing = d.state === 'flee';
+      d.heading = turnToward(d.heading, d.headT, (fleeing ? 10 : 1.6) * dt);
       d.speed += (speedT - d.speed) * Math.min(1, dt * 3);
       if (d.speed > 0.05) {
         const nx = d.x + Math.sin(d.heading) * d.speed * dt, nz = d.z + Math.cos(d.heading) * d.speed * dt;
-        if (isWater(nx, nz) || normalAt(nx, nz).y < 0.8 || Math.abs(nx) > BOUNDS || Math.abs(nz) > BOUNDS) d.heading += Math.PI * 0.5 * (d.state === 'flee' ? 1 : -1) * dt * 4;
-        else { d.x = nx; d.z = nz; }
+        if (isWater(nx, nz) || normalAt(nx, nz, _n).y < 0.8 || !inView(nx, nz, 2)) {
+          // blocked (water, a steep bank, the valley's edge): veer off, once, and hold the new line a moment
+          if (d.avoid <= 0 || Math.abs(angleDiff(d.heading, d.headT)) < 0.2) { d.headT = d.heading + (fleeing ? 1.3 : -1.3); d.avoid = 0.8; }
+        } else { d.x = nx; d.z = nz; }
       }
       d.head += (headT - d.head) * Math.min(1, dt * 2.5);
       // the neck swings down to graze and up to look; the head stays nearer level, down to vertical when grazing
@@ -638,8 +787,8 @@ export class Deer {
       d.phase += dt * (bound ? 9 : d.speed * 7);
       let hop = 0;
       const air = bound ? Math.abs(Math.sin(d.phase * 0.5)) : 0;
-      d.legs.forEach((l, i) => {
-        const front = l.userData.front, sgn = front ? 1 : -1;
+      for (let i = 0; i < d.legs.length; i++) {
+        const l = d.legs[i], front = l.userData.front, sgn = front ? 1 : -1;
         if (bound) {
           // stotting: all four legs together, tucked under in the air and straight to land
           l.rotation.x = (front ? -1 : 1) * 0.3 * air;
@@ -649,12 +798,26 @@ export class Deer {
           l.rotation.x = Math.sin(ph) * 0.38 * k;
           l.userData.j.rotation.x = sgn * Math.max(0, Math.sin(ph + 1.7)) * 0.75 * k;
         }
-      });
+      }
       if (bound) hop = air * 0.55;
       d.rig.rotation.x = d.head > 1 ? 0.03 : 0;
+      groundTilt(d, d.x, d.z, d.heading, 0.22, dt, 4);
       d.grp.position.set(d.x, groundAt(d.x, d.z) + hop, d.z);
-      d.grp.rotation.set(0, d.heading, 0);
+      d.grp.rotation.set(-d.tp, d.heading, d.tr);
     }
+  }
+  // after a flight, settle a new home where the deer stopped, but not on top of another deer's
+  rehome(d) {
+    let hx = d.x, hz = d.z;
+    for (const o of this.list) {
+      if (o === d) continue;
+      const dx = hx - o.home.x, dz = hz - o.home.z, r = Math.hypot(dx, dz);
+      if (r >= 6) continue;
+      const ux = r > 1e-3 ? dx / r : Math.sin(d.heading), uz = r > 1e-3 ? dz / r : Math.cos(d.heading);
+      const x = o.home.x + ux * 6, z = o.home.z + uz * 6;
+      if (!isWater(x, z) && inView(x, z, 4)) { hx = x; hz = z; }
+    }
+    d.home.x = hx; d.home.z = hz;
   }
 }
 
@@ -692,9 +855,10 @@ export class Snakes {
         vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);' } });
       const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
       grp.scale.setScalar(1.3);
+      grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const s = { grp, u, state: 'bask', timer: 0, speed: 0, pick: { r: 0.3, label: 'Western Terrestrial Garter Snake', guide: 'gartersnake', kind: 'snake', sys: this } };
+      const s = { grp, u, state: 'bask', timer: 0, speed: 0, tp: 0, tr: 0, home: { x: 0, z: 0 }, pick: { r: 0.3, label: 'Western Terrestrial Garter Snake', guide: 'gartersnake', kind: 'snake', sys: this } };
       s.pick.obj = s;
       this.place(s);
       this.list.push(s);
@@ -706,15 +870,16 @@ export class Snakes {
       const z = rng.range(-BOUNDS + 5, BOUNDS - 5), side = rng.chance(0.5) ? 1 : -1;
       const x = streamCenter(z) + side * streamHalfW(z) * rng.range(1.15, 1.7) * Math.sqrt(1 + streamSlope(z) ** 2);
       const g = groundAt(x, z), wl = waterLevel(z);
-      if (g < wl + 0.05 || g > wl + 0.6 || normalAt(x, z).y < 0.85) continue;
-      s.x = x; s.z = z; s.heading = rng.range(0, 6.28); s.state = 'bask'; s.timer = rng.range(4, 12);
+      if (g < wl + 0.05 || g > wl + 0.6 || normalAt(x, z, _n).y < 0.88 || !inView(x, z, 4) || !clearOfRocks(x, z, g, 0.35)) continue;
+      s.x = x; s.z = z; s.home.x = x; s.home.z = z; s.heading = s.headT = rng.range(0, 6.28); s.state = 'bask'; s.timer = rng.range(4, 12);
+      groundTilt(s, x, z, s.heading, 0.5, 1, 1);
       return;
     }
   }
   pickables() { return this.list.filter((s) => s.grp.visible).map((s) => { s.pick.x = s.x; s.pick.y = groundAt(s.x, s.z) + 0.03; s.pick.z = s.z; return s.pick; }); }
   scare(x, z, r) {
     for (const s of this.list) if (s.state !== 'gone' && s.state !== 'flee' && Math.hypot(s.x - x, s.z - z) < r) {
-      s.state = 'flee'; s.timer = this.rng.range(2, 3); s.heading = Math.atan2(s.x - x, s.z - z);
+      s.state = 'flee'; s.timer = this.rng.range(2, 3); s.headT = Math.atan2(s.x - x, s.z - z);
       this.ctx.audio && this.ctx.audio.play('rustle', { x: s.x, y: groundAt(s.x, s.z), z: s.z, gain: 0.25, size: 0.3 });
     }
   }
@@ -727,16 +892,28 @@ export class Snakes {
       if (!warm) continue;
       if (cursor && cursor.active && Math.hypot(cursor.x - s.x, cursor.z - s.z) < 0.9) this.scare(cursor.x, cursor.z, 1.5);
       let speedT = 0;
-      if (s.state === 'bask') { if (s.timer < 0) { s.state = 'go'; s.timer = rng.range(1, 2.5); s.heading += rng.range(-1, 1); } }
+      if (s.state === 'bask') {
+        if (s.timer < 0) {
+          s.state = 'go'; s.timer = rng.range(1, 2.5);
+          // wander, but back toward its own stretch of bank once more than ~6 m from it
+          const hx = s.home.x - s.x, hz = s.home.z - s.z;
+          s.headT = Math.hypot(hx, hz) > 6 ? Math.atan2(hx, hz) + rng.range(-0.5, 0.5) : s.heading + rng.range(-1, 1);
+        }
+      }
       else if (s.state === 'go') { speedT = 0.3; if (s.timer < 0) { s.state = 'bask'; s.timer = rng.range(5, 14); } }
       else if (s.state === 'flee') { speedT = 1.1; if (s.timer < 0) { s.state = 'gone'; s.timer = rng.range(20, 45); } }
+      s.heading = turnToward(s.heading, s.headT, (s.state === 'flee' ? 10 : 4) * dt);
       s.speed += (speedT - s.speed) * Math.min(1, dt * 4);
       const nx = s.x + Math.sin(s.heading) * s.speed * dt, nz = s.z + Math.cos(s.heading) * s.speed * dt;
-      if (isWater(nx, nz, -0.02)) s.heading += dt * 4; else { s.x = nx; s.z = nz; }
+      // water, the valley's edge, or a rock: slide round it instead of through
+      const hx = nx + Math.sin(s.heading) * 0.3, hz = nz + Math.cos(s.heading) * 0.3;
+      if (isWater(nx, nz, -0.02) || !inView(nx, nz, 1) || rockTop(hx, hz) > groundAt(hx, hz) + 0.04) { if (Math.abs(angleDiff(s.heading, s.headT)) < 0.2) s.headT = s.heading + 1.2; }
+      else { s.x = nx; s.z = nz; }
       // the wave stays put on the ground as the body slides through it
       s.u.uPhase.value += s.speed * 16 * dt / 1.3;
+      if (s.speed > 0.02) groundTilt(s, s.x, s.z, s.heading, 0.5, dt, 6);
       s.grp.position.set(s.x, groundAt(s.x, s.z), s.z);
-      s.grp.rotation.set(0, s.heading, 0);
+      s.grp.rotation.set(-s.tp, s.heading, s.tr);
     }
   }
 }
