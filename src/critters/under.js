@@ -17,6 +17,12 @@ const SPECIES = {
   caddis:     { label: 'Caddisfly Larva', guide: 'caddis', r: 0.25 },
 };
 
+const _n = new THREE.Vector3();
+// damp patches: a fixed pool, all in one geometry built at boot (no new geometry per stone, TR-087)
+const PATCH_N = 8, PATCH_SEG = 28, PATCH_RINGS = 3, PATCH_V = 1 + PATCH_SEG * PATCH_RINGS;
+// body scale over the model's own size: about 2-2.5x life size (owner Q7), so a 2 cm beetle is ~5 cm
+const SIZE = { beetle: 1.15, millipede: 0.9, salamander: 1.5, sculpin: 1.75, stonefly: 1.7, caddis: 1.9 };
+
 function legs(list, n, z0, z1, x, len, c, y = 0.004, splay = 0.45) {
   for (let i = 0; i < n; i++) {
     const z = n === 1 ? z0 : z0 + (z1 - z0) * i / (n - 1);
@@ -40,24 +46,45 @@ function makeGeos() {
     G.beetle = build(p);
   }
   {
+    // tiger salamander: a broad, blunt head with big dark bulging eyes, a stout body, sturdy splayed legs
+    // with four- and five-toed feet, and a deep tail flattened side to side like a paddle
     const dark = [0.1, 0.11, 0.07], yel = [0.72, 0.62, 0.18], belly = [0.55, 0.5, 0.22];
     const p = [
-      { p: [0, 0.013, 0.072], s: [0.02, 0.011, 0.022], c: dark },
-      { p: [0, 0.009, 0.074], s: [0.018, 0.007, 0.02], c: belly },
-      { p: [0.014, 0.02, 0.08], s: [0.0045, 0.0045, 0.0045], c: [0.02, 0.02, 0.02], seg: 6 },
-      { p: [-0.014, 0.02, 0.08], s: [0.0045, 0.0045, 0.0045], c: [0.02, 0.02, 0.02], seg: 6 },
-      { p: [0, 0.014, 0.025], s: [0.019, 0.013, 0.05], c: dark },
-      { p: [0, 0.009, 0.025], s: [0.017, 0.008, 0.046], c: belly },
-      { p: [0, 0.013, -0.025], s: [0.016, 0.012, 0.03], c: dark },
-      { type: 'cone', p: [0, 0.012, -0.088], s: [0.011, 0.095, 0.007], r: [-Math.PI / 2, 0, 0], c: dark, seg: 8 },
+      { p: [0, 0.013, 0.072], s: [0.021, 0.0115, 0.023], c: dark },
+      { p: [0, 0.009, 0.074], s: [0.019, 0.007, 0.021], c: belly },
+      { p: [0, 0.0105, 0.093], s: [0.016, 0.0065, 0.006], c: dark },
+      { p: [0, 0.015, 0.025], s: [0.0205, 0.0135, 0.05], c: dark },
+      { p: [0, 0.0095, 0.025], s: [0.018, 0.0085, 0.046], c: belly },
+      { p: [0, 0.0135, -0.025], s: [0.017, 0.0125, 0.03], c: dark },
+      // tail: deep and thin, tapering to a point, with a low keel along the top
+      { p: [0, 0.0135, -0.06], s: [0.009, 0.013, 0.022], c: dark },
+      { type: 'cone', p: [0, 0.0125, -0.115], s: [0.0055, 0.1, 0.0135], r: [-Math.PI / 2, 0, 0], c: dark, seg: 10 },
+      { type: 'cone', p: [0, 0.019, -0.11], s: [0.0016, 0.085, 0.006], r: [-Math.PI / 2, 0, 0], c: dark, seg: 6 },
     ];
-    const rng = new RNG(71);
-    for (let i = 0; i < 11; i++) {
-      const z = rng.range(-0.1, 0.085), w = z > 0.05 ? 0.014 : z > -0.04 ? 0.015 : 0.007;
-      p.push({ p: [rng.range(-w, w), 0.02 + (z < -0.05 ? -0.004 : 0), z], s: [rng.range(0.004, 0.007), 0.004, rng.range(0.005, 0.009)], c: yel, seg: 6 });
+    // eyes: dark, bulging, set high on the sides of the head, each with a tiny glint
+    for (const s of [1, -1]) {
+      p.push({ p: [s * 0.0135, 0.0185, 0.081], s: [0.0072, 0.0068, 0.0076], c: dark, seg: 8 });
+      p.push({ p: [s * 0.0158, 0.021, 0.0825], s: [0.0062, 0.006, 0.0066], c: [0.05, 0.045, 0.03], seg: 8 });
+      p.push({ p: [s * 0.0185, 0.0245, 0.085], s: [0.0016, 0.0016, 0.0016], c: [0.85, 0.82, 0.7], seg: 5 });
     }
-    for (const [z, s] of [[0.045, 1], [0.045, -1], [-0.03, 1], [-0.03, -1]]) {
-      p.push({ type: 'box', p: [s * 0.024, 0.006, z], s: [0.022, 0.006, 0.006], r: [0, s * (z > 0 ? -0.5 : 0.5), -s * 0.3], c: dark });
+    const rng = new RNG(71);
+    for (let i = 0; i < 13; i++) {
+      const z = rng.range(-0.13, 0.085), w = z > 0.05 ? 0.014 : z > -0.04 ? 0.015 : z > -0.08 ? 0.006 : 0.004;
+      const y = z < -0.05 ? 0.013 + rng.range(-0.004, 0.005) : 0.021;
+      const x = z < -0.05 ? (rng.chance(0.5) ? 1 : -1) * w : rng.range(-w, w); // on the tail: blotches on its flanks
+      p.push({ p: [x, y, z], s: [rng.range(0.004, 0.007), 0.004, rng.range(0.005, 0.009)], c: yel, seg: 6 });
+    }
+    // legs: a thick upper limb, a forearm angled down to the ground, and a splayed foot with toes
+    for (const [z, s] of [[0.048, 1], [0.048, -1], [-0.028, 1], [-0.028, -1]]) {
+      const fr = z > 0 ? 1 : -1;
+      p.push({ p: [s * 0.022, 0.011, z], s: [0.012, 0.0068, 0.0075], r: [0, s * fr * -0.35, -s * 0.25], c: dark, seg: 8 });
+      p.push({ p: [s * 0.033, 0.0055, z + fr * 0.004], s: [0.0065, 0.0095, 0.0065], r: [0, 0, s * 0.45], c: dark, seg: 8 });
+      p.push({ p: [s * 0.037, 0.0018, z + fr * 0.007], s: [0.008, 0.0022, 0.0075], c: dark, seg: 6 });
+      const nt = z > 0 ? 4 : 5;
+      for (let k = 0; k < nt; k++) {
+        const f = (k - (nt - 1) / 2) * 0.42 + fr * 0.45, dx = s * Math.cos(f), dz = Math.sin(f);
+        p.push({ p: [s * 0.037 + dx * 0.009, 0.0015, z + fr * 0.007 + dz * 0.009], s: [0.0045, 0.0014, 0.0016], r: [0, Math.atan2(-dz, dx), 0], c: dark, seg: 5 });
+      }
     }
     G.salamander = build(p);
   }
@@ -77,21 +104,44 @@ function makeGeos() {
     ]);
   }
   {
-    const brown = [0.3, 0.26, 0.17], dark = [0.13, 0.11, 0.07], pale = [0.62, 0.58, 0.45];
+    // mottled sculpin: a wide, flat head (the broadest part of the fish) with the eyes on top, a body tapering
+    // to a slim tail, big fan-shaped pectoral fins spread on the gravel, two soft dorsal fins and a rounded tail
+    // fin; mottled olive-brown with dark saddles, pale beneath
+    const olive = [0.14, 0.125, 0.06], light = [0.25, 0.225, 0.12], dark = [0.045, 0.04, 0.024], pale = [0.42, 0.39, 0.28], fin = [0.2, 0.18, 0.1];
     const p = [
-      { p: [0, 0.01, 0.022], s: [0.017, 0.0105, 0.019], c: brown },
-      { p: [0, 0.006, 0.022], s: [0.015, 0.006, 0.017], c: pale },
-      { p: [0, 0.009, -0.01], s: [0.012, 0.009, 0.032], c: brown },
-      { type: 'cone', p: [0, 0.008, -0.05], s: [0.007, 0.034, 0.004], r: [-Math.PI / 2, 0, 0], c: dark, seg: 6 },
-      { type: 'box', p: [0, 0.009, -0.075], s: [0.002, 0.012, 0.012], c: dark },
-      { type: 'box', p: [0.019, 0.006, 0.012], s: [0.022, 0.0018, 0.016], r: [0, 0.3, -0.25], c: brown },
-      { type: 'box', p: [-0.019, 0.006, 0.012], s: [0.022, 0.0018, 0.016], r: [0, -0.3, 0.25], c: brown },
-      { type: 'box', p: [0, 0.019, -0.005], s: [0.0018, 0.008, 0.034], c: dark },
-      { p: [0.009, 0.017, 0.032], s: [0.003, 0.003, 0.003], c: [0.6, 0.5, 0.2], seg: 5 },
-      { p: [-0.009, 0.017, 0.032], s: [0.003, 0.003, 0.003], c: [0.6, 0.5, 0.2], seg: 5 },
+      { p: [0, 0.0085, 0.021], s: [0.0215, 0.008, 0.02], c: olive },
+      { p: [0, 0.0055, 0.022], s: [0.02, 0.0045, 0.019], c: pale },
+      { p: [0, 0.0072, 0.039], s: [0.0125, 0.0042, 0.006], c: olive },
+      { p: [0, 0.0058, 0.043], s: [0.0105, 0.0013, 0.0022], c: dark },
+      { p: [0, 0.009, -0.006], s: [0.0145, 0.0095, 0.026], c: olive },
+      { p: [0, 0.0062, -0.006], s: [0.012, 0.005, 0.024], c: pale },
+      { type: 'cone', p: [0, 0.0085, -0.043], s: [0.0074, 0.038, 0.0068], r: [-Math.PI / 2, 0, 0], c: olive, seg: 8 },
+      // tail fin: a soft rounded fan growing straight out of the tail, barred
+      { p: [0, 0.0088, -0.064], s: [0.0012, 0.0085, 0.0135], c: fin, seg: 10 },
+      { p: [0, 0.0088, -0.066], s: [0.0014, 0.0072, 0.0022], c: dark, seg: 6 },
+      // dorsal fins: a small spiny one over the shoulders, a long soft one behind
+      { p: [0, 0.0165, 0.003], s: [0.0012, 0.005, 0.009], c: fin, seg: 8 },
+      { p: [0, 0.0155, -0.025], s: [0.0012, 0.0055, 0.017], c: fin, seg: 8 },
+      { p: [0, 0.0035, -0.03], s: [0.0012, 0.0035, 0.013], c: fin, seg: 8 },
+      // eyes high on the head, gold with a dark pupil
+      { p: [0.0068, 0.0155, 0.029], s: [0.0034, 0.003, 0.0034], c: [0.62, 0.52, 0.22], seg: 6 },
+      { p: [-0.0068, 0.0155, 0.029], s: [0.0034, 0.003, 0.0034], c: [0.62, 0.52, 0.22], seg: 6 },
+      { p: [0.0072, 0.0178, 0.0305], s: [0.0017, 0.0012, 0.0017], c: [0.03, 0.03, 0.02], seg: 5 },
+      { p: [-0.0072, 0.0178, 0.0305], s: [0.0017, 0.0012, 0.0017], c: [0.03, 0.03, 0.02], seg: 5 },
     ];
+    // pectoral fins: broad fans spread flat and slightly drooping, barred with dark rays
+    for (const s of [1, -1]) {
+      p.push({ p: [s * 0.024, 0.0045, 0.009], s: [0.017, 0.0012, 0.013], r: [0, s * 0.35, -s * 0.12], c: fin, seg: 10 });
+      for (const k of [0.45, 0.8]) p.push({ p: [s * (0.012 + 0.022 * k), 0.0058, 0.009 - 0.008 * k], s: [0.0028, 0.0009, 0.011 * (1.15 - k * 0.35)], r: [0, s * 0.35, -s * 0.12], c: dark, seg: 6 });
+      p.push({ p: [s * 0.012, 0.003, -0.006], s: [0.008, 0.0012, 0.006], r: [0, s * 0.5, 0], c: fin, seg: 6 });
+    }
+    // mottling: dark saddles across the back, blotches and paler freckles all over the upper side
+    for (const z of [0.004, -0.02, -0.042]) p.push({ p: [0, 0.0158 - (z < -0.03 ? 0.003 : 0), z], s: [z < -0.03 ? 0.006 : 0.0105, 0.0024, 0.0055], c: dark, seg: 6 });
     const rng = new RNG(72);
-    for (let i = 0; i < 9; i++) p.push({ p: [rng.range(-0.01, 0.01), 0.014, rng.range(-0.035, 0.03)], s: [0.005, 0.003, 0.006], c: dark, seg: 5 });
+    for (let i = 0; i < 16; i++) {
+      const z = rng.range(-0.035, 0.036), w = z > 0.008 ? 0.016 : 0.009;
+      p.push({ p: [rng.range(-w, w), z > 0.008 ? 0.014 : 0.016, z], s: [rng.range(0.0028, 0.0048), 0.0022, rng.range(0.003, 0.0055)], c: rng.chance(0.65) ? dark : light, seg: 5 });
+    }
     G.sculpin = build(p);
   }
   {
@@ -113,12 +163,12 @@ function makeGeos() {
   {
     const rng = new RNG(73);
     const p = [
-      { type: 'cyl', rt: 0.0042, rb: 0.0048, p: [0, 0.005, 0], s: [1, 0.026, 1], r: [Math.PI / 2, 0, 0], c: [0.42, 0.37, 0.3], seg: 8 },
+      { type: 'cyl', rt: 0.0042, rb: 0.0048, p: [0, 0.005, 0], s: [1, 0.026, 1], r: [Math.PI / 2, 0, 0], c: [0.2, 0.17, 0.12], seg: 8 },
       { p: [0, 0.005, 0.014], s: [0.0032, 0.003, 0.004], c: [0.15, 0.1, 0.05], seg: 6 },
     ];
     for (let i = 0; i < 14; i++) {
       const a = rng.range(0, 6.28), z = rng.range(-0.012, 0.012);
-      const t = rng.range(0.3, 0.6);
+      const t = rng.range(0.13, 0.34); // sand grains and tiny pebbles: tans and browns
       p.push({ p: [Math.cos(a) * 0.0045, 0.005 + Math.sin(a) * 0.0045, z], s: [0.0022, 0.0018, 0.0024], c: [t, t * 0.92, t * 0.8], seg: 5 });
     }
     legs(p, 3, 0.012, 0.016, 0.003, 0.006, [0.2, 0.15, 0.08], 0.003, 0.3);
@@ -138,6 +188,47 @@ export class UnderRock {
     this.pending = [];
     this.patches = [];
     this.patchMat = new THREE.MeshStandardMaterial({ color: 0x1d150e, roughness: 0.55, transparent: true, depthWrite: false, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2 });
+    this.buildPatchPool();
+    // one of everything that can turn up under a stone sits far below the world for the first frames, so its
+    // shader is compiled with the rest at load and its geometry uploaded (no hitch on the first flip, TR-035)
+    const warm = this.warm = new THREE.Group();
+    warm.position.set(0, -400, 0);
+    for (const [k, mat] of [['beetle', this.matShiny], ['salamander', this.mat], ['milliSeg', this.mat], ['milliHead', this.mat], ['sculpin', this.mat], ['stonefly', this.mat], ['caddis', this.mat]]) {
+      const m = new THREE.Mesh(this.geo[k], mat);
+      m.scale.setScalar(0.01); m.frustumCulled = false;
+      warm.add(m);
+    }
+    scene.add(warm);
+    this.warmFrames = 0;
+  }
+
+  // every damp patch shares one mesh: PATCH_N slots of a ringed disc, draped over the ground when used
+  buildPatchPool() {
+    const nv = PATCH_N * PATCH_V;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nv * 4), 4));
+    const idx = [];
+    for (let s = 0; s < PATCH_N; s++) {
+      const o = s * PATCH_V;
+      for (let i = 0; i < PATCH_SEG; i++) idx.push(o, o + 1 + ((i + 1) % PATCH_SEG), o + 1 + i);
+      for (let k = 1; k < PATCH_RINGS; k++) for (let i = 0; i < PATCH_SEG; i++) {
+        const a = o + 1 + (k - 1) * PATCH_SEG + i, b = o + 1 + (k - 1) * PATCH_SEG + ((i + 1) % PATCH_SEG), c = a + PATCH_SEG, d = b + PATCH_SEG;
+        idx.push(a, b, c, b, d, c);
+      }
+    }
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    this.patchGeo = g;
+    this.patchSlot = Array.from({ length: PATCH_N }, () => null);
+    // the base alpha of each vertex in a slot: dark in the middle, fading to nothing at the rim
+    this.patchA = new Float32Array(PATCH_V);
+    this.patchA[0] = 0.85;
+    for (let k = 1; k <= PATCH_RINGS; k++) for (let i = 0; i < PATCH_SEG; i++) this.patchA[1 + (k - 1) * PATCH_SEG + i] = k === PATCH_RINGS ? 0 : 0.85 - k * 0.2;
+    const m = this.patchMesh = new THREE.Mesh(g, this.patchMat);
+    m.frustumCulled = false; // its slots are spread over the world; it is hidden when no patch is showing
+    m.receiveShadow = true;
+    this.scene.add(m);
   }
 
   // what tends to live under a stone here
@@ -157,35 +248,38 @@ export class UnderRock {
     return SPECIES[kind];
   }
 
+  // a damp, dark print where the stone lay: drape a free slot of the pool over the ground (or reuse the oldest)
   addPatch(x, z, r) {
-    const seg = 28, rings = 3;
-    const pos = [], col = [], idx = [];
     const rng = this.rng;
-    const jit = Array.from({ length: seg }, () => rng.range(0.75, 1.05));
-    pos.push(x, groundAt(x, z) + 0.012, z); col.push(1, 1, 1, 0.85);
-    for (let k = 1; k <= rings; k++) {
-      for (let i = 0; i < seg; i++) {
-        const a = i / seg * Math.PI * 2, rr = r * 0.85 * (k / rings) * jit[i];
+    let s = this.patchSlot.indexOf(null);
+    if (s < 0) {
+      let old = null;
+      for (const p of this.patches) if (!old || p.t > old.t) old = p;
+      s = old.slot; this.patches.splice(this.patches.indexOf(old), 1);
+    }
+    const pos = this.patchGeo.attributes.position, o = s * PATCH_V;
+    pos.setXYZ(o, x, groundAt(x, z) + 0.012, z);
+    const jit = this._jit || (this._jit = new Float32Array(PATCH_SEG));
+    for (let i = 0; i < PATCH_SEG; i++) jit[i] = rng.range(0.75, 1.05);
+    for (let k = 1; k <= PATCH_RINGS; k++) {
+      for (let i = 0; i < PATCH_SEG; i++) {
+        const a = i / PATCH_SEG * Math.PI * 2, rr = r * 0.85 * (k / PATCH_RINGS) * jit[i];
         const px = x + Math.cos(a) * rr, pz = z + Math.sin(a) * rr;
-        pos.push(px, groundAt(px, pz) + 0.012, pz);
-        col.push(1, 1, 1, k === rings ? 0 : 0.85 - k * 0.2);
+        pos.setXYZ(o + 1 + (k - 1) * PATCH_SEG + i, px, groundAt(px, pz) + 0.012, pz);
       }
     }
-    for (let i = 0; i < seg; i++) idx.push(0, 1 + ((i + 1) % seg), 1 + i);
-    for (let k = 1; k < rings; k++) for (let i = 0; i < seg; i++) {
-      const a = 1 + (k - 1) * seg + i, b = 1 + (k - 1) * seg + ((i + 1) % seg), c = a + seg, d = b + seg;
-      idx.push(a, b, c, b, d, c);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    const mat = this.patchMat.clone();
-    const m = new THREE.Mesh(g, mat);
-    m.receiveShadow = true;
-    this.scene.add(m);
-    this.patches.push({ m, t: 0, life: 45 });
+    pos.addUpdateRange(o * 3, PATCH_V * 3); pos.needsUpdate = true;
+    this.patchGeo.computeVertexNormals();
+    const p = { slot: s, t: 0, life: 45 };
+    this.patchSlot[s] = p;
+    this.patches.push(p);
+    this.setPatchAlpha(p, 0);
+  }
+
+  setPatchAlpha(p, f) {
+    const col = this.patchGeo.attributes.color, a = col.array, o = p.slot * PATCH_V, A = this.patchA;
+    for (let i = 0; i < PATCH_V; i++) { const j = (o + i) * 4; a[j] = a[j + 1] = a[j + 2] = 1; a[j + 3] = A[i] * f; }
+    col.addUpdateRange(o * 4, PATCH_V * 4); col.needsUpdate = true;
   }
 
   spawn(p) {
@@ -224,7 +318,7 @@ export class UnderRock {
       }
     }
     c.grp = grp;
-    c.size = { beetle: 2.2, millipede: 2.0, salamander: 1.5, sculpin: 2.3, stonefly: 3.0, caddis: 2.8 }[p.kind];
+    c.size = SIZE[p.kind];
     c.life = c.life || { beetle: 4.5, salamander: 28, sculpin: 9, stonefly: 22, caddis: 35 }[p.kind];
     this.scene.add(grp);
     this.list.push(c);
@@ -278,12 +372,16 @@ export class UnderRock {
       p.t -= dt;
       if (p.t <= 0) { this.spawn(p); this.pending.splice(i, 1); }
     }
+    // the warm instances have been drawn (shaders linked, buffers uploaded): put them away
+    if (this.warm.visible && ++this.warmFrames > 6) this.warm.visible = false;
     for (let i = this.patches.length - 1; i >= 0; i--) {
       const p = this.patches[i];
       p.t += dt;
-      p.m.material.opacity = smoothstep(0, 0.3, p.t) * (1 - smoothstep(p.life * 0.4, p.life, p.t)) * (0.75 - U.uRain.value * 0.3);
-      if (p.t > p.life) { this.scene.remove(p.m); p.m.geometry.dispose(); p.m.material.dispose(); this.patches.splice(i, 1); }
+      if (p.t > p.life) { this.setPatchAlpha(p, 0); this.patchSlot[p.slot] = null; this.patches.splice(i, 1); continue; }
+      this.setPatchAlpha(p, smoothstep(0, 0.3, p.t) * (1 - smoothstep(p.life * 0.4, p.life, p.t)));
     }
+    this.patchMat.opacity = 0.75 - U.uRain.value * 0.3;
+    this.patchMesh.visible = this.patches.length > 0 || this.warm.visible;
     const t = U.uTime.value;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const c = this.list[i];
@@ -294,7 +392,7 @@ export class UnderRock {
         c.heading += c.turn * dt;
         const nx = c.x + Math.sin(c.heading) * c.speed * dt, nz = c.z + Math.cos(c.heading) * c.speed * dt;
         // land animals keep out of the water, water animals stay in it
-        if (isWater(nx, nz) === c.wet && normalAt(nx, nz).y > 0.55) { c.x = nx; c.z = nz; }
+        if (isWater(nx, nz) === c.wet && normalAt(nx, nz, _n).y > 0.55) { c.x = nx; c.z = nz; }
         else c.heading += Math.PI * (0.5 + this.rng.next());
         if (c.timer < 0) {
           if (c.kind === 'beetle') this.startMove(c);
