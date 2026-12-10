@@ -194,8 +194,11 @@ export class Fossils {
       const top = new THREE.MeshStandardMaterial({ map: tx.map, bumpMap: tx.bump, bumpScale: 2.2, roughness: 0.85 });
       return { f, mat: [side, top, side], geo: slabGeometry(70 + i) };
     });
-    // one of each sits far below the world so its shader is compiled with everything else at load
-    this.warm = this.kinds.map((k) => { const m = new THREE.Mesh(k.geo, k.mat); m.position.set(0, -400, 0); m.scale.setScalar(0.01); scene.add(m); return m; });
+    // one of each sits far below the world so its shader is compiled with everything else at load; it is drawn
+    // (unculled) for the first few frames so its slab geometry and textures are uploaded then too, not on the
+    // first find (TR-035, TR-087), and then put away
+    this.warm = this.kinds.map((k) => { const m = new THREE.Mesh(k.geo, k.mat); m.position.set(0, -400, 0); m.scale.setScalar(0.01); m.frustumCulled = false; scene.add(m); return m; });
+    this.warmFrames = 0;
   }
 
   // assign fossils to the liftable stones (deterministic, so the same stones hide them every visit)
@@ -243,6 +246,7 @@ export class Fossils {
   }
 
   update(dt) {
+    if (this.warmFrames <= 6 && ++this.warmFrames > 6) for (const m of this.warm) m.visible = false;
     for (let i = this.anims.length - 1; i >= 0; i--) {
       const an = this.anims[i];
       an.t += dt;
