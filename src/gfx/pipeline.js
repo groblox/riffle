@@ -286,6 +286,11 @@ export class Pipeline {
   }
 
   setSize(w, h, msaa = 4) {
+    // a resize event or preset click that changes nothing keeps the existing targets (reallocating every HDR, MSAA,
+    // AO and bloom target, and relinking the AO shader, is a visible hitch for no gain)
+    const key = `${w}x${h}x${msaa}|${this.ao.on ? `${this.ao.scale}x${this.ao.samples}` : 'off'}`;
+    if (key === this.sizeKey && this.rtScene) return;
+    this.sizeKey = key;
     this.w = w; this.h = h; this.msaa = msaa;
     const opt = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true };
     const dispose = (rt) => { if (rt) { rt.dispose(); if (rt.depthTexture) rt.depthTexture.dispose(); } };

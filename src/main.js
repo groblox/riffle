@@ -22,6 +22,7 @@ import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
 import { AudioEngine } from './audio/audio.js';
 import { UI } from './ui/ui.js';
+import { loadJSON, isPlainObject } from './core/storage.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
@@ -46,6 +47,9 @@ try {
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
+// compile-status checks force a synchronous program link on every first use (and log empty VALIDATE_STATUS noise
+// on some drivers): keep them for development only (TR-091, TR-035)
+renderer.debug.checkShaderErrors = import.meta.env.DEV;
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
 
@@ -57,12 +61,27 @@ camera.layers.enable(1);
 const tick = () => new Promise((r) => setTimeout(r, 16));
 
 // High is the default and is meant to keep a current mid/high-end GPU (e.g. an RTX 4070 Ti) busy;
-// if it runs badly on first load we fall back to Low (see the frame-rate check in frame()).
+// if it runs badly on first load we fall back to Low (see the frame-rate check in frame()). High's sun shadow is
+// 4096 (about 5 ms of GPU cheaper than 8192 in the spruce); Ultra keeps 8192.
 const QUALITY = [
   { name: 'Low', dpr: 0.75, msaa: 2, shadow: 2048, shadowR: 1.5, grass: 0.3, grassFar: 100, refl: 0.35, ao: null },
-  { name: 'High', dpr: 1.0, msaa: 4, shadow: 8192, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 } },
+  { name: 'High', dpr: 1.0, msaa: 4, shadow: 4096, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 } },
   { name: 'Ultra', dpr: 1.5, msaa: 4, shadow: 8192, shadowR: 3, grass: 1.0, grassFar: 200, refl: 1.0, ao: { scale: 1.0, samples: 24 } },
 ];
+
+// a quality preset the player picked by hand is remembered, and then the first-run frame-rate check leaves it alone
+const QUALITY_KEY = 'riffle.quality';
+const savedQuality = (() => {
+  const v = loadJSON(QUALITY_KEY, null, (o) => isPlainObject(o) && Number.isInteger(o.q) && o.q >= 0 && o.q < QUALITY.length);
+  return v ? v.q : null;
+})();
+
+// the shadow map is redrawn at once when the sun or the shadow camera moves or a big caster is being moved, and
+// otherwise every SHADOW_EVERY frames (so wind-swayed foliage and critters still cast live shadows; TR-002)
+const SHADOW_EVERY = 3;
+// with the field guide open the scene behind the book is drawn every FOLIO_EVERY frames, without shadow or
+// reflection passes (TR-085)
+const FOLIO_EVERY = 3;
 
 const audio = new AudioEngine();
 const app = { scene, overlay, camera, renderer, canvas, audio, U, pointerInside: true };
@@ -91,7 +110,11 @@ const ui = new UI(document.getElementById('ui'), {
   },
   toggleMute: () => { audio.setMuted(!audio.muted); ui.setMuted(audio.muted); },
   toggleMusic: () => { audio.setMusic(!audio.musicOn); ui.setMusic(audio.musicOn); },
-  setQuality: (q) => app.setQuality(q),
+  setQuality: (q) => {
+    app.setQuality(q);
+    app.qualityManual = true;
+    try { localStorage.setItem(QUALITY_KEY, JSON.stringify({ q })); } catch { /* private mode: just not remembered */ }
+  },
   pageSound: () => audio.play('page', { gain: 0.6, wet: 0.05 }),
   bookSound: (name) => audio.play(name, { gain: 0.8, wet: 0.04 }),
   setControls: (on) => { const c = app.controls; if (!c) return; c.enabled = on; c.keys.clear(); c.velocity.set(0, 0, 0); },
@@ -196,7 +219,9 @@ async function boot() {
   ui.setProgress(0.45, 'Growing aspens and grass…');
   await tick();
   // phones and tablets start on Low (High is tuned for a desktop graphics card)
-  const qIdx = Math.round(num('q', 0, QUALITY.length - 1, ui.touch ? 0 : 1));
+  // (a ?q= link wins, then the player's own saved choice, then the device default)
+  app.qualityManual = savedQuality !== null;
+  const qIdx = Math.round(num('q', 0, QUALITY.length - 1, savedQuality ?? (ui.touch ? 0 : 1)));
   app.quality = QUALITY[qIdx];
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
   app.veg = new Vegetation(scene, rockData, 1, 1.6);
@@ -341,6 +366,9 @@ async function boot() {
     await renderer.compileAsync(scene, camera);
     await renderer.compileAsync(overlay, camera);
   } catch (e) { console.warn('precompile', e); }
+  // warm the PNG encoder off the critical path, so the first Save photo doesn't also pay for it (TR-086)
+  const warmPng = () => { try { const w = document.createElement('canvas'); w.width = w.height = 2; w.getContext('2d'); w.toBlob(() => {}, 'image/png'); } catch { /* optional */ } };
+  if (window.requestIdleCallback) requestIdleCallback(warmPng, { timeout: 4000 }); else setTimeout(warmPng, 1500);
   ui.setProgress(1, 'Ready');
   ui.ready(() => {
     entered = true;
@@ -424,7 +452,9 @@ async function boot() {
       acc.leaf += dt * (0.4 + U.uWind.value.z * 2.5 * (0.5 + app.gust));
       while (acc.leaf > 1) {
         acc.leaf -= 1;
-        const near = app.veg.deciduousTrees.filter((tr) => Math.abs(tr.x - f.x) < 45 && Math.abs(tr.z - f.z) < 45);
+        const near = acc.near || (acc.near = []);
+        near.length = 0;
+        for (const tr of app.veg.deciduousTrees) if (Math.abs(tr.x - f.x) < 45 && Math.abs(tr.z - f.z) < 45) near.push(tr);
         if (near.length) {
           const tr = near[Math.floor(Math.random() * near.length)];
           const a = Math.random() * 6.28;
@@ -438,22 +468,36 @@ async function boot() {
   let last = performance.now();
   const sunScreen = new THREE.Vector3();
   let fpsAcc = 0, fpsN = 0, flash = 0, frameErrors = 0;
+  let shadowWait = 0, folioSkip = 0;
   app.gust = 0;
+  // render-loop counters, for the perf harness (frames drawn, shadow-map redraws, reflection passes)
+  app.renderStats = { frames: 0, drawn: 0, shadows: 0, reflections: 0 };
   const right = new THREE.Vector3(), camFwd = new THREE.Vector3();
+  const groundCritters = [app.chipmunks, app.squirrels, app.cottontails, app.lizards, app.whiptails, app.snakes, app.frogs, app.toads];
+  // per-frame argument objects, reused rather than rebuilt every frame
+  const onThunder = () => { flash = 1; ui.flash(0.8); };
+  const audioState = { camPos: camera.position, right, focus: c.smoothTarget, zoom: 0, wind: 0, gust: 0, rain: 0, night: 0, season: 0, turb: 0, onThunder };
+  const sunUv = { x: 0, y: 0, vis: 0 };
+  const renderHooks = { sunUv };
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min(Math.max((now - last) / 1000, 0), 0.05);
+    const wall = Math.max((now - last) / 1000, 0);
+    const dt = Math.min(wall, 0.05);
     last = now;
     // a single bad frame (a NaN somewhere, a critter in an odd state) must never freeze the canyon: log it, skip the
     // rest of this update and still draw
     try {
-      fpsAcc += dt; fpsN++;
+      // the fps readout and the fallback check use real wall-clock time: dt is clamped to 50 ms for the simulation,
+      // which would hide anything below 20 fps (TR-088). A long gap (a hidden tab, a debugger pause) restarts the
+      // window rather than counting as one dreadful frame.
+      if (wall > 0.5) { fpsAcc = 0; fpsN = 0; } else { fpsAcc += wall; fpsN++; }
       if (fpsAcc > 1) {
         const fps = fpsN / fpsAcc;
         ui.setFps(Math.round(fps));
         fpsAcc = 0; fpsN = 0;
-        // first-run safety net: if the default preset is struggling, step down once and say so
-        if (entered && !params.has('q') && app.quality === QUALITY[1] && !app.qualityChecked) {
+        // first-run safety net: if the default preset is struggling, step down once and say so (never over a
+        // preset the player chose, or one a ?q= link asked for)
+        if (entered && !params.has('q') && !app.qualityManual && app.quality === QUALITY[1] && !app.qualityChecked) {
           app.fpsLog = (app.fpsLog || []).concat(fps);
           if (app.fpsLog.length >= 6) {
             app.qualityChecked = true;
@@ -498,7 +542,7 @@ async function boot() {
       app.dippers.update(dt);
       app.kingfishers.update(dt);
       for (const h of app.herons) h.update(dt, camera.position);
-      for (const s of [app.chipmunks, app.squirrels, app.cottontails, app.lizards, app.whiptails, app.snakes, app.frogs, app.toads]) s.update(dt, cur);
+      for (const s of groundCritters) s.update(dt, cur);
       app.deer.update(dt, cur, camera.position);
       app.hoppers.update(dt);
       app.under.update(dt);
@@ -517,25 +561,47 @@ async function boot() {
 
       // audio
       right.copy(camFwd).cross(camera.up).normalize();
-      audio.update(dt, {
-        camPos: camera.position, right, focus: c.smoothTarget, zoom: c.dist, wind: wv.z, gust: app.gust, rain: U.uRain.value,
-        night: U.uNight.value, season: U.uSeason.value, turb: clamp(streamTurb(c.smoothTarget.z) + 0.3, 0, 1.5),
-        onThunder: () => { flash = 1; ui.flash(0.8); },
-      });
+      const as = audioState;
+      as.zoom = c.dist; as.wind = wv.z; as.gust = app.gust; as.rain = U.uRain.value;
+      as.night = U.uNight.value; as.season = U.uSeason.value; as.turb = clamp(streamTurb(c.smoothTarget.z) + 0.3, 0, 1.5);
+      audio.update(dt, as);
     } catch (e) {
       if (frameErrors++ % 100 === 0) console.error(`frame update failed (${frameErrors}×)`, e);
     }
 
     // render
-    renderer.shadowMap.needsUpdate = true;
-    // one planar reflection a frame: the tarn's when it's in view up close, otherwise the creek's
-    app.water.renderReflection(scene, camera, c.smoothTarget.z, app.lake.wantsReflection(camera) ? app.shape.LAKE.y : undefined);
+    const rs = app.renderStats;
+    rs.frames++;
+    flash *= Math.exp(-dt * 6);
+    const shot = !!app.shotReq;
+    // the field guide covers the view: draw the scene behind it only every few frames, with no shadow or reflection
+    // passes (the canvas keeps showing the last frame drawn in between)
+    const folio = !!(ui.folio && ui.folio.want) && !shot;
+    if (folio && (folioSkip = (folioSkip + 1) % FOLIO_EVERY) !== 0) return;
+    if (!folio) folioSkip = 0;
+    rs.drawn++;
+    // the sun's shadow map: at once when it is out of date (the sun stepped, the snapped shadow camera moved, the map
+    // was resized) or a big caster is moving (a carried stone, the camp ghost, the trees losing or regaining their
+    // leaves as the season turns), otherwise every few frames for swaying foliage and critters
+    const sk = app.sky;
+    shadowWait++;
+    const seasonTurning = Math.abs(app.seasonTarget - U.uSeason.value) > 0.002;
+    const casterMoving = !!(app.interact.carrying || app.camp.placing) || seasonTurning;
+    if (!folio && !shot && (sk.shadowDirty || casterMoving || shadowWait >= SHADOW_EVERY)) {
+      renderer.shadowMap.needsUpdate = true;
+      sk.shadowDirty = false; shadowWait = 0; rs.shadows++;
+    }
+    // one planar reflection a frame: the tarn's when it's in view up close, otherwise the creek's. Skipped behind
+    // the book, and on a photo frame (last frame's reflection is still bound, and the readback waits on less work)
+    if (!folio && !shot) {
+      app.water.renderReflection(scene, camera, c.smoothTarget.z, app.lake.wantsReflection(camera) ? app.shape.LAKE.y : undefined);
+      rs.reflections++;
+    }
     app.water.bindFrame(app.pipeline, camera, app.sky.sun);
     sunScreen.copy(app.sky.sunDir).multiplyScalar(1000).add(camera.position).project(camera);
     const inFront = sunScreen.z < 1;
     const edge = Math.max(Math.abs(sunScreen.x), Math.abs(sunScreen.y));
     const vis = inFront ? (1 - smoothstep(0.9, 1.5, edge)) * smoothstep(-0.03, 0.08, app.sky.sunDir.y) * (1 - U.uCloud.value * 0.75) : 0;
-    flash *= Math.exp(-dt * 6);
     app.pipeline.exposure = (0.82 + U.uNight.value * 0.75) * (1 + flash * 1.5);
     const nt = U.uNight.value;
     app.pipeline.finalMat.uniforms.uTint.value.set(1 - nt * 0.22, 1 - nt * 0.1, 1 + nt * 0.18);
@@ -547,7 +613,8 @@ async function boot() {
       fu.uHighTint.value.set(1 + low * (am ? 0.045 : 0.07), 1 + low * (am ? 0.0 : -0.01), 1 - low * (am ? 0.03 : 0.1));
       fu.uShadowTint.value.set(1 - low * (am ? 0.06 : 0.04), 1 - low * 0.02, 1 + low * (am ? 0.09 : 0.08));
     }
-    app.pipeline.render(scene, overlay, camera, { sunUv: { x: sunScreen.x * 0.5 + 0.5, y: sunScreen.y * 0.5 + 0.5, vis } });
+    sunUv.x = sunScreen.x * 0.5 + 0.5; sunUv.y = sunScreen.y * 0.5 + 0.5; sunUv.vis = vis;
+    app.pipeline.render(scene, overlay, camera, renderHooks);
     // a photo was asked for: copy the canvas now, while this frame is still in the drawing buffer
     if (app.shotReq) { const done = app.shotReq; app.shotReq = null; canvas.toBlob(done, 'image/png'); }
   }
