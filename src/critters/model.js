@@ -20,6 +20,8 @@ export const band = (x, c, w) => Math.exp(-(((x - c) / w) ** 2));
 //   c             a flat colour instead
 //   cap           [start, end] rounding of the ends, as a fraction of the end radius
 //   mottle, mottleF  amplitude and frequency of a faint colour noise (fur, scales)
+//   bump(q)       optional relief: a fraction to swell the section by at that point (warts, ridges); colour(q) then
+//                 sees it as q.bump, so raised spots can be painted too
 export function loft(rings, opts = {}) {
   const rad = opts.rad || 14, sub = opts.sub || 4, n = rings.length;
   const R = (i) => rings[Math.max(0, Math.min(n - 1, i))];
@@ -65,8 +67,13 @@ export function loft(rings, opts = {}) {
       const ang = (j / rad) * Math.PI * 2, c = Math.cos(ang), s = Math.sin(ang);
       const cx = Math.sign(c) * Math.pow(Math.abs(c), e), cy = Math.sign(s) * Math.pow(Math.abs(s), e);
       const P = q.p.clone().addScaledVector(Sd, cx * q.w).addScaledVector(N, cy * (cy > 0 ? q.hu : q.hd));
+      const qq = { u: L > 0 ? q.s / L : 0, cx, cy, p: P, a: Math.atan2(c, s), bump: 0 };
+      if (opts.bump) {
+        qq.bump = opts.bump(qq);
+        if (qq.bump) P.copy(q.p).addScaledVector(Sd, cx * q.w * (1 + qq.bump)).addScaledVector(N, cy * (cy > 0 ? q.hu : q.hd) * (1 + qq.bump));
+      }
       pos.push(P.x, P.y, P.z);
-      col.push(...colorAt({ u: L > 0 ? q.s / L : 0, cx, cy, p: P, a: Math.atan2(c, s) }));
+      col.push(...colorAt(qq));
     }
   }
   for (let i = 0; i < m - 1; i++) for (let j = 0; j < rad; j++) {
