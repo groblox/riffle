@@ -237,7 +237,9 @@ const STYLES = {
   round:   { ay: [0.62, 0.85], az: [0.75, 1.0], planes: [3, 6], off: [0.8, 0.95], planeY: 0.7, round: [0.1, 0.16], lumps: [0.07, 0.03, 0.01], beds: 0, cracks: 0.45, crackVert: false, top: false },
   // the erratic: a glacial deposit, a blocky mass of granite plucked from a cliff and carried miles on the ice:
   // broad joint faces and a flat-ish weathered top, edges rounded by the ice and the ages since
-  erratic: { ay: [0.66, 0.74], az: [0.82, 0.92], planes: [12, 15], off: [0.42, 0.6], planeY: 0.8, round: [0.025, 0.035], lumps: [0.035, 0.02, 0.008], beds: 0, cracks: 1, crackVert: true, top: true },
+  // (fill: no undercuts, the flanks only ever widen downward, so wherever the slope meets it the turf runs
+  // up to its wall instead of under a dark overhang)
+  erratic: { ay: [0.66, 0.74], az: [0.82, 0.92], planes: [12, 15], off: [0.42, 0.6], planeY: 0.8, round: [0.025, 0.035], lumps: [0.035, 0.02, 0.008], beds: 0, cracks: 1, crackVert: true, top: true, fill: true },
   angular: { ay: [0.6, 0.8], az: [0.7, 0.95], planes: [5, 8], off: [0.7, 0.9], planeY: 0.6, round: [0.06, 0.09], lumps: [0.05, 0.025, 0.01], beds: 0, cracks: 0.6, crackVert: false, top: false },
   block:   { ay: [0.65, 0.95], az: [0.7, 0.95], planes: [5, 9], off: [0.62, 0.85], planeY: 0.35, round: [0.035, 0.06], lumps: [0.035, 0.02, 0.008], beds: 1, cracks: 0.6, crackVert: true, top: true },
   slab:    { ay: [0.32, 0.45], az: [0.7, 1.0], planes: [5, 8], off: [0.58, 0.82], planeY: 0.15, round: [0.05, 0.08], lumps: [0.03, 0.015, 0.006], beds: 1, cracks: 0.5, crackVert: true, top: true },
@@ -355,6 +357,7 @@ export function makeRockGeometry(seed, style, detail = 4) {
     cv[i * 3 + 1] = smoothstep(0.4, 2.6, -fine);
     cv[i * 3 + 2] = crack;
   }
+  if (STYLES[style].fill) maxH = Math.max(maxH, fillUndercuts(pos));
   // normalise: base at y = 0, top at y = 1, horizontal radius 1
   const sy = 1 / (maxY - minY), sh = 1 / maxH;
   for (let i = 0; i < N; i++) pos.setXYZ(i, pos.getX(i) * sh, (pos.getY(i) - minY) * sy, pos.getZ(i) * sh);
@@ -363,6 +366,34 @@ export function makeRockGeometry(seed, style, detail = 4) {
   g.computeBoundingSphere();
   g.userData.prof = widthProfile(g);
   return g;
+}
+
+// No undercuts: below its widest girth on each bearing, walking down the flank, a vertex is never nearer the axis
+// than the flank above it (the neighbouring bearings soften the wall), so under the girth the rock only widens or
+// drops straight, and a slope meeting it there meets its wall, not the shadowed ground under an overhang. The top
+// and the shoulders above the girth are left as they are. Returns the largest horizontal radius afterwards.
+function fillUndercuts(pos) {
+  const N = pos.count, B = Math.max(24, Math.min(96, Math.round(Math.sqrt(N) * 1.2)));
+  const bin = new Int32Array(N), girthH = new Float32Array(B), girthY = new Float32Array(B).fill(Infinity);
+  for (let i = 0; i < N; i++) {
+    const x = pos.getX(i), z = pos.getZ(i), h = Math.hypot(x, z);
+    const b = bin[i] = Math.floor(((Math.atan2(z, x) + Math.PI) / (2 * Math.PI)) * B) % B;
+    if (h > girthH[b]) { girthH[b] = h; girthY[b] = pos.getY(i); }
+  }
+  const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => pos.getY(b) - pos.getY(a));
+  const run = new Float32Array(B);
+  let maxH = 0;
+  for (const i of order) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), h = Math.hypot(x, z), b = bin[i];
+    let hh = h;
+    if (y < girthY[b] && h > 1e-4) {
+      const lim = Math.max(run[b], run[(b + 1) % B] * 0.985, run[(b + B - 1) % B] * 0.985);
+      if (h < lim) { const s = lim / h; pos.setX(i, x * s); pos.setZ(i, z * s); hh = lim; }
+    }
+    if (hh > run[b]) run[b] = hh;
+    if (hh > maxH) maxH = hh;
+  }
+  return maxH;
 }
 
 // ---- width-by-height profile (how wide the rock is where the water cuts it) ----

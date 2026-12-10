@@ -314,54 +314,127 @@ export function rockWaterRadius(rk) {
 }
 
 // ---- world-space top height field of a rock in its current pose (for stacking & perching) ----
-const TF = 14;
+// The hull's triangles are rasterised from above, so every cell holds the true height of the surface over its
+// centre (binning only the hull's vertices left the middle of a domed top empty, or filled it from the low rim,
+// and a lizard set on the "top" sat inside the stone). Cells are about 0.3 m, 14 to 64 across a rock.
+const TF = 14, TF_MAX = 64, TF_CELL = 0.3;
 const _v = new THREE.Vector3(), _o = new THREE.Vector3();
+let _hullW = new Float32Array(0);
 function buildTopField(rk) {
-  const P = rk.hull, m = rk.matrix;
+  const P = rk.hull, I = rk.hullIndex, e = rk.matrix.elements;
   const R = Math.max(rk.r, rk.r * rk.zs) * 1.08 + 0.05;
-  const top = new Float32Array(TF * TF).fill(-Infinity);
-  const x0 = rk.cx - R, z0 = rk.cz - R, cell = (2 * R) / TF;
+  const n = Math.max(TF, Math.min(TF_MAX, Math.ceil((2 * R) / TF_CELL)));
+  const top = new Float32Array(n * n).fill(-Infinity);
+  const x0 = rk.cx - R, z0 = rk.cz - R, cell = (2 * R) / n;
+  if (_hullW.length < P.length) _hullW = new Float32Array(P.length);
+  const W = _hullW;
   for (let i = 0; i < P.length; i += 3) {
-    _v.set(P[i], P[i + 1], P[i + 2]).applyMatrix4(m);
-    const gx = Math.floor((_v.x - x0) / cell), gz = Math.floor((_v.z - z0) / cell);
-    if (gx < 0 || gz < 0 || gx >= TF || gz >= TF) continue;
-    const k = gz * TF + gx;
-    if (_v.y > top[k]) top[k] = _v.y;
+    const x = P[i], y = P[i + 1], z = P[i + 2];
+    const wx = W[i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+    const wy = W[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+    const wz = W[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    // the vertices themselves too, for slivers too thin to cover a cell centre
+    const gx = Math.floor((wx - x0) / cell), gz = Math.floor((wz - z0) / cell);
+    if (gx < 0 || gz < 0 || gx >= n || gz >= n) continue;
+    const k = gz * n + gx;
+    if (wy > top[k]) top[k] = wy;
+  }
+  if (I) for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const ax = W[a], ay = W[a + 1], az = W[a + 2], bx = W[b], by = W[b + 1], bz = W[b + 2], qx = W[c], qy = W[c + 1], qz = W[c + 2];
+    const d = (bz - qz) * (ax - qx) + (qx - bx) * (az - qz);
+    if (Math.abs(d) < 1e-12) continue; // seen edge-on from above: a wall, the vertices cover it
+    const i0 = Math.max(0, Math.ceil((Math.min(ax, bx, qx) - x0) / cell - 0.5)), i1 = Math.min(n - 1, Math.floor((Math.max(ax, bx, qx) - x0) / cell - 0.5));
+    const j0 = Math.max(0, Math.ceil((Math.min(az, bz, qz) - z0) / cell - 0.5)), j1 = Math.min(n - 1, Math.floor((Math.max(az, bz, qz) - z0) / cell - 0.5));
+    for (let j = j0; j <= j1; j++) {
+      const pz = z0 + (j + 0.5) * cell - qz;
+      for (let i = i0; i <= i1; i++) {
+        const px = x0 + (i + 0.5) * cell - qx;
+        const l1 = ((bz - qz) * px + (qx - bx) * pz) / d, l2 = ((qz - az) * px + (ax - qx) * pz) / d, l3 = 1 - l1 - l2;
+        if (l1 < -1e-5 || l2 < -1e-5 || l3 < -1e-5) continue;
+        const y = l1 * ay + l2 * by + l3 * qy, k = j * n + i;
+        if (y > top[k]) top[k] = y;
+      }
+    }
   }
   for (let it = 0; it < 2; it++) {
     const src = top.slice();
-    for (let z = 0; z < TF; z++) for (let x = 0; x < TF; x++) {
-      if (src[z * TF + x] > -Infinity) continue;
+    for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) {
+      if (src[z * n + x] > -Infinity) continue;
       let s = 0, c = 0;
       for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
         const xx = x + i, zz = z + j;
-        if (xx < 0 || zz < 0 || xx >= TF || zz >= TF) continue;
-        const t = src[zz * TF + xx];
+        if (xx < 0 || zz < 0 || xx >= n || zz >= n) continue;
+        const t = src[zz * n + xx];
         if (t > -Infinity) { s += t; c++; }
       }
-      if (c >= 5) top[z * TF + x] = s / c; // only holes surrounded by rock, not the outline
+      if (c >= 5) top[z * n + x] = s / c; // only holes surrounded by rock, not the outline
     }
   }
-  rk.tf = { top, x0, z0, cell };
+  rk.tf = { top, x0, z0, cell, n };
 }
 // world y of a rock's upper surface at x, z (-Infinity off the rock)
 export function rockTopAt(rk, x, z) {
   if (!rk.hull) return rk.y + rk.h;
   if (!rk.tf) buildTopField(rk);
-  const { top, x0, z0, cell } = rk.tf;
+  const { top, x0, z0, cell, n } = rk.tf;
   const fx = (x - x0) / cell - 0.5, fz = (z - z0) / cell - 0.5;
   const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j;
-  let s = 0, w = 0, mx = -Infinity;
+  let s = 0, w = 0;
   for (let b = 0; b <= 1; b++) for (let a = 0; a <= 1; a++) {
     const xx = i + a, zz = j + b;
-    if (xx < 0 || zz < 0 || xx >= TF || zz >= TF) continue;
-    const t = top[zz * TF + xx];
+    if (xx < 0 || zz < 0 || xx >= n || zz >= n) continue;
+    const t = top[zz * n + xx];
     if (t === -Infinity) continue;
     const ww = (a ? tx : 1 - tx) * (b ? tz : 1 - tz);
-    s += t * ww; w += ww; mx = Math.max(mx, t);
+    s += t * ww; w += ww;
   }
   return w > 0.25 ? s / w : -Infinity;
 }
+
+// ---- spatial batches: each variant's instances split into compact clusters (k-d: halve the longest side at the
+// median) so every InstancedMesh has a tight bounding sphere and frustum culling drops what is out of view ----
+const CL_MIN = 24, CL_EXT = 120;
+function kdClusters(items, out = []) {
+  if (items.length >= CL_MIN * 2) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const it of items) { if (it.x < x0) x0 = it.x; if (it.x > x1) x1 = it.x; if (it.z < z0) z0 = it.z; if (it.z > z1) z1 = it.z; }
+    if (Math.max(x1 - x0, z1 - z0) > CL_EXT) {
+      const byX = x1 - x0 >= z1 - z0;
+      items.sort(byX ? (a, b) => a.x - b.x : (a, b) => a.z - b.z);
+      const m = items.length >> 1;
+      kdClusters(items.slice(0, m), out);
+      kdClusters(items.slice(m), out);
+      return out;
+    }
+  }
+  out.push(items);
+  return out;
+}
+// a geometry sharing another's vertex buffers (uploaded once), free to carry its own instanced attributes
+function shareGeometry(base) {
+  const g = new THREE.BufferGeometry();
+  g.setIndex(base.index);
+  for (const k in base.attributes) g.setAttribute(k, base.attributes[k]);
+  if (!base.boundingSphere) base.computeBoundingSphere();
+  g.boundingSphere = base.boundingSphere.clone();
+  g.userData = base.userData;
+  return g;
+}
+// wobbling stones tip a few centimetres about their base: the culling spheres allow for it
+const CULL_PAD = 0.3;
+// pebbles: grid chunks, each dropped beyond a distance (an LOD), and left out of the creek's reflection on Low
+const PEB_CH = 56, PEB_FAR = 60, PEB_FAR_LOW = 45;
+
+// ---- contact map: 2048² over the near terrain ----
+const CN = 2048, CCELL = (2 * WORLD) / CN;
+// three r186 uploads a DataTexture's update ranges row by row, counting them in RGBA components (componentStride 4)
+// whatever the format, so the ranges for this one-byte red texture are given x4. Any other revision: full uploads.
+const PARTIAL_UPLOAD = THREE.REVISION === '186';
+
+// scratch for the per-frame paths (no allocation while a stone flies or wobbles)
+const _q = new THREE.Quaternion(), _tilt = new THREE.Vector3(), _ax = new THREE.Vector3();
+const _wm = new THREE.Matrix4(), _wr = new THREE.Matrix4(), _wt = new THREE.Matrix4();
 
 const CARRY_R = 0.62;
 const up = new THREE.Vector3(0, 1, 0);
@@ -407,44 +480,49 @@ export class Rocks {
       rk.variant = k; rk.index = buckets[k].length;
       rk.prof = variants[k].geo.userData.prof;
       // the coarsest tessellation of the same shape serves as the collision hull
-      rk.hull = variants[vi * LODS.length + 2].geo.attributes.position.array;
+      const hull = variants[vi * LODS.length + 2].geo;
+      rk.hull = hull.attributes.position.array;
+      rk.hullIndex = hull.index ? hull.index.array : null;
       buckets[k].push(rk);
     }
+    // per-rock pose and instance data, drawn from the rng in the same order as ever (the same stones, the same
+    // looks); then each variant's rocks are batched by place, not one InstancedMesh across the whole map
     this.meshes = [];
     variants.forEach((v, vi) => {
       const list = buckets[vi];
       if (!list.length) return;
-      const im = new THREE.InstancedMesh(v.geo, this.material, list.length);
-      const aRock = new Float32Array(list.length * 4);
-      const aCol = new Float32Array(list.length * 4);
-      const aB = new Float32Array(list.length * 2);
-      list.forEach((rk, i) => {
+      const items = list.map((rk) => {
         rk.q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rng.range(-0.08, 0.08), rk.rot, rng.range(-0.08, 0.08)));
         rk.zs = rk.zs ?? rng.range(0.8, 1.1);
         rk.s = new THREE.Vector3(rk.r, rk.h, rk.r * rk.zs);
-        rk.mesh = im;
         rk.matrix = new THREE.Matrix4().compose(new THREE.Vector3(rk.x, rk.y, rk.z), rk.q, rk.s);
         rk.baseMatrix = rk.matrix.clone();
-        im.setMatrixAt(i, rk.matrix);
         this.syncDerived(rk);
-        aRock[i * 4] = rk.moss; aRock[i * 4 + 1] = rng.next(); aRock[i * 4 + 2] = rk.kind; aRock[i * 4 + 3] = rng.next();
+        const a = [rk.moss, rng.next(), rk.kind, rng.next()];
         const tb = rng.range(0.82, 1.05);
         const tint = rk.tint ? rk.tint.map((v) => v * tb) : rk.kind === 0 ? [tb * rng.range(0.95, 1.05), tb * rng.range(0.93, 1.0), tb * rng.range(0.9, 1.0)] : [tb * rng.range(0.97, 1.04), tb, tb * rng.range(0.95, 1.02)];
-        aCol[i * 4] = tint[0]; aCol[i * 4 + 1] = tint[1]; aCol[i * 4 + 2] = tint[2]; aCol[i * 4 + 3] = groundAt(rk.x, rk.z);
         // how deep it sits in the soil (the dirty band stays on the stone when it's lifted)
         const gy = groundAt(rk.x, rk.z);
-        aB[i * 2] = rk.stream ? 0 : clamp((gy - rk.y) / rk.h + 0.06, 0, 0.6); aB[i * 2 + 1] = 0;
+        return { rk, x: rk.x, z: rk.z, a, c: [tint[0], tint[1], tint[2], gy], b: [rk.stream ? 0 : clamp((gy - rk.y) / rk.h + 0.06, 0, 0.6), 0] };
       });
-      v.geo = v.geo.clone();
-      im.geometry = v.geo;
-      v.geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
-      v.geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
-      v.geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
-      im.castShadow = true; im.receiveShadow = true;
-      im.computeBoundingSphere();
-      im.frustumCulled = false;
-      scene.add(im);
-      this.meshes.push(im);
+      for (const C of kdClusters(items)) {
+        const geo = shareGeometry(v.geo);
+        const im = new THREE.InstancedMesh(geo, this.material, C.length);
+        const aRock = new Float32Array(C.length * 4), aCol = new Float32Array(C.length * 4), aB = new Float32Array(C.length * 2);
+        C.forEach((it, i) => {
+          it.rk.mesh = im; it.rk.index = i;
+          im.setMatrixAt(i, it.rk.matrix);
+          aRock.set(it.a, i * 4); aCol.set(it.c, i * 4); aB.set(it.b, i * 2);
+        });
+        geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
+        geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
+        geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
+        im.castShadow = true; im.receiveShadow = true;
+        this.refit(im);
+        im.frustumCulled = true;
+        scene.add(im);
+        this.meshes.push(im);
+      }
     });
     this.buildGrid();
     this.bakeContact();
@@ -464,6 +542,24 @@ export class Rocks {
     rk.radius = Math.max(rk.r, rk.h) * 1.05;
     rk.tf = null;
     if (rk.pick) { rk.pick.x = c.x; rk.pick.y = c.y; rk.pick.z = c.z; }
+  }
+
+  // ---- culling bounds: a batch holding a stone in the hand or in the air draws regardless; when the stone comes
+  // to rest the batch's sphere is fitted again around wherever it now lies ----
+  refit(im) {
+    im.computeBoundingSphere();
+    im.boundingSphere.radius += CULL_PAD;
+  }
+  pin(rk) {
+    const im = rk.mesh;
+    im.userData.pins = (im.userData.pins || 0) + 1;
+    im.frustumCulled = false;
+  }
+  unpin(rk) {
+    const im = rk.mesh;
+    im.userData.pins = Math.max(0, (im.userData.pins || 0) - 1);
+    this.refit(im);
+    if (!im.userData.pins) im.frustumCulled = true;
   }
 
   buildGrid() {
@@ -556,6 +652,7 @@ export class Rocks {
       this.bodies.push(b);
       this.gridRemove(rk);
       rk.moving = true;
+      this.pin(rk);
       // wobbling rocks snap back to their pose first
       const wi = this.wobbles.findIndex((w) => w.rk === rk);
       if (wi >= 0) { this.wobbles.splice(wi, 1); rk.mesh.setMatrixAt(rk.index, rk.baseMatrix); }
@@ -583,7 +680,7 @@ export class Rocks {
     const sp = b.v.length();
     if (sp > 8) b.v.multiplyScalar(8 / sp);
     // a flick sets it tumbling
-    b.w.set(b.v.z, 0, -b.v.x).multiplyScalar(1.4).add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(1.5));
+    b.w.set(b.v.z, 0, -b.v.x).multiplyScalar(1.4).add(_ax.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(1.5));
     b.bounces = 0;
   }
   // turn a stone over: it rolls away from the viewer, showing its underside and what lived beneath
@@ -601,6 +698,9 @@ export class Rocks {
   }
 
   update(dt) {
+    // (the app's quality setting, read off its debug handle: rocks.js has no other line to it)
+    const qual = globalThis.__riffle?.quality;
+    if (qual) this.setPebbleQuality(qual.name === 'Low');
     this.updateWobbles(dt);
     for (let i = this.bodies.length - 1; i >= 0; i--) if (this.stepBody(this.bodies[i], dt)) this.bodies.splice(i, 1);
     if (this.drying.size) for (const rk of this.drying) {
@@ -615,14 +715,14 @@ export class Rocks {
   stepBody(b, dt) {
     const rk = b.rk;
     b.t += dt;
-    const q = new THREE.Quaternion();
+    const q = _q.identity();
     if (b.mode === 'held') {
       // critically damped spring toward the hold point, with a little swing
       const k = 70, c = 2 * Math.sqrt(k);
       const ax = (b.hold.x - b.C.x) * k - b.v.x * c, ay = (b.hold.y - b.C.y) * k - b.v.y * c, az = (b.hold.z - b.C.z) * k - b.v.z * c;
       b.v.x += ax * dt; b.v.y += ay * dt; b.v.z += az * dt;
       b.C.addScaledVector(b.v, dt);
-      const tilt = new THREE.Vector3(b.v.z, 0, -b.v.x);
+      const tilt = _tilt.set(b.v.z, 0, -b.v.x);
       const ang = Math.min(tilt.length() * 0.07, 0.4);
       if (ang > 1e-4) q.setFromAxisAngle(tilt.normalize(), ang);
       q.multiply(b.baseQ);
@@ -713,64 +813,109 @@ export class Rocks {
     rk.stream = isWater(rk.x, rk.z) && rk.y < wl - 0.02;
     this.setAttr(rk, 'aRockColor', 3, groundAt(rk.x, rk.z));
     this.gridAdd(rk);
-    this.bakeContact();
+    this.unpin(rk);
+    // only the ground under where it lay and where it now lies is re-shaded
+    rk.cstamp = null;
+    this.rebakeContact(rk);
     if (this.onMoved) this.onMoved(rk, b.from);
   }
 
   // ---- contact occlusion: a soft dark footprint on the ground around every resting rock ----
+  // The whole map is baked once at load. A stone that moves re-shades only the texels of its old and new
+  // footprints (and of every rock whose footprint reaches into them) and uploads only those rows.
   bakeContact() {
-    const N = 2048, cell = (2 * WORLD) / N;
+    const N = CN;
     if (!this.contact) {
       this.contact = new Uint8Array(N * N);
       const t = new THREE.DataTexture(this.contact, N, N, THREE.RedFormat, THREE.UnsignedByteType);
       t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter;
       t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+      // a partial upload is only good once the whole texture is on the GPU
+      t.onUpdate = () => { this._contactLive = true; this._contactFull = false; };
       this.contactTex = U.uContact.value = t;
     }
     const D = this.contact;
     D.fill(0);
-    const m = rk => rk.matrix.elements;
-    for (const rk of this.rocks) {
-      if (rk.moving) continue;
-      const e = m(rk);
-      const g = groundAt(rk.cx, rk.cz);
-      const above = rk.y + rk.h - g;
-      if (above < 0.03) continue;
-      // footprint: the rock's width where it meets the ground, in its own (stretched, rotated) frame
-      const frac = clamp((g - rk.y) / rk.h, 0, 0.95);
-      const fw = rk.prof ? rk.prof[Math.min(PROF_N - 1, Math.floor(frac * PROF_N))] : 0.9;
-      const ax = e[0], az = e[2], bx = e[8], bz = e[10];
-      const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
-      const Rf = Math.max(0.3, fw), spread = (0.4 + 0.6 * Math.min(above, 2)) / rk.r;
-      const str = clamp(0.45 + above * 0.4, 0.45, 0.92) * 255;
-      // a big rock bedded in a slope meets the ground along a line no round footprint fits (the erratic shows
-      // only its crown on the uphill side): trace where its top actually meets the ground instead
-      if (rk.r > 2 && rk.hull) { this.bakeContactBig(rk, D, N, cell, str, spread * rk.r); continue; }
-      const ext = (Rf + spread) * Math.max(rk.r, rk.r * rk.zs);
-      const i0 = Math.max(0, Math.floor((rk.cx - ext + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((rk.cx + ext + WORLD) / cell));
-      const j0 = Math.max(0, Math.floor((rk.cz - ext + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((rk.cz + ext + WORLD) / cell));
-      for (let j = j0; j <= j1; j++) {
-        const dz = -WORLD + (j + 0.5) * cell - rk.cz;
-        for (let i = i0; i <= i1; i++) {
-          const dx = -WORLD + (i + 0.5) * cell - rk.cx;
-          const lx = (dx * ax + dz * az) / (la * la), lz = (dx * bx + dz * bz) / (lb * lb);
-          const d = Math.hypot(lx, lz);
-          const f = 1 - smoothstep(Rf * 0.92, Rf + spread, d);
-          const o = str * f * Math.sqrt(f);
-          const k = j * N + i;
-          if (o > D[k]) D[k] = o;
-        }
-      }
-    }
+    for (const rk of this.rocks) rk.cbox = rk.moving ? null : this.stampContact(rk, D, 0, N - 1, 0, N - 1);
+    this._contactFull = true;
+    this.contactTex.clearUpdateRanges();
     this.contactTex.needsUpdate = true;
   }
+  // re-shade around a rock that has come to rest: clear the box covering its last footprint and its new one,
+  // stamp every resting rock that reaches into that box (clipped to it), upload the box's rows
+  rebakeContact(rk) {
+    const N = CN, D = this.contact, old = rk.cbox;
+    if (!D) return this.bakeContact();
+    const nb = rk.moving ? null : this.stampContact(rk, D, 1, 0, 1, 0); // (an empty clip: just measure the box)
+    rk.cbox = nb;
+    if (!old && !nb) return;
+    const i0 = Math.min(old ? old[0] : N, nb ? nb[0] : N), i1 = Math.max(old ? old[1] : -1, nb ? nb[1] : -1);
+    const j0 = Math.min(old ? old[2] : N, nb ? nb[2] : N), j1 = Math.max(old ? old[3] : -1, nb ? nb[3] : -1);
+    for (let j = j0; j <= j1; j++) D.fill(0, j * N + i0, j * N + i1 + 1);
+    for (const r of this.rocks) {
+      const b = r.cbox;
+      if (r.moving || !b || b[1] < i0 || b[0] > i1 || b[3] < j0 || b[2] > j1) continue;
+      this.stampContact(r, D, i0, i1, j0, j1);
+    }
+    const t = this.contactTex;
+    if (PARTIAL_UPLOAD && this._contactLive && !this._contactFull) {
+      for (let j = j0; j <= j1; j++) t.addUpdateRange((j * N + i0) * 4, (i1 - i0 + 1) * 4);
+    } else t.clearUpdateRanges();
+    t.needsUpdate = true;
+  }
+  // stamp one rock's footprint into D, only inside texels [r0..r1] x [q0..q1]; returns the footprint's whole texel
+  // box [i0, i1, j0, j1], or null for a rock that leaves no mark
+  stampContact(rk, D, r0, r1, q0, q1) {
+    const N = CN, cell = CCELL;
+    const e = rk.matrix.elements;
+    const g = groundAt(rk.cx, rk.cz);
+    const above = rk.y + rk.h - g;
+    if (above < 0.03) return null;
+    // footprint: the rock's width where it meets the ground, in its own (stretched, rotated) frame
+    const frac = clamp((g - rk.y) / rk.h, 0, 0.95);
+    const fw = rk.prof ? rk.prof[Math.min(PROF_N - 1, Math.floor(frac * PROF_N))] : 0.9;
+    const ax = e[0], az = e[2], bx = e[8], bz = e[10];
+    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+    const Rf = Math.max(0.3, fw), spread = (0.4 + 0.6 * Math.min(above, 2)) / rk.r;
+    const str = clamp(0.45 + above * 0.4, 0.45, 0.92) * 255;
+    // a big rock bedded in a slope meets the ground along a line no round footprint fits (the erratic shows
+    // only its crown on the uphill side): trace where its top actually meets the ground instead. Those never
+    // move, so their stamp is kept and only blended in again.
+    if (rk.r > 2 && rk.hull) {
+      const s = rk.cstamp || (rk.cstamp = this.bakeContactBig(rk, N, cell, str, spread * rk.r));
+      const ja = Math.max(s.j0, q0), jb = Math.min(s.j0 + s.h - 1, q1), ia = Math.max(s.i0, r0), ib = Math.min(s.i0 + s.w - 1, r1);
+      for (let j = ja; j <= jb; j++) for (let i = ia; i <= ib; i++) {
+        const o = s.data[(j - s.j0) * s.w + i - s.i0], k = j * N + i;
+        if (o > D[k]) D[k] = o;
+      }
+      return [s.i0, s.i0 + s.w - 1, s.j0, s.j0 + s.h - 1];
+    }
+    const ext = (Rf + spread) * Math.max(rk.r, rk.r * rk.zs);
+    const i0 = Math.max(0, Math.floor((rk.cx - ext + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((rk.cx + ext + WORLD) / cell));
+    const j0 = Math.max(0, Math.floor((rk.cz - ext + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((rk.cz + ext + WORLD) / cell));
+    const ia = Math.max(i0, r0), ib = Math.min(i1, r1), ja = Math.max(j0, q0), jb = Math.min(j1, q1);
+    for (let j = ja; j <= jb; j++) {
+      const dz = -WORLD + (j + 0.5) * cell - rk.cz;
+      for (let i = ia; i <= ib; i++) {
+        const dx = -WORLD + (i + 0.5) * cell - rk.cx;
+        const lx = (dx * ax + dz * az) / (la * la), lz = (dx * bx + dz * bz) / (lb * lb);
+        const d = Math.hypot(lx, lz);
+        const f = 1 - smoothstep(Rf * 0.92, Rf + spread, d);
+        const o = str * f * Math.sqrt(f);
+        const k = j * N + i;
+        if (o > D[k]) D[k] = o;
+      }
+    }
+    return i0 > i1 || j0 > j1 ? null : [i0, i1, j0, j1];
+  }
   // contact shade for a big rock: mark the texels its top stands above the ground, then darken outward from
-  // that true outline (chamfer distance) over `spreadM` metres
-  bakeContactBig(rk, D, N, cell, str, spreadM) {
+  // that true outline (chamfer distance) over `spreadM` metres. Returns the stamp over its own texel box.
+  bakeContactBig(rk, N, cell, str, spreadM) {
     const ext = rk.r * Math.max(1, rk.zs || 1) * 1.2 + spreadM + 1;
     const i0 = Math.max(0, Math.floor((rk.cx - ext + WORLD) / cell)), i1 = Math.min(N - 1, Math.ceil((rk.cx + ext + WORLD) / cell));
     const j0 = Math.max(0, Math.floor((rk.cz - ext + WORLD) / cell)), j1 = Math.min(N - 1, Math.ceil((rk.cz + ext + WORLD) / cell));
-    const w = i1 - i0 + 1, h = j1 - j0 + 1, dist = new Float32Array(w * h), BIG = 1e6;
+    const w = Math.max(0, i1 - i0 + 1), h = Math.max(0, j1 - j0 + 1), dist = new Float32Array(w * h), BIG = 1e6;
+    const data = new Uint8Array(w * h);
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const x = -WORLD + (i0 + i + 0.5) * cell, z = -WORLD + (j0 + j + 0.5) * cell;
       dist[j * w + i] = rockTopAt(rk, x, z) > groundAt(x, z) + 0.02 ? 0 : BIG;
@@ -791,9 +936,10 @@ export class Rocks {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const dm = dist[j * w + i] * cell;
       if (dm >= spreadM) continue;
-      const f = 1 - smoothstep(0, spreadM, dm), o = str * f * Math.sqrt(f), k = (j0 + j) * N + i0 + i;
-      if (o > D[k]) D[k] = o;
+      const f = 1 - smoothstep(0, spreadM, dm);
+      data[j * w + i] = str * f * Math.sqrt(f);
     }
+    return { i0, j0, w, h, data };
   }
 
   // ---- little nudges for rocks too big to lift ----
@@ -804,16 +950,15 @@ export class Rocks {
   get wobbles() { return this._wobbles || (this._wobbles = []); }
   updateWobbles(dt) {
     if (!this.wobbles.length) return;
-    const m = new THREE.Matrix4(), r = new THREE.Matrix4(), t1 = new THREE.Matrix4(), t2 = new THREE.Matrix4();
+    const m = _wm, r = _wr, t = _wt;
     for (let i = this.wobbles.length - 1; i >= 0; i--) {
       const w = this.wobbles[i];
       w.t += dt;
       const a = Math.sin(w.t * 18) * Math.exp(-w.t * 4) * 0.07 * Math.min(1, 1.2 / w.rk.r);
-      const pivot = new THREE.Vector3(w.rk.x, w.rk.y, w.rk.z);
-      t1.makeTranslation(-pivot.x, -pivot.y, -pivot.z);
-      r.makeRotationAxis(new THREE.Vector3(Math.cos(w.rk.rot), 0, Math.sin(w.rk.rot)), a);
-      t2.makeTranslation(pivot.x, pivot.y, pivot.z);
-      m.copy(t2).multiply(r).multiply(t1).multiply(w.rk.baseMatrix);
+      // rock about its base: T(pivot) R T(-pivot) base
+      const px = w.rk.x, py = w.rk.y, pz = w.rk.z;
+      r.makeRotationAxis(_ax.set(Math.cos(w.rk.rot), 0, Math.sin(w.rk.rot)), a);
+      m.makeTranslation(px, py, pz).multiply(r).multiply(t.makeTranslation(-px, -py, -pz)).multiply(w.rk.baseMatrix);
       w.rk.mesh.setMatrixAt(w.rk.index, m);
       w.rk.mesh.instanceMatrix.needsUpdate = true;
       if (w.t > 1.5) { w.rk.mesh.setMatrixAt(w.rk.index, w.rk.baseMatrix); this.wobbles.splice(i, 1); }
@@ -848,27 +993,63 @@ export class Rocks {
     }
     const parts = [[], [], []];
     for (const pb of list) parts[pb.kind === 0 ? (rng.chance(0.6) ? 2 : 1) : (rng.chance(0.75) ? 0 : 1)].push(pb);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+    const q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), eu = new THREE.Euler();
+    // poses drawn in the same order as ever, then the pebbles go into grid chunks: each chunk an LOD that drops
+    // them beyond PEB_FAR, every batch with a tight bounding sphere for frustum culling
+    const chunks = new Map();
     parts.forEach((L, gi) => {
-      if (!L.length) return;
-      const geo = geos[gi];
-      const im = new THREE.InstancedMesh(geo, this.material, L.length);
-      const aRock = new Float32Array(L.length * 4), aCol = new Float32Array(L.length * 4), aB = new Float32Array(L.length * 2);
-      L.forEach((pb, i) => {
-        q.setFromEuler(new THREE.Euler(rng.range(-0.25, 0.25), rng.range(0, 6.28), rng.range(-0.25, 0.25)));
+      L.forEach((pb) => {
+        q.setFromEuler(eu.set(rng.range(-0.25, 0.25), rng.range(0, 6.28), rng.range(-0.25, 0.25)));
         const h = pb.r * rng.range(0.45, 0.8);
         sc.set(pb.r, h, pb.r * rng.range(0.7, 1.1));
         p.set(pb.x, pb.g - h * 0.3, pb.z);
-        m4.compose(p, q, sc); im.setMatrixAt(i, m4);
-        aRock[i * 4] = 0; aRock[i * 4 + 1] = rng.next(); aRock[i * 4 + 2] = pb.kind; aRock[i * 4 + 3] = rng.next();
+        pb.m = new THREE.Matrix4().compose(p, q, sc);
+        pb.a = [0, rng.next(), pb.kind, rng.next()];
         const t = rng.range(0.75, 1.2);
-        aCol[i * 4] = t * rng.range(0.9, 1.1); aCol[i * 4 + 1] = t; aCol[i * 4 + 2] = t * rng.range(0.9, 1.05); aCol[i * 4 + 3] = pb.g - h * 0.1;
+        pb.c = [t * rng.range(0.9, 1.1), t, t * rng.range(0.9, 1.05), pb.g - h * 0.1];
+        const ix = Math.floor(pb.x / PEB_CH), iz = Math.floor(pb.z / PEB_CH), key = `${ix},${iz}`;
+        let c = chunks.get(key);
+        if (!c) chunks.set(key, (c = { cx: (ix + 0.5) * PEB_CH, cz: (iz + 0.5) * PEB_CH, gy: 0, n: 0, parts: [[], [], []] }));
+        c.parts[gi].push(pb); c.gy += pb.g; c.n++;
       });
-      geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
-      geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
-      geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
-      im.receiveShadow = true; im.castShadow = false; im.frustumCulled = false;
-      scene.add(im);
     });
+    this.pebbleLods = [];
+    this.pebbleMeshes = [];
+    for (const c of chunks.values()) {
+      const lod = new THREE.LOD(), cy = c.gy / c.n;
+      lod.position.set(c.cx, cy, c.cz);
+      const grp = new THREE.Group();
+      grp.position.set(-c.cx, -cy, -c.cz); // instance matrices stay in world space
+      c.parts.forEach((L, gi) => {
+        if (!L.length) return;
+        const geo = shareGeometry(geos[gi]);
+        const im = new THREE.InstancedMesh(geo, this.material, L.length);
+        const aRock = new Float32Array(L.length * 4), aCol = new Float32Array(L.length * 4), aB = new Float32Array(L.length * 2);
+        L.forEach((pb, i) => { im.setMatrixAt(i, pb.m); aRock.set(pb.a, i * 4); aCol.set(pb.c, i * 4); });
+        geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
+        geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
+        geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
+        im.receiveShadow = true; im.castShadow = false;
+        im.computeBoundingSphere();
+        im.frustumCulled = true;
+        im.userData.pebble = true;
+        grp.add(im);
+        this.pebbleMeshes.push(im);
+      });
+      lod.addLevel(grp, 0);
+      lod.addLevel(new THREE.Object3D(), PEB_FAR);
+      scene.add(lod);
+      this.pebbleLods.push(lod);
+    }
+    for (const pb of list) { pb.m = pb.a = pb.c = null; }
+    this.setPebbleQuality(false);
+  }
+  // Low: pebbles stop sooner and stay out of the creek's reflection (they never cast shadows)
+  setPebbleQuality(low) {
+    if (this._pebLow === low) return;
+    this._pebLow = low;
+    for (const lod of this.pebbleLods) lod.levels[1].distance = low ? PEB_FAR_LOW : PEB_FAR;
+    // layer 1 is drawn by the main camera only, not by the reflection camera (as the grass)
+    for (const im of this.pebbleMeshes) im.layers.set(low ? 1 : 0);
   }
 }
