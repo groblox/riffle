@@ -200,3 +200,31 @@ export function angleDiff(cur, target) {
 export function limb(pts, radii, opts = {}) {
   return loft(pts.map((p, i) => ({ p, w: radii[i] * (opts.flat ? 1.0 : 1), h: radii[i] * (opts.flat || 1) })), { rad: Math.max(10, opts.rad || 10), sub: opts.sub || 5, side: opts.side, c: opts.c, color: opts.color, cap: opts.cap || [0.8, 0.8], mottle: opts.mottle, mottleF: opts.mottleF });
 }
+
+// ---- legs on their own pivots (TR-123) ----
+// A part re-centred on its joint, for the right side (+x) and mirrored for the left: [{ geo, pivot, side }, ...].
+// Put each in a Group at `pivot` (a child of the body's frame) and rotate the group; the static body is built
+// without them, so a later LOD pass can merge the body into one geometry and keep these pivots animated.
+export function pivotPair(geo, pivot) {
+  const g = geo.clone().translate(-pivot[0], -pivot[1], -pivot[2]);
+  return [{ geo: g, pivot: [pivot[0], pivot[1], pivot[2]], side: 1 }, { geo: mirrorX(g), pivot: [-pivot[0], pivot[1], pivot[2]], side: -1 }];
+}
+// a leg (see limb) hinged at its first joint, the hip or shoulder, on both sides
+export function legPair(pts, radii, opts = {}) { return pivotPair(limb(pts, radii, opts), pts[0]); }
+
+// Swing leg pivots through a gait. Each pivot's userData.gait = { off, axis, k, side, lift, liftAxis }:
+//   off    phase offset of this leg (radians; the gait's footfall pattern)
+//   axis   'x' swings fore and aft under the body (a rodent, a deer); 'y' sweeps the foot fore and aft out at the
+//          side (a lizard's sprawl), signed by side so both sides step the same way
+//   k      amplitude for this leg (radians at amp = 1)
+//   lift, liftAxis  raise the foot while it swings forward (the half of the cycle the foot is off the ground)
+// phase: the gait's phase, advanced by the distance travelled (2 pi per stride) so the feet keep pace with the
+// ground instead of skating; amp: 0 at rest (the legs settle to their built pose) to 1 at full stride.
+export function swingLegs(pivots, phase, amp) {
+  for (const p of pivots) {
+    const g = p.userData.gait, ph = phase + g.off, s = g.axis === 'y' ? g.side || 1 : 1;
+    p.rotation[g.axis] = Math.cos(ph) * g.k * amp * s;
+    // cos(ph) falls while sin(ph) > 0: that half of the cycle the foot comes forward, in the air
+    if (g.lift) p.rotation[g.liftAxis || 'z'] = Math.max(0, Math.sin(ph)) * g.lift * amp * (g.side || 1);
+  }
+}
