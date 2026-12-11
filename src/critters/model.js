@@ -2,6 +2,7 @@
 // painted skin instead of a cluster of beads. The results go through kit.js build() like any other part.
 import * as THREE from 'three';
 import { Simplex } from '../noise.js';
+import { detail } from './kit.js';
 
 const noiseK = new Simplex(9091);
 const cr = (a, b, c, d, t) => { const t2 = t * t, t3 = t2 * t; return 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3); };
@@ -22,8 +23,11 @@ export const band = (x, c, w) => Math.exp(-(((x - c) / w) ** 2));
 //   mottle, mottleF  amplitude and frequency of a faint colour noise (fur, scales)
 //   bump(q)       optional relief: a fraction to swell the section by at that point (warts, ridges); colour(q) then
 //                 sees it as q.bump, so raised spots can be painted too
+//   (built inside kit.js withDetail(), rad and sub are scaled down for the cheaper levels of detail)
 export function loft(rings, opts = {}) {
-  const rad = opts.rad || 14, sub = opts.sub || 4, n = rings.length;
+  const D = detail(), n = rings.length;
+  const rad = D.rad === 1 ? opts.rad || 14 : Math.max(6, Math.round((opts.rad || 14) * D.rad) & ~1);
+  const sub = D.sub === 1 ? opts.sub || 4 : Math.max(1, Math.round((opts.sub || 4) * D.sub));
   const R = (i) => rings[Math.max(0, Math.min(n - 1, i))];
   const val = (r, k) => (k === 'hu' ? (r.hu ?? r.h) : k === 'hd' ? (r.hd ?? r.h) : k === 'sq' ? (r.sq ?? 2) : r[k]);
   const S = [];

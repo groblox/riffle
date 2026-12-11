@@ -5,8 +5,8 @@ import { groundAt, waterLevel, streamCenter, streamHalfW, BOUNDS } from '../worl
 import { rockTopAt } from '../world/rocks.js';
 import { U } from '../core/env.js';
 import { canvasTexture } from '../gfx/textures.js';
-import { build, critterMaterial } from './kit.js';
-import { turnToward, angleDiff } from './model.js';
+import { build, bake, critterMaterial, withDetail, detail, LOD_DETAIL, screenPx, lodLevel, farFade } from './kit.js';
+import { turnToward, angleDiff, loft } from './model.js';
 import { setFade } from './birds.js';
 
 // ---------------- which flowers are in bloom ----------------
@@ -257,7 +257,7 @@ export class Butterflies {
       scene.add(grp);
       const f = flowers[rng.int(0, flowers.length - 1)] || { x: 0, z: 0, y: 0 };
       const b = {
-        grp, pR, pL, kind, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
+        grp, body, pR, pL, kind, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
         state: 'fly', timer: rng.range(2, 8), target: null, flap: rng.range(0, 6), heading: 0, seed: rng.range(0, 100),
         wing: 0.35, glide: 0, glideCool: rng.range(3, 12), fade: 1, settling: false, settleT: 0,
         pick: { r: 0.45, label: BUTTERFLIES[kind].label, guide: BUTTERFLIES[kind].id, kind: 'butterfly' },
@@ -306,6 +306,15 @@ export class Butterflies {
   }
 
   pickables() { return this.list.filter((b) => b.grp.visible).map((b) => { b.pick.x = b.x; b.pick.y = b.y; b.pick.z = b.z; return b.pick; }); }
+
+  // Level of detail (TR-037): the slim body goes once the butterfly is a few pixels across (its wings hide it anyway),
+  // and too far off to see it shrinks away to nothing over a few pixels, never a pop (about 70 m on High, 40 on Low)
+  lod(b) {
+    const px = screenPx(b.x, b.y, b.z, BUTTERFLIES[b.kind].span * 2), k = farFade(px);
+    b.grp.scale.setScalar(Math.max(k, 1e-3));
+    b.grp.visible = k > 0;
+    b.body.visible = px > 10;
+  }
 
   // flowers within reach of the player, worked out once per move of the focus (not every frame)
   nearFlowers(focus) {
@@ -372,6 +381,7 @@ export class Butterflies {
       b.fade += clamp(fadeT - b.fade, -dt / 1.4, dt / 1.4);
       setFade(b.grp, b.fade);
       if (b.fade <= 0) continue;
+      this.lod(b);
       b.timer -= dt;
       if (b.state === 'fly') {
         const tg = b.target;
@@ -475,29 +485,46 @@ function dragonWingTexture(hind, amber, tint) {
 }
 
 function dragonBody(sp) {
-  const parts = [];
+  // the far level (a few pixels): eyes, thorax and abdomen only, the abdomen without its joint bands
+  const parts = [], far = detail().seg < 0.5;
   // head: two big eyes meeting on top, the face below them
   for (const s of [-1, 1]) parts.push({ p: [0.0042 * s, 0.0018, 0.0262], s: [0.0052, 0.0058, 0.0056], c: sp.eye, seg: 10 });
   parts.push({ p: [0, -0.0018, 0.0298], s: [0.0034, 0.0028, 0.0022], c: [0.8, 0.72, 0.42], seg: 8 });
   // thorax, slanted back, with pale side stripes
   parts.push({ p: [0, 0, 0.0145], s: [0.0052, 0.0064, 0.0088], r: [-0.45, 0, 0], c: sp.thorax, seg: 10 });
-  for (const s of [-1, 1]) parts.push({ p: [0.0046 * s, 0.0004, 0.0145], s: [0.0012, 0.0052, 0.0022], r: [-0.45, 0, 0], c: sp.spot, seg: 6 });
+  if (!far) for (const s of [-1, 1]) parts.push({ p: [0.0046 * s, 0.0004, 0.0145], s: [0.0012, 0.0052, 0.0022], r: [-0.45, 0, 0], c: sp.spot, seg: 6 });
   // legs folded up under the thorax
-  for (let i = 0; i < 3; i++) for (const s of [-1, 1]) parts.push({ type: 'cyl', p: [0.0026 * s, -0.0062, 0.019 - i * 0.003], s: [0.0006, 0.006, 0.0006], r: [0.9 - i * 0.25, 0, -0.5 * s], c: [0.1, 0.08, 0.06], seg: 4 });
-  // abdomen: ten segments, swollen at the base, slender, a slight club at the tip
+  if (!far) for (let i = 0; i < 3; i++) for (const s of [-1, 1]) parts.push({ type: 'cyl', p: [0.0026 * s, -0.0062, 0.019 - i * 0.003], s: [0.0006, 0.006, 0.0006], r: [0.9 - i * 0.25, 0, -0.5 * s], c: [0.1, 0.08, 0.06], seg: 4 });
+  // abdomen: ten segments, swollen at the base, slender, a slight club at the tip. One skin (it was twenty beads and
+  // rings, FA-076-1): the dark ring at the back of each segment painted on, crisp, from a ring of vertices on the
+  // joint with one close on either side
+  const ab = [], joints = [];
   let z = 0.0085;
   for (let k = 0; k < 10; k++) {
     const len = k < 2 ? 0.0045 : k < 8 ? 0.0064 : 0.0042;
     const r = (k === 0 ? 0.0033 : k === 1 ? 0.0029 : k < 7 ? 0.0021 : 0.00235) * 1.15;
+    const z0 = z;
     z -= len;
-    parts.push({ p: [0, 0, z + len / 2], s: [r, r * 0.95, len * 0.68], c: sp.abd, seg: 8 });
-    parts.push({ type: 'cyl', p: [0, 0, z + 0.0002], s: [r * 1.0, 0.0005, r * 1.0], r: [Math.PI / 2, 0, 0], c: sp.mark, seg: 8 });
-    if (k >= 2 && k < 9) {
+    if (k === 0) ab.push({ p: [0, 0, z0 + 0.0012], w: r * 0.5, h: r * 0.48 });
+    else if (!far) ab.push({ p: [0, 0, z0 - 0.0005], w: r * 0.88, h: r * 0.84 });
+    ab.push({ p: [0, 0, z0 - len / 2], w: r, h: r * 0.95 });
+    if (!far) ab.push({ p: [0, 0, z + 0.0005], w: r * 0.88, h: r * 0.84 });
+    // (the joint itself a little proud, a dark lip, as the ring it replaces)
+    ab.push({ p: [0, 0, z], w: r * (k === 9 ? 0.7 : far ? 0.9 : 1.0), h: r * (k === 9 ? 0.66 : far ? 0.86 : 0.95) });
+    joints.push(z);
+  }
+  ab.push({ p: [0, 0, z - 0.0005], w: 0.0012, h: 0.0011 });
+  parts.push({ geo: loft(ab, { rad: 10, sub: 1, cap: [0.6, 0.8], color: (q) => (!far && joints.some((j) => Math.abs(q.p.z - j) < 0.0002) ? sp.mark : sp.abd) }) });
+  for (let k = 0, z1 = 0.0085; k < 10; k++) {
+    const len = k < 2 ? 0.0045 : k < 8 ? 0.0064 : 0.0042;
+    const r = (k === 0 ? 0.0033 : k === 1 ? 0.0029 : k < 7 ? 0.0021 : 0.00235) * 1.15;
+    const z = z1 -= len;
+    if (k >= 2 && k < 9 && !far) {
       if (sp.id === 'darner') for (const s of [-1, 1]) parts.push({ p: [0.0011 * s, r * 0.75, z + len * 0.62], s: [0.0011, 0.0006, 0.0015], c: sp.spot, seg: 6 });
       else for (const s of [-1, 1]) parts.push({ p: [r * 0.82 * s, -r * 0.1, z + len * 0.4], s: [0.0006, 0.0012, 0.0016], c: sp.mark, seg: 6 });
     }
   }
-  for (const s of [-1, 1]) parts.push({ type: 'cone', p: [0.0007 * s, 0, z - 0.0016], s: [0.0006, 0.0032, 0.0006], r: [-Math.PI / 2, 0, 0], c: sp.mark, seg: 4 });
+  if (!far) for (const s of [-1, 1]) parts.push({ type: 'cone', p: [0.0007 * s, 0, z - 0.0016], s: [0.0006, 0.0032, 0.0006], r: [-Math.PI / 2, 0, 0], c: sp.mark, seg: 4 });
   return build(parts);
 }
 
@@ -516,14 +543,17 @@ export class Dragonflies {
       forceSinglePass: true,
     })));
     const bodyMat = critterMaterial({ key: 'dfly', rough: 0.35 });
-    const bodies = DRAGONS.map(dragonBody);
+    // each body at the three levels of detail (TR-037)
+    const bodies = this.bodies = DRAGONS.map((sp) => LOD_DETAIL.map((dd) => withDetail(dd, () => dragonBody(sp))));
     // dry reed stalks along the banks to perch on
     const stalkGeo = build([{ type: 'cyl', p: [0, 0.45, 0], s: [0.0028, 0.9, 0.0028], c: [0.3, 0.22, 0.12], seg: 5 }, { type: 'cyl', p: [0.012, 0.8, 0], s: [0.002, 0.12, 0.002], r: [0, 0, -0.35], c: [0.26, 0.19, 0.1], seg: 4 }]);
     const stalkMat = critterMaterial({ key: 'dfly-stalk', rough: 0.9 });
+    // (they never move: all of them are merged into one mesh below, one draw instead of one each, TR-037)
+    const stalks = new THREE.Group();
     for (let i = 0; i < count; i++) {
       const si = i % 2, sp = DRAGONS[si];
       const grp = new THREE.Group();
-      const body = new THREE.Mesh(bodies[si], bodyMat);
+      const body = new THREE.Mesh(bodies[si][0], bodyMat);
       grp.add(body);
       const wings = [];
       for (const [z, side, len, chord, hind] of [[0.017, 1, 0.043, 0.0088, 0], [0.017, -1, 0.043, 0.0088, 0], [0.0095, 1, 0.041, 0.0118, 1], [0.0095, -1, 0.041, 0.0118, 1]]) {
@@ -553,12 +583,11 @@ export class Dragonflies {
       const sh = rng.range(0.75, 1.1);
       stalk.position.set(px, Math.max(groundAt(px, pz), waterLevel(pz) - 0.1) - 0.02, pz);
       stalk.scale.set(1, sh, 1); stalk.rotation.set(rng.range(-0.08, 0.08), rng.range(0, 6.28), rng.range(-0.08, 0.08));
-      stalk.castShadow = true;
-      scene.add(stalk);
+      stalks.add(stalk);
       stalk.updateMatrixWorld();
       const tip = new THREE.Vector3(0, 0.9, 0).applyMatrix4(stalk.matrixWorld);
       const d = {
-        sp, grp, wings, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
+        sp, grp, body, wings, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
         timer: rng.range(0.5, 2), heading: 0, pitch: 0, seed: rng.range(0, 100), state: 'fly', perch: { tip, side: stalk.rotation.y }, toPerch: rng.range(6, 20), stalk,
         fade: 1, sleepT: 0,
         pick: { r: 0.4, label: sp.label, guide: sp.id, kind: 'dragonfly' },
@@ -566,6 +595,21 @@ export class Dragonflies {
       d.pick.obj = d;
       this.list.push(d);
     }
+    const reeds = this.reeds = new THREE.Mesh(bake(stalks), stalkMat);
+    reeds.castShadow = true;
+    scene.add(reeds);
+  }
+  // Level of detail (TR-037): the body at three levels by its size on screen; the faint wings shrink away once the
+  // whole span is a few pixels across (they are mostly see-through by then); and past seeing the whole insect
+  // shrinks away over a few pixels, never a pop (about 60 m on High, 35 on Low)
+  lod(d) {
+    const sc = d.sp.scale, px = screenPx(d.x, d.y, d.z, 0.07 * sc), k = farFade(px);
+    d.grp.scale.setScalar(sc * Math.max(k, 1e-3));
+    d.grp.visible = k > 0;
+    const geo = this.bodies[DRAGONS.indexOf(d.sp)][lodLevel(d, px)];
+    if (d.body.geometry !== geo) d.body.geometry = geo;
+    const kw = farFade(px * 1.25, 4, 7);
+    for (const w of d.wings) { w.p.visible = kw > 0; if (kw > 0) w.p.scale.setScalar(kw); }
   }
   scare(x, z, r) { for (const d of this.list) if (Math.hypot(d.x - x, d.z - z) < r) { d.timer = 0; d.flee = 1; if (d.state !== 'fly') { d.state = 'fly'; d.vy = 1.2; } d.toPerch = 8 + Math.random() * 8; } }
   pickables() { return this.list.filter((d) => d.grp.visible).map((d) => { d.pick.x = d.x; d.pick.y = d.y; d.pick.z = d.z; return d.pick; }); }
@@ -602,6 +646,7 @@ export class Dragonflies {
       d.fade += clamp(fadeT - d.fade, -dt / 1.4, dt / 1.4);
       setFade(d.grp, d.fade);
       if (d.fade <= 0) continue;
+      this.lod(d);
       d.timer -= dt; d.toPerch -= dt;
       const darner = d.sp.id === 'darner';
       if (d.state === 'fly' && d.toPerch < 0) {

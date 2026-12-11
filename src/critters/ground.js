@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, VIEW } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial } from './kit.js';
+import { build, critterMaterial, withDetail, LOD_DETAIL, bake, screenPx, lodLevel, farFade, lowTier } from './kit.js';
 import { loft, limb, pair, eyes, mix3, sstep, band, turnToward, angleDiff, legPair, pivotPair, swingLegs } from './model.js';
 import { splashFx, dustFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
@@ -158,14 +158,41 @@ function gate(o, out, rng, dt) {
   }
   return o.lv;
 }
-// the fade onto the animal's material; hidden outright at 0, and its shadow dropped once it is half gone
+// the fade onto the animal's material (and the thinning-away of one too far off to see, o.distK); hidden outright at
+// 0, and its shadow dropped once it is half gone
 function showFade(o) {
-  o.uFade.value = o.fade;
-  o.grp.visible = o.fade > 0.003;
-  const sh = o.fade > 0.5;
+  const f = o.fade * (o.distK ?? 1);
+  o.uFade.value = f;
+  o.grp.visible = f > 0.003;
+  const sh = f > 0.5;
   if (sh !== o.shadow) { o.shadow = sh; o.grp.traverse((m) => { if (m.isMesh && !m.userData.noShadow) m.castShadow = sh; }); }
 }
 const gated = (o) => Object.assign(o, { lv: 'new', gateT: 0, fade: 1, shadow: true });
+
+// ---------------- level of detail (TR-037) ----------------
+// Every model is built at the three levels of kit.js LOD_DETAIL. An animal is drawn as modelled, with its legs (or
+// tail, throat) on their own joints while they move; with them merged into the body's mesh while they are still (the
+// same pose exactly, so nothing shifts: one draw instead of five or six); and, once it is small on screen, as one
+// coarser mesh with everything at rest. Too small to see at all, it dithers away (o.distK, folded into its fade).
+// The geometries are swapped on the same meshes, so the joints keep animating whatever is drawn.
+const levels = (make) => LOD_DETAIL.map((d) => withDetail(d, make));
+// o.parts: { whole (the merged mesh), split: [[mesh, (set) => its geometry in that set, stays apart while still]] }
+function applyLod(o, sets, still, size) {
+  const px = screenPx(o.x, o.grp.position.y, o.z, size);
+  const L = lodLevel(o, px), mode = L === 2 ? 2 : still ? 1 : 0;
+  o.distK = farFade(px);
+  // (on Low, no shadow from the far level: it would be smaller than a texel of the shadow map)
+  o.parts.whole.castShadow = o.shadow && !(L === 2 && lowTier());
+  if (mode === o.lodMode && L === o.lodL) return;
+  o.lodMode = mode; o.lodL = L;
+  const s = sets[L], P = o.parts;
+  P.whole.visible = mode > 0;
+  if (mode > 0) P.whole.geometry = s.whole;
+  for (const [m, geo, apart] of P.split) {
+    m.visible = mode === 0 || (mode === 1 && apart);
+    if (m.visible) m.geometry = geo(s);
+  }
+}
 
 // Shorter, thinner grass at a few small-critter hangouts so they can be spotted (owner Q7), one pocket a frame
 // (the vegetation's own hook; nothing in it is changed here). Queued at build, drained by the systems' updates.
@@ -321,7 +348,17 @@ export class Chipmunks {
     this.pen = (x, z, h) => bodyPen(x, z, h, this.half, 0.1);
     const rng = this.rng = new RNG(spec.seed);
     indexWorld(ctx);
-    const { body: geo, tail: tailGeo, legs: legGeos } = spec.make();
+    // the three levels of detail; the merged mesh of each: body and legs (the tail stays apart, it flicks even at
+    // rest), and on the far level the tail too, held half up
+    const sets = this.sets = levels(() => spec.make());
+    sets.forEach((st, i) => {
+      const root = new THREE.Group();
+      root.add(new THREE.Mesh(st.body));
+      if (i === 2) { const tl = new THREE.Mesh(st.tail); tl.position.set(...spec.tailAt); tl.rotation.x = -0.4; root.add(tl); }
+      for (const l of st.legs) { const g = new THREE.Group(); g.position.set(...l.pivot); g.add(new THREE.Mesh(l.geo)); root.add(g); }
+      st.whole = bake(root);
+    });
+    const { body: geo, tail: tailGeo, legs: legGeos } = sets[0];
     for (let i = 0; i < count; i++) {
       const s = findSpot(rng, (p) => spec.where(p, rng) && clearOfRocks(p.x, p.z, p.g, this.half + 0.03) && !trunkAt(p.x, p.z, this.half + 0.1));
       // its own material, so it can fade on its own (TR-136); all share one shader program
@@ -332,20 +369,23 @@ export class Chipmunks {
       const bodyPivot = new THREE.Group(); bodyPivot.add(body, tail);
       // the legs on their own pivots in the body's frame (so they still sit up with it): fronts and hinds a beat
       // apart (a bound), left a touch behind right
-      const legs = legGeos.map((l) => {
+      const split = [[body, (st) => st.body, false], [tail, (st) => st.tail, true]];
+      const legs = legGeos.map((l, k) => {
         const g = new THREE.Group(); g.position.set(...l.pivot);
         const m = new THREE.Mesh(l.geo, mat); m.userData.noShadow = true; g.add(m);
         g.userData.gait = { off: (l.front ? 0.8 : 0) + (l.side < 0 ? 0.25 : 0), axis: 'x', k: l.front ? 0.55 : 0.7 };
         bodyPivot.add(g);
+        split.push([m, (st) => st.legs[k].geo, false]);
         return g;
       });
+      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; bodyPivot.add(whole);
       grp.add(bodyPivot);
       grp.scale.setScalar(spec.scale);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
       const heading = rng.range(0, 6.28);
-      const c = gated({ grp, body: bodyPivot, tail, legs, uFade, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading, headT: heading, sit: 0, hop: 0, tx: s.x, tz: s.z, tp: 0, tr: 0,
+      const c = gated({ grp, body: bodyPivot, tail, legs, parts: { whole, split }, uFade, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading, headT: heading, sit: 0, hop: 0, tx: s.x, tz: s.z, tp: 0, tr: 0,
         speed: 0, gait: 0, legAmp: 0, stuck: 0, avoidT: 0, cool: 0, flash: 0,
         pick: { r: Math.max(0.3, 0.35 * spec.scale / 1.6), label: spec.label, guide: spec.guide, kind: 'chipmunk', sys: this } });
       c.pick.obj = c;
@@ -503,6 +543,7 @@ export class Chipmunks {
       c.grp.rotation.set(-c.tp, c.heading, c.tr);
       c.body.rotation.x = -c.sit * spec.sitK;
       c.body.position.z = -c.sit * 0.02;
+      applyLod(c, this.sets, c.legAmp < 0.02, spec.len);
     }
   }
   // ease the heading toward headT, but never swing the nose or tail into a rock or a trunk while turning
@@ -572,7 +613,15 @@ export class Lizards {
   constructor(scene, ctx, rocks, count = 6, spec = LIZARD) {
     this.ctx = ctx; this.list = []; this.spec = spec;
     const rng = this.rng = new RNG(spec.seed);
-    const { body: geo, legs: legGeos } = lizardGeo(spec);
+    // three levels of detail, each with the body and legs merged at rest (the still and far mesh)
+    const sets = this.sets = levels(() => lizardGeo(spec));
+    for (const st of sets) {
+      const root = new THREE.Group();
+      root.add(new THREE.Mesh(st.body));
+      for (const l of st.legs) { const g = new THREE.Group(); g.position.set(...l.pivot); g.add(new THREE.Mesh(l.geo)); root.add(g); }
+      st.whole = bake(root);
+    }
+    const { body: geo, legs: legGeos } = sets[0];
     // index the rocks, so a dashing lizard climbs over any rock in its way instead of through it
     indexRocks(rocks);
     indexWorld(ctx);
@@ -590,23 +639,27 @@ export class Lizards {
       const { mat, uFade } = fadeMaterial({ key: 'lizard-fade', rough: 0.6 });
       // grp (place and lie) > rig (the push-up, and the body's sway with the stride) > body, and the four leg pivots
       const grp = new THREE.Group(), rig = new THREE.Group();
-      rig.add(new THREE.Mesh(geo, mat));
-      const legs = legGeos.map((l) => {
+      const body = new THREE.Mesh(geo, mat);
+      rig.add(body);
+      const split = [[body, (st) => st.body, false]];
+      const legs = legGeos.map((l, k) => {
         const g = new THREE.Group(); g.position.set(...l.pivot);
         const m = new THREE.Mesh(l.geo, mat); m.userData.noShadow = true; g.add(m);
+        split.push([m, (st) => st.legs[k].geo, false]);
         // a diagonal trot: right fore with left hind, then left fore with right hind
         g.userData.gait = { off: (l.front === (l.side > 0)) ? 0 : Math.PI, axis: 'y', k: 0.55, side: l.side, lift: 0.4, liftAxis: 'z' };
         g.userData.front = l.front; g.userData.side = l.side;
         rig.add(g);
         return g;
       });
+      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; rig.add(whole);
       grp.add(rig);
       grp.scale.setScalar(spec.scale);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
       const heading = rng.range(0, 6.28);
-      const L = gated({ grp, rig, legs, uFade, x: s.x, z: s.z, y: 0, rock: s.rock, home: { x: s.x, z: s.z }, heading, headT: heading, state: 'bask', timer: rng.range(2, 6), push: 0, tp: 0, tr: 0, climb: 0, gait: 0, legAmp: 0,
+      const L = gated({ grp, rig, legs, parts: { whole, split }, uFade, x: s.x, z: s.z, y: 0, rock: s.rock, home: { x: s.x, z: s.z }, heading, headT: heading, state: 'bask', timer: rng.range(2, 6), push: 0, tp: 0, tr: 0, climb: 0, gait: 0, legAmp: 0,
         pick: { r: 0.35, label: spec.label, guide: spec.guide, kind: 'lizard', sys: this } });
       L.y = this.bodyY(L.x, L.z, heading);
       L.pick.obj = L;
@@ -709,6 +762,7 @@ export class Lizards {
         (this.surfaceAt(L.x + ch * w, L.z - sh * w) - this.surfaceAt(L.x - ch * w, L.z + sh * w)) / (2 * w), 0.6, dt, 10);
       L.grp.position.set(L.x, L.y, L.z);
       L.grp.rotation.set(-(L.tp + L.climb * 1.1), L.heading, L.tr);
+      applyLod(L, this.sets, L.legAmp < 0.02 && pp === 0, this.spec.len);
     }
   }
   // ease the heading toward headT without sweeping the tail into a trunk, or into a rock it would have to climb
@@ -799,16 +853,25 @@ export class Frogs {
     this.ctx = ctx; this.list = []; this.spec = spec;
     const rng = this.rng = new RNG(spec.seed);
     indexWorld(ctx);
-    const { body: geo, throat: throatGeo, throatAt } = frogGeo(spec);
+    // three levels of detail, each with the throat at rest merged into the body (the still and far mesh)
+    const sets = this.sets = levels(() => frogGeo(spec));
+    for (const st of sets) {
+      const root = new THREE.Group(), th = new THREE.Mesh(st.throat);
+      th.position.set(...st.throatAt);
+      root.add(new THREE.Mesh(st.body), th);
+      st.whole = bake(root);
+    }
+    const { body: geo, throat: throatGeo, throatAt } = sets[0];
     for (let i = 0; i < count; i++) {
       const { mat, uFade } = fadeMaterial({ key: 'frog-fade', rough: spec.toad ? 0.75 : 0.35 });
-      const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
+      const grp = new THREE.Group(), body = new THREE.Mesh(geo, mat); grp.add(body);
       const throat = new THREE.Mesh(throatGeo, mat); throat.position.set(...throatAt); throat.userData.noShadow = true; grp.add(throat);
+      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; grp.add(whole);
       grp.scale.setScalar(spec.scale);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
-      const f = gated({ grp, throat, uFade, state: 'sit', timer: 0, croak: rng.range(2, 20), tp: 0, tr: 0, sac: 0, pump: 0, pumpT: rng.range(2, 12), pumping: false,
+      const f = gated({ grp, throat, uFade, parts: { whole, split: [[body, (st) => st.body, false], [throat, (st) => st.throat, false]] }, state: 'sit', timer: 0, croak: rng.range(2, 20), tp: 0, tr: 0, sac: 0, pump: 0, pumpT: rng.range(2, 12), pumping: false,
         pick: { r: 0.3, label: spec.label, guide: spec.guide, kind: 'frog', sys: this } });
       f.pick.obj = f;
       this.place(f);
@@ -910,6 +973,8 @@ export class Frogs {
       if (f.settle > 0) { f.settle -= dt; groundTilt(f, f.x, f.z, f.heading, 0.4, dt, 10); }
       f.grp.position.set(f.x, f.y - 0.012 * (1 - f.fade), f.z);
       f.grp.rotation.set((f.state === 'jump' ? -Math.atan2(f.vy, 1.6) * 0.6 : 0) - f.tp, f.heading, f.tr, 'YXZ');
+      // (the throat merged back into the body only once it has quite settled)
+      applyLod(f, this.sets, f.pump < 0.004 && f.sac <= 0, this.spec.toad ? 0.2 : 0.12);
     }
   }
 }
@@ -966,6 +1031,79 @@ export class Grasshoppers {
   }
 }
 
+// The deer's parts, built at the current level of detail (kit.js withDetail): the barrel with its tail, the neck
+// (rising from its pivot in the chest), the head, the ears on their pivots, and the upper and lower legs.
+function deerModel() {
+  const coat = [0.19, 0.145, 0.1], white = [0.7, 0.67, 0.6], black = [0.025, 0.022, 0.02], leg = [0.3, 0.24, 0.17];
+  const R = (z, y, w, hu, hd) => ({ p: [0, y, z], w, hu, hd });
+  // the barrel, deep in the chest, tucked up at the flank, a level back rising to the withers
+  const bodyC = (q) => {
+    const z = q.p.z, A = Math.abs(q.a);
+    let c = mix3(coat, [0.12, 0.09, 0.065], band(A, 0, 0.3) * 0.45);
+    // a grizzled, hairy coat: grey-tipped guard hairs flecked over the brown, thicker on the shoulders and back
+    const fl = Math.sin(q.p.x * 61 + 0.3) * Math.sin(q.p.y * 57 + 1.1) * Math.sin(q.p.z * 53 + 2.3);
+    c = mix3(c, [0.26, 0.23, 0.19], sstep(0.2, 0.7, fl) * 0.45 * sstep(1.9, 1.0, A));
+    c = mix3(c, [0.12, 0.09, 0.065], sstep(-0.3, -0.75, fl) * 0.35);
+    c = mix3(c, [0.34, 0.29, 0.22], sstep(1.7, 2.3, A));
+    c = mix3(c, [0.5, 0.46, 0.4], sstep(2.4, 2.9, A) * sstep(-0.3, -0.1, z) * sstep(0.35, 0.2, z) * 0.6);
+    return mix3(c, white, sstep(-0.45, -0.53, z) * sstep(2.3, 1.7, A)); // the white rump patch
+  };
+  const body = build([
+    { geo: loft([R(-0.6, 1.0, 0.03, 0.04, 0.04), R(-0.55, 0.96, 0.115, 0.135, 0.14), R(-0.44, 0.92, 0.17, 0.2, 0.21), R(-0.28, 0.9, 0.185, 0.22, 0.24),
+      R(-0.06, 0.88, 0.2, 0.235, 0.26), R(0.14, 0.89, 0.195, 0.245, 0.275), R(0.3, 0.9, 0.165, 0.255, 0.275), R(0.43, 0.94, 0.125, 0.22, 0.22),
+      R(0.51, 1.0, 0.08, 0.14, 0.13), R(0.55, 1.03, 0.03, 0.05, 0.05)], { rad: 24, sub: 4, color: bodyC, mottle: 0.14, mottleF: 16 }) },
+    // a narrow white tail with a black tip, hanging over the rump patch
+    { geo: loft([R(-0.585, 1.06, 0.022, 0.018, 0.018), R(-0.625, 1.01, 0.03, 0.02, 0.02), R(-0.64, 0.93, 0.024, 0.017, 0.017), R(-0.635, 0.86, 0.012, 0.01, 0.01)].map((r) => ({ ...r })),
+      { rad: 10, sub: 3, color: (q) => (q.p.y < 0.91 ? black : white) }) },
+  ]);
+  // neck (built rising up and forward from its pivot in the chest) and head (built about the top of the neck)
+  // (its base is as broad and deep as the chest where it meets it, so the neck grows out of the withers and brisket
+  // in one line instead of a tube plugged into the body)
+  const neck = build([{ geo: loft([R(-0.1, -0.03, 0.12, 0.15, 0.17), R(-0.02, 0.06, 0.1, 0.125, 0.135), R(0.05, 0.16, 0.08, 0.095, 0.1), R(0.11, 0.26, 0.066, 0.078, 0.082), R(0.145, 0.34, 0.058, 0.07, 0.072)],
+    { rad: 20, sub: 4, mottle: 0.14, mottleF: 16, color: (q) => mix3(mix3(coat, [0.3, 0.25, 0.19], sstep(1.6, 2.6, Math.abs(q.a))), white, sstep(2.3, 2.7, Math.abs(q.a)) * band(q.p.y, 0.3, 0.06)) }) }]);
+  const headC = (q) => {
+    const z = q.p.z, A = Math.abs(q.a);
+    let c = [0.24, 0.2, 0.15];
+    c = mix3(c, [0.09, 0.075, 0.06], band(z, 0.05, 0.05) * sstep(0.9, 0.2, A) * 0.8);        // dark brow
+    c = mix3(c, white, sstep(0.165, 0.2, z));                                               // white muzzle
+    c = mix3(c, black, band(z, 0.215, 0.022) * sstep(1.2, 2.0, A));                         // dark chin band
+    c = mix3(c, black, sstep(0.238, 0.252, z) * sstep(1.7, 0.6, A));                        // black nose
+    return mix3(c, [0.6, 0.56, 0.48], sstep(2.3, 2.8, A) * sstep(0.12, 0.03, z));           // pale throat
+  };
+  const ear = loft([{ p: [0.04, 0.07, -0.02], w: 0.016, h: 0.028 }, { p: [0.1, 0.12, -0.04], w: 0.017, h: 0.058 }, { p: [0.17, 0.155, -0.05], w: 0.014, h: 0.064 },
+    { p: [0.225, 0.172, -0.052], w: 0.006, h: 0.03 }, { p: [0.24, 0.175, -0.052], w: 0.002, h: 0.004 }],
+  { rad: 12, sub: 3, side: [0, 0, 1], color: (q) => mix3(mix3([0.22, 0.19, 0.15], [0.55, 0.5, 0.44], sstep(0.1, 0.8, q.cx) * 0.8), black, sstep(0.82, 0.97, Math.abs(q.cy)) * sstep(0.35, 0.7, q.u)) });
+  const head = build([
+    { geo: loft([R(-0.065, 0.035, 0.05, 0.045, 0.045), R(0.0, 0.035, 0.066, 0.06, 0.055), R(0.06, 0.02, 0.06, 0.05, 0.05), R(0.13, -0.01, 0.043, 0.038, 0.042),
+      R(0.2, -0.04, 0.032, 0.03, 0.035), R(0.245, -0.055, 0.025, 0.025, 0.028), R(0.262, -0.06, 0.012, 0.012, 0.012)], { rad: 18, sub: 4, color: headC, mottle: 0.06, mottleF: 14 }) },
+    ...eyes(0.052, 0.034, 0.062, 0.011, [0.02, 0.015, 0.012], [0.12, 0.1, 0.08], 1.3), // set into the head, not a proud bead
+  ]);
+  // the ears on their own pivots at the base, so one can flick now and then (TR-129)
+  const ears = pivotPair(ear, [0.04, 0.07, -0.02]).map((e) => ({ ...e, geo: build([{ geo: e.geo }]) }));
+  // legs: the upper leg on the shoulder / hip pivot, the cannon below the knee / hock on its own joint
+  const legC = (top, hoof = false) => (q) => mix3(mix3(coat, leg, sstep(top, top - 0.22, q.p.y)), black, hoof ? sstep(-0.355, -0.375, q.p.y) : 0);
+  const fUp = build([{ geo: loft([R(0.0, 0.1, 0.05, 0.1, 0.1), R(0.0, -0.05, 0.06, 0.095, 0.095), R(-0.025, -0.2, 0.045, 0.058, 0.058), R(0.0, -0.33, 0.028, 0.035, 0.035), R(0.005, -0.44, 0.024, 0.028, 0.028)],
+    { rad: 14, sub: 4, color: legC(-0.1) }) }]);
+  const fLo = build([{ geo: loft([R(0.0, 0.01, 0.026, 0.03, 0.03), R(0.0, -0.17, 0.017, 0.021, 0.021), R(0.0, -0.3, 0.021, 0.025, 0.025), R(0.025, -0.355, 0.017, 0.019, 0.019), R(0.045, -0.388, 0.02, 0.022, 0.016), R(0.062, -0.398, 0.01, 0.008, 0.004)],
+    { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
+  const hUp = build([{ geo: loft([R(-0.02, 0.1, 0.06, 0.13, 0.13), R(0.03, -0.08, 0.07, 0.14, 0.14), R(0.065, -0.24, 0.045, 0.062, 0.062), R(-0.04, -0.36, 0.029, 0.042, 0.042), R(-0.11, -0.46, 0.024, 0.03, 0.03)],
+    { rad: 14, sub: 4, color: legC(-0.2) }) }]);
+  const hLo = build([{ geo: loft([R(0.0, 0.01, 0.025, 0.033, 0.033), R(0.05, -0.2, 0.017, 0.021, 0.021), R(0.07, -0.33, 0.021, 0.025, 0.025), R(0.09, -0.38, 0.017, 0.019, 0.019), R(0.105, -0.41, 0.019, 0.021, 0.016), R(0.12, -0.42, 0.01, 0.008, 0.004)],
+    { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
+  return { body, neck, head, ears, fUp, fLo, hUp, hLo };
+}
+// the legs' hips and shoulders on the barrel: x, y, z, front
+const DEER_LEGS = [[0.1, 0.84, 0.33, 1], [-0.1, 0.84, 0.33, 1], [0.11, 0.88, -0.38, 0], [-0.11, 0.88, -0.38, 0]];
+// a leg's upper part on its hip or shoulder, and the cannon on its knee or hock
+function deerLeg(st, x, y, z, front, mat) {
+  const g = new THREE.Group(); g.position.set(x, y, z);
+  const up = new THREE.Mesh(front ? st.fUp : st.hUp, mat); g.add(up);
+  const j = new THREE.Group(); j.position.set(0, front ? -0.44 : -0.46, front ? 0.005 : -0.11);
+  const lo = new THREE.Mesh(front ? st.fLo : st.hLo, mat); j.add(lo); g.add(j);
+  g.userData.j = j; g.userData.front = !!front;
+  return { g, up, lo };
+}
+
 // ---------------- Mule deer ----------------
 // A few browse the meadows: heads down, then up to look about with those big ears; they amble on a few steps,
 // and anything that comes too close sends them off in stiff-legged bounds.
@@ -973,62 +1111,15 @@ export class Deer {
   constructor(scene, ctx, count = 4) {
     this.ctx = ctx; this.list = [];
     const rng = this.rng = new RNG(8383);
-    const coat = [0.19, 0.145, 0.1], white = [0.7, 0.67, 0.6], black = [0.025, 0.022, 0.02], leg = [0.3, 0.24, 0.17];
-    const R = (z, y, w, hu, hd) => ({ p: [0, y, z], w, hu, hd });
-    // the barrel, deep in the chest, tucked up at the flank, a level back rising to the withers
-    const bodyC = (q) => {
-      const z = q.p.z, A = Math.abs(q.a);
-      let c = mix3(coat, [0.12, 0.09, 0.065], band(A, 0, 0.3) * 0.45);
-      // a grizzled, hairy coat: grey-tipped guard hairs flecked over the brown, thicker on the shoulders and back
-      const fl = Math.sin(q.p.x * 61 + 0.3) * Math.sin(q.p.y * 57 + 1.1) * Math.sin(q.p.z * 53 + 2.3);
-      c = mix3(c, [0.26, 0.23, 0.19], sstep(0.2, 0.7, fl) * 0.45 * sstep(1.9, 1.0, A));
-      c = mix3(c, [0.12, 0.09, 0.065], sstep(-0.3, -0.75, fl) * 0.35);
-      c = mix3(c, [0.34, 0.29, 0.22], sstep(1.7, 2.3, A));
-      c = mix3(c, [0.5, 0.46, 0.4], sstep(2.4, 2.9, A) * sstep(-0.3, -0.1, z) * sstep(0.35, 0.2, z) * 0.6);
-      return mix3(c, white, sstep(-0.45, -0.53, z) * sstep(2.3, 1.7, A)); // the white rump patch
-    };
-    const body = build([
-      { geo: loft([R(-0.6, 1.0, 0.03, 0.04, 0.04), R(-0.55, 0.96, 0.115, 0.135, 0.14), R(-0.44, 0.92, 0.17, 0.2, 0.21), R(-0.28, 0.9, 0.185, 0.22, 0.24),
-        R(-0.06, 0.88, 0.2, 0.235, 0.26), R(0.14, 0.89, 0.195, 0.245, 0.275), R(0.3, 0.9, 0.165, 0.255, 0.275), R(0.43, 0.94, 0.125, 0.22, 0.22),
-        R(0.51, 1.0, 0.08, 0.14, 0.13), R(0.55, 1.03, 0.03, 0.05, 0.05)], { rad: 24, sub: 4, color: bodyC, mottle: 0.14, mottleF: 16 }) },
-      // a narrow white tail with a black tip, hanging over the rump patch
-      { geo: loft([R(-0.585, 1.06, 0.022, 0.018, 0.018), R(-0.625, 1.01, 0.03, 0.02, 0.02), R(-0.64, 0.93, 0.024, 0.017, 0.017), R(-0.635, 0.86, 0.012, 0.01, 0.01)].map((r) => ({ ...r })),
-        { rad: 10, sub: 3, color: (q) => (q.p.y < 0.91 ? black : white) }) },
-    ]);
-    // neck (built rising up and forward from its pivot in the chest) and head (built about the top of the neck)
-    // (its base is as broad and deep as the chest where it meets it, so the neck grows out of the withers and brisket
-    // in one line instead of a tube plugged into the body)
-    const neck = build([{ geo: loft([R(-0.1, -0.03, 0.12, 0.15, 0.17), R(-0.02, 0.06, 0.1, 0.125, 0.135), R(0.05, 0.16, 0.08, 0.095, 0.1), R(0.11, 0.26, 0.066, 0.078, 0.082), R(0.145, 0.34, 0.058, 0.07, 0.072)],
-      { rad: 20, sub: 4, mottle: 0.14, mottleF: 16, color: (q) => mix3(mix3(coat, [0.3, 0.25, 0.19], sstep(1.6, 2.6, Math.abs(q.a))), white, sstep(2.3, 2.7, Math.abs(q.a)) * band(q.p.y, 0.3, 0.06)) }) }]);
-    const headC = (q) => {
-      const z = q.p.z, A = Math.abs(q.a);
-      let c = [0.24, 0.2, 0.15];
-      c = mix3(c, [0.09, 0.075, 0.06], band(z, 0.05, 0.05) * sstep(0.9, 0.2, A) * 0.8);        // dark brow
-      c = mix3(c, white, sstep(0.165, 0.2, z));                                               // white muzzle
-      c = mix3(c, black, band(z, 0.215, 0.022) * sstep(1.2, 2.0, A));                         // dark chin band
-      c = mix3(c, black, sstep(0.238, 0.252, z) * sstep(1.7, 0.6, A));                        // black nose
-      return mix3(c, [0.6, 0.56, 0.48], sstep(2.3, 2.8, A) * sstep(0.12, 0.03, z));           // pale throat
-    };
-    const ear = loft([{ p: [0.04, 0.07, -0.02], w: 0.016, h: 0.028 }, { p: [0.1, 0.12, -0.04], w: 0.017, h: 0.058 }, { p: [0.17, 0.155, -0.05], w: 0.014, h: 0.064 },
-      { p: [0.225, 0.172, -0.052], w: 0.006, h: 0.03 }, { p: [0.24, 0.175, -0.052], w: 0.002, h: 0.004 }],
-    { rad: 12, sub: 3, side: [0, 0, 1], color: (q) => mix3(mix3([0.22, 0.19, 0.15], [0.55, 0.5, 0.44], sstep(0.1, 0.8, q.cx) * 0.8), black, sstep(0.82, 0.97, Math.abs(q.cy)) * sstep(0.35, 0.7, q.u)) });
-    const head = build([
-      { geo: loft([R(-0.065, 0.035, 0.05, 0.045, 0.045), R(0.0, 0.035, 0.066, 0.06, 0.055), R(0.06, 0.02, 0.06, 0.05, 0.05), R(0.13, -0.01, 0.043, 0.038, 0.042),
-        R(0.2, -0.04, 0.032, 0.03, 0.035), R(0.245, -0.055, 0.025, 0.025, 0.028), R(0.262, -0.06, 0.012, 0.012, 0.012)], { rad: 18, sub: 4, color: headC, mottle: 0.06, mottleF: 14 }) },
-      ...eyes(0.052, 0.034, 0.062, 0.011, [0.02, 0.015, 0.012], [0.12, 0.1, 0.08], 1.3), // set into the head, not a proud bead
-    ]);
-    // the ears on their own pivots at the base, so one can flick now and then (TR-129)
-    const ears = pivotPair(ear, [0.04, 0.07, -0.02]).map((e) => ({ ...e, geo: build([{ geo: e.geo }]) }));
-    // legs: the upper leg on the shoulder / hip pivot, the cannon below the knee / hock on its own joint
-    const legC = (top, hoof = false) => (q) => mix3(mix3(coat, leg, sstep(top, top - 0.22, q.p.y)), black, hoof ? sstep(-0.355, -0.375, q.p.y) : 0);
-    const fUp = build([{ geo: loft([R(0.0, 0.1, 0.05, 0.1, 0.1), R(0.0, -0.05, 0.06, 0.095, 0.095), R(-0.025, -0.2, 0.045, 0.058, 0.058), R(0.0, -0.33, 0.028, 0.035, 0.035), R(0.005, -0.44, 0.024, 0.028, 0.028)],
-      { rad: 14, sub: 4, color: legC(-0.1) }) }]);
-    const fLo = build([{ geo: loft([R(0.0, 0.01, 0.026, 0.03, 0.03), R(0.0, -0.17, 0.017, 0.021, 0.021), R(0.0, -0.3, 0.021, 0.025, 0.025), R(0.025, -0.355, 0.017, 0.019, 0.019), R(0.045, -0.388, 0.02, 0.022, 0.016), R(0.062, -0.398, 0.01, 0.008, 0.004)],
-      { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
-    const hUp = build([{ geo: loft([R(-0.02, 0.1, 0.06, 0.13, 0.13), R(0.03, -0.08, 0.07, 0.14, 0.14), R(0.065, -0.24, 0.045, 0.062, 0.062), R(-0.04, -0.36, 0.029, 0.042, 0.042), R(-0.11, -0.46, 0.024, 0.03, 0.03)],
-      { rad: 14, sub: 4, color: legC(-0.2) }) }]);
-    const hLo = build([{ geo: loft([R(0.0, 0.01, 0.025, 0.033, 0.033), R(0.05, -0.2, 0.017, 0.021, 0.021), R(0.07, -0.33, 0.021, 0.025, 0.025), R(0.09, -0.38, 0.017, 0.019, 0.019), R(0.105, -0.41, 0.019, 0.021, 0.016), R(0.12, -0.42, 0.01, 0.008, 0.004)],
-      { rad: 10, sub: 3, color: legC(0.2, true) }) }]);
+    // three levels of detail; the merged mesh of each is the barrel with the four legs standing at rest
+    const sets = this.sets = levels(deerModel);
+    for (const st of sets) {
+      const root = new THREE.Group();
+      root.add(new THREE.Mesh(st.body));
+      for (const [x, y, z, front] of DEER_LEGS) root.add(deerLeg(st, x, y, z, front).g);
+      st.whole = bake(root);
+    }
+    const { body, neck, head, ears } = sets[0];
     const mat = critterMaterial({ key: 'deer', rough: 0.9 });
     indexWorld(ctx);
     this.ok = (x, z, h) => this.okAt(x, z, h);
@@ -1047,24 +1138,30 @@ export class Deer {
     }
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group(), rig = new THREE.Group();
-      rig.add(new THREE.Mesh(body, mat));
-      const neckG = new THREE.Group(); neckG.position.set(0, 1.0, 0.44); neckG.add(new THREE.Mesh(neck, mat)); rig.add(neckG);
-      const headJ = new THREE.Group(); headJ.position.set(0, 0.34, 0.145); headJ.add(new THREE.Mesh(head, mat)); neckG.add(headJ);
-      const earJ = ears.map((e) => { const g = new THREE.Group(); g.position.set(...e.pivot); g.add(new THREE.Mesh(e.geo, mat)); g.userData.side = e.side; headJ.add(g); return g; });
-      const legs = [[0.1, 0.84, 0.33, 1], [-0.1, 0.84, 0.33, 1], [0.11, 0.88, -0.38, 0], [-0.11, 0.88, -0.38, 0]].map(([x, y, z, front]) => {
-        const g = new THREE.Group(); g.position.set(x, y, z);
-        g.add(new THREE.Mesh(front ? fUp : hUp, mat));
-        const j = new THREE.Group(); j.position.set(0, front ? -0.44 : -0.46, front ? 0.005 : -0.11); j.add(new THREE.Mesh(front ? fLo : hLo, mat)); g.add(j);
-        g.userData.j = j; g.userData.front = !!front;
+      const bodyM = new THREE.Mesh(body, mat), neckM = new THREE.Mesh(neck, mat), headM = new THREE.Mesh(head, mat);
+      rig.add(bodyM);
+      const neckG = new THREE.Group(); neckG.position.set(0, 1.0, 0.44); neckG.add(neckM); rig.add(neckG);
+      const headJ = new THREE.Group(); headJ.position.set(0, 0.34, 0.145); headJ.add(headM); neckG.add(headJ);
+      // (the neck, head and ears always move on their own joints; the barrel and legs merge while it stands still)
+      const split = [[bodyM, (st) => st.body, false], [neckM, (st) => st.neck, true], [headM, (st) => st.head, true]];
+      const earJ = ears.map((e, k) => {
+        const g = new THREE.Group(); g.position.set(...e.pivot);
+        const m = new THREE.Mesh(e.geo, mat); g.add(m); split.push([m, (st) => st.ears[k].geo, true]);
+        g.userData.side = e.side; headJ.add(g); return g;
+      });
+      const legs = DEER_LEGS.map(([x, y, z, front]) => {
+        const { g, up, lo } = deerLeg(sets[0], x, y, z, front, mat);
+        split.push([up, (st) => (front ? st.fUp : st.hUp), false], [lo, (st) => (front ? st.fLo : st.hLo), false]);
         rig.add(g); return g;
       });
+      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; rig.add(whole);
       grp.add(rig);
       grp.scale.setScalar(rng.range(0.85, 1.05));
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const { x, z } = homes[i], heading = rng.range(0, 6.28);
-      const d = { grp, rig, neck: neckG, headJ, legs, ears: earJ, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
+      const d = { grp, rig, neck: neckG, headJ, legs, ears: earJ, parts: { whole, split }, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
         bound: false, stance: false, stanceT: 0, stanceN: 0, airS: 0, chew: 0, chewing: false, chewT: rng.range(1, 4), earT: rng.range(3, 10), earF: [0, 0],
         pick: { r: 0.9, label: 'Mule Deer', guide: 'deer', kind: 'deer', sys: this } };
       d.pick.obj = d;
@@ -1220,6 +1317,15 @@ export class Deer {
       } else d.lift = (d.lift || 0) * Math.max(0, 1 - dt * 4);
       d.grp.position.set(d.x, g + hop + d.lift, d.z);
       d.grp.rotation.set(-d.tp, d.heading, d.tr);
+      // legs still (standing, not in a bound): the barrel and legs as one mesh. A deer is big, so even the far level
+      // keeps its legs on their joints while it walks
+      const px = screenPx(d.x, d.grp.position.y, d.z, 1.8), L = lodLevel(d, px), mode = !d.bound && d.speed < 0.01 ? 1 : 0;
+      if (mode !== d.lodMode || L !== d.lodL) {
+        d.lodMode = mode; d.lodL = L;
+        const st = this.sets[L];
+        d.parts.whole.visible = mode === 1; d.parts.whole.geometry = st.whole;
+        for (const [m, geo, apart] of d.parts.split) { m.visible = mode === 0 || apart; m.geometry = geo(st); }
+      }
     }
   }
 
@@ -1265,18 +1371,21 @@ export class Snakes {
       c = mix3(c, [0.42, 0.41, 0.35], sstep(2.05, 2.5, A));
       return mix3(c, [0.62, 0.56, 0.38], head * band(A, 1.5, 0.2)); // pale lips
     };
-    const geo = build([{ geo: loft(sn.reverse(), { rad: 40, sub: 5, color: snakeC, mottle: 0.1, mottleF: 300, cap: [0.6, 0.6] }) },
-      ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01], null, 1, 0.22)]);
+    sn.reverse();
+    // three levels of detail (TR-037): it is one mesh, its wave in the shader, so the level is only a swap of geometry
+    const geos = this.geos = levels(() => build([{ geo: loft(sn, { rad: 40, sub: 5, color: snakeC, mottle: 0.1, mottleF: 300, cap: [0.6, 0.6] }) },
+      ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01], null, 1, 0.22)]));
+    const geo = geos[0];
     for (let i = 0; i < count; i++) {
       const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 } };
       const { mat, uFade } = fadeMaterial({ key: 'snake-fade', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
         vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);' } });
-      const grp = new THREE.Group(); grp.add(new THREE.Mesh(geo, mat));
+      const grp = new THREE.Group(), mesh = new THREE.Mesh(geo, mat); grp.add(mesh);
       grp.scale.setScalar(1.3);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
-      const s = gated({ grp, u, uFade, state: 'bask', timer: 0, speed: 0, tp: 0, tr: 0, y: 0, home: { x: 0, z: 0 }, swimCool: rng.range(10, 40), ripT: 0, wet: false,
+      const s = gated({ grp, mesh, u, uFade, state: 'bask', timer: 0, speed: 0, tp: 0, tr: 0, y: 0, home: { x: 0, z: 0 }, swimCool: rng.range(10, 40), ripT: 0, wet: false,
         pick: { r: 0.3, label: 'Western Terrestrial Garter Snake', guide: 'gartersnake', kind: 'snake', sys: this } });
       s.pick.obj = s;
       this.place(s);
@@ -1411,6 +1520,10 @@ export class Snakes {
         s.y = groundAt(s.x, s.z);
         if (s.speed > 0.02) groundTilt(s, s.x, s.z, s.heading, 0.5, dt, 6);
       }
+      // its level of detail (and, far past seeing, a dither away: folded into the fade from the next frame)
+      const px = screenPx(s.x, s.y, s.z, 0.6), L = lodLevel(s, px);
+      s.distK = farFade(px);
+      if (s.mesh.geometry !== this.geos[L]) s.mesh.geometry = this.geos[L];
       showFade(s);
       s.grp.position.set(s.x, s.y, s.z);
       s.grp.rotation.set(-s.tp, s.heading, s.tr);
