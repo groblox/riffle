@@ -365,6 +365,20 @@ function makeTerrainMaterial(far = false) {
 }
 
 export function buildTerrain(scene) {
+  const it = terrainSteps(scene);
+  let s;
+  while (!(s = it.next()).done) { /* all at once */ }
+  return s.value;
+}
+// the same build with a pause (e.g. a frame) between its steps, so the boot never holds the main thread long (TR-090)
+export async function buildTerrainAsync(scene, pause) {
+  const it = terrainSteps(scene);
+  let s;
+  while (!(s = it.next()).done) await pause();
+  return s.value;
+}
+
+function* terrainSteps(scene) {
   buildGrid();
   const N = GRID_N + 1;
   const step = (WORLD * 2) / GRID_N;
@@ -413,6 +427,7 @@ export function buildTerrain(scene) {
   near.receiveShadow = true; near.castShadow = true;
   near.name = 'terrain';
   scene.add(near);
+  yield;
 
   // far mesh: polar grid, dense near the play area, sparse toward the horizon
   // (fine enough near the seam with the near mesh that canyon terraces don't step visibly)
@@ -430,6 +445,7 @@ export function buildTerrain(scene) {
   const FNv = (RA + 1) * (RR + 1);
   const fpos = new Float32Array(FNv * 3), fbio = new Float32Array(FNv * 4);
   for (let j = 0; j <= RR; j++) {
+    if (j && j % 60 === 0) yield;
     const rr = R0 + (R1 - R0) * Math.pow(j / RR, 2.2);
     for (let i = 0; i <= RA; i++) {
       const a = i / RA * Math.PI * 2;
@@ -459,6 +475,7 @@ export function buildTerrain(scene) {
   farMesh.receiveShadow = true;
   farMesh.name = 'farTerrain';
   scene.add(farMesh);
+  yield;
 
   // Where the creek runs on past the near terrain and swings round out of sight, the far ring's rings are
   // metres apart and would saw its banks and the water's edge into teeth: carry a fine strip of the same
@@ -512,6 +529,7 @@ export function buildTerrain(scene) {
     strip.receiveShadow = true;
     strip.name = 'creekStrip';
     scene.add(strip);
+    yield;
   }
   return { near, far: farMesh };
 }

@@ -1134,7 +1134,8 @@ function makeDriftwoodMaterial() {
 
 // ---------------- the vegetation system ----------------
 export class Vegetation {
-  constructor(scene, rocks, quality = 1, grassDensity = 1) {
+  // `defer`: build nothing yet; the caller runs buildAsync() (the boot does, so it can yield between steps)
+  constructor(scene, rocks, quality = 1, grassDensity = 1, { defer = false } = {}) {
     this.scene = scene;
     this.rng = new RNG(4242);
     this.rocks = rocks;
@@ -1146,21 +1147,36 @@ export class Vegetation {
     this.lodScale = 1;
     this.grassDensity = grassDensity;
     this.grassFar = 125;
-    this.buildRockIndex();
-    this.buildTrees();
-    this.buildShrubs();
-    this.buildDesert();
-    this.buildHangingGarden();
-    this.buildGrass();
-    this.buildFlowers();
-    this.buildLogs();
-    this.deciduousTrees = this.trees.filter((tr) => tr.kind === 'aspen' || tr.kind === 'willow');
+    if (!defer) for (const _ of this.buildSteps()) { /* all at once */ }
     this._dirty = new Set();
     this._m4 = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
     this._sc = new THREE.Vector3();
     this._p = new THREE.Vector3();
     this._up = new THREE.Vector3(0, 1, 0);
+  }
+
+  // the whole build as a sequence of steps, each `yield` a point where the boot may hand the main thread back for a
+  // frame (TR-090). The steps run in exactly the same order whether they're spread out or not, so every seeded
+  // placement comes out identical.
+  *buildSteps() {
+    this.buildRockIndex();
+    yield* this.buildTrees();
+    yield;
+    yield* this.buildShrubs();
+    yield;
+    this.buildDesert();
+    this.buildHangingGarden();
+    yield;
+    yield* this.buildGrass();
+    yield;
+    this.buildFlowers();
+    this.buildLogs();
+    this.deciduousTrees = this.trees.filter((tr) => tr.kind === 'aspen' || tr.kind === 'willow');
+  }
+  async buildAsync(pause) {
+    for (const _ of this.buildSteps()) await pause();
+    return this;
   }
 
   buildRockIndex() {
@@ -1342,7 +1358,7 @@ export class Vegetation {
     });
   }
 
-  buildTrees() {
+  *buildTrees() {
     const rng = this.rng;
     const grove = (x, z) => noise.fbm2(x * 0.018, z * 0.018, 3);
     // Aspens: groves (clones) on the forest side & meadow edges
@@ -1361,6 +1377,7 @@ export class Vegetation {
       const g = grove(p.x * 1.7, p.z * 1.7);
       return [r.range(0.92, 1.08), r.range(0.9, 1.05), clamp(0.6 + g * 1.4 + r.range(-0.1, 0.1), 0.35, 1.0)];
     });
+    yield;
 
     // Spruce: higher on forest slopes
     // the timberline: a ragged edge a little below the tarn, where the last trees go stunted and sparse
@@ -1401,10 +1418,12 @@ export class Vegetation {
       map: needleTex, flutter: 0.0, stiff: 0.012, deciduous: false, transl: 0.3, translK: 0.25, rough: 0.85,
       colors: { sA: [0.035, 0.075, 0.04], sB: [0.085, 0.15, 0.08], aA: [0.04, 0.08, 0.045], aB: [0.09, 0.15, 0.09] },
     }, 1, (p, r) => [r.range(0.85, 1.1), r.range(0.9, 1.1), 1]);
+    yield;
     this.makeTreeSet('krummholz', [0, 1, 2, 3].map((i) => buildKrummholz.bind(null, 31 + i)), krumm, {
       map: needleTex, flutter: 0.0, stiff: 0.008, deciduous: false, transl: 0.3, translK: 0.25, rough: 0.85,
       colors: { sA: [0.035, 0.075, 0.04], sB: [0.085, 0.15, 0.08], aA: [0.04, 0.08, 0.045], aB: [0.09, 0.15, 0.09] },
     }, 1, (p, r) => [r.range(0.8, 1.0), r.range(0.85, 1.0), 1], 'spruce');
+    yield;
 
     // Junipers & pinyon on the canyon side and scattered over the desert floor
     const junipers = this.scatter(Math.round(190 * this.quality + 20), ({ n, b, u, above }) => {
@@ -1419,7 +1438,7 @@ export class Vegetation {
     }, 2, (p, r) => [r.range(0.85, 1.1), r.range(0.9, 1.1), 1]);
   }
 
-  buildShrubs() {
+  *buildShrubs() {
     const sets = [
       { kind: 'sage', count: 900, tex: makeScaleSprayTexture(41), colors: { sA: [0.36, 0.38, 0.3], sB: [0.55, 0.56, 0.47], aA: [0.38, 0.38, 0.3], aB: [0.56, 0.55, 0.46] },
         test: ({ n, b, u }) => (n.y < 0.8 || u < 2.5) ? 0 : (b.canyon * 0.6 + b.arid * 0.9 + (1 - b.forest) * 0.08) },
@@ -1441,6 +1460,7 @@ export class Vegetation {
         map: set.tex, flutter: set.kind === 'willow' ? 0.04 : 0.01, stiff: set.kind === 'willow' ? 0.05 : 0.04, deciduous: !!set.deciduous, transl: 0.8, translK: 0.4,
         colors: set.colors,
       }, set.kind === 'willow' ? 3 : 1, (p, r) => [r.range(0.85, 1.1), r.range(0.9, 1.1), r.range(0.6, 1.0)]);
+      yield;
     }
     // willow stems: deep red (red-osier dogwood)
     for (const m of this.scene.children) {
@@ -1510,7 +1530,7 @@ export class Vegetation {
     });
   }
 
-  buildGrass() {
+  *buildGrass() {
     const rng = this.rng;
     const tufts = [buildTuft(1, 9, 0.55, 0.024, 1), buildTuft(2, 8, 0.75, 0.022, 1.2), buildTuft(3, 10, 0.42, 0.026, 0.8)];
     const meadowMat = makeGrassMaterial({ baseS: [0.08, 0.14, 0.03], tipS: [0.3, 0.45, 0.12], baseA: [0.16, 0.11, 0.05], tipA: [0.6, 0.43, 0.19] }, 'grass');
@@ -1530,6 +1550,7 @@ export class Vegetation {
     const ext = BOUNDS + 18;
     let placed = 0;
     for (let i = 0; i < total * 3 && placed < total; i++) {
+      if (i && i % 80000 === 0) yield;
       const x = rng.range(-ext, ext), z = rng.range(-ext, ext);
       const wl = waterLevel(z), g = groundAt(x, z);
       const above = g - wl;
@@ -1581,8 +1602,11 @@ export class Vegetation {
       if (this.nearRock(x, z, 0.1)) continue;
       getChunk(x, z).reeds.push({ x, z, y: g, s: rng.range(0.6, 1.2), tint: [rng.range(0.9, 1.1), rng.range(0.9, 1.1), 1] });
     }
+    yield;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+    let built = 0;
     for (const c of chunks.values()) {
+      if (++built % 48 === 0) yield;
       const group = new THREE.Group();
       group.userData.center = new THREE.Vector3(c.cx, 0, c.cz);
       for (let v = 0; v < 6; v++) {
