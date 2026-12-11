@@ -169,16 +169,72 @@ export function makeWaterNormalTexture(size = 256) {
   return makeTex(data, size);
 }
 
-// Canvas helper
+// Canvas helper. opts.coverage = an alpha-test threshold (0..1): the texture then gets its own mip chain that keeps
+// the share of texels past that threshold the same at every level (see coverageMips).
 export function canvasTexture(w, h, draw, opts = {}) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const g = c.getContext('2d');
+  const g = c.getContext('2d', opts.coverage ? { willReadFrequently: true } : undefined);
   draw(g, w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = opts.linear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   t.anisotropy = 4;
   if (opts.repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (opts.coverage) {
+    t.mipmaps = coverageMips(g.getImageData(0, 0, w, h), opts.coverage);
+    t.generateMipmaps = false;
+  }
   return t;
+}
+
+// Coverage-preserving mip chain for alpha-tested cutouts (needles, leaves, flowers; TR-028). A plain box-filtered
+// mip averages thin opaque strokes with the clear gaps around them until nothing passes the alpha test, so a
+// distant spruce turns into bare poles. Each level here is an alpha-weighted 2x2 average of the level above (so the
+// clear texels' black never bleeds into the colour channels, which carry data: brightness, colour pick, twig and
+// flower markers), then its alpha is scaled until the same fraction of texels passes `threshold` as at level 0.
+// Clear texels take the level's mean colour so bilinear filtering at a cutout's edge doesn't pull the colour to black.
+export function coverageMips(img, threshold) {
+  let w = img.width, h = img.height;
+  const T = threshold * 255;
+  // level 0 as premultiplied floats
+  let cur = new Float32Array(w * h * 4);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    const a = img.data[i + 3] / 255;
+    cur[i] = img.data[i] * a; cur[i + 1] = img.data[i + 1] * a; cur[i + 2] = img.data[i + 2] * a; cur[i + 3] = img.data[i + 3];
+  }
+  let pass = 0;
+  for (let i = 3; i < cur.length; i += 4) if (cur[i] > T) pass++;
+  const target = pass / (w * h);
+  const out = (f, fw, fh, scale) => {
+    const d = new ImageData(fw, fh), o = d.data;
+    let mr = 0, mg = 0, mb = 0, ma = 0;
+    for (let i = 0; i < f.length; i += 4) { mr += f[i]; mg += f[i + 1]; mb += f[i + 2]; ma += f[i + 3] / 255; }
+    const fill = ma > 0 ? [mr / ma, mg / ma, mb / ma] : [0, 0, 0];
+    for (let i = 0; i < f.length; i += 4) {
+      const a = f[i + 3] / 255;
+      if (a > 1e-4) { o[i] = f[i] / a; o[i + 1] = f[i + 1] / a; o[i + 2] = f[i + 2] / a; } else { o[i] = fill[0]; o[i + 1] = fill[1]; o[i + 2] = fill[2]; }
+      o[i + 3] = Math.min(255, f[i + 3] * scale);
+    }
+    return d;
+  };
+  const mips = [out(cur, w, h, 1)];
+  while (w > 1 || h > 1) {
+    const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1);
+    const nx = new Float32Array(nw * nh * 4);
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+      const o = (y * nw + x) * 4;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+        const sx = Math.min(w - 1, x * 2 + dx), sy = Math.min(h - 1, y * 2 + dy), s = (sy * w + sx) * 4;
+        nx[o] += cur[s] * 0.25; nx[o + 1] += cur[s + 1] * 0.25; nx[o + 2] += cur[s + 2] * 0.25; nx[o + 3] += cur[s + 3] * 0.25;
+      }
+    }
+    w = nw; h = nh; cur = nx;
+    // the alpha scale that restores level 0's coverage (bisection: coverage only grows with the scale)
+    const cov = (k) => { let n = 0; for (let i = 3; i < cur.length; i += 4) if (cur[i] * k > T) n++; return n / (w * h); };
+    let lo = 1, hi = 1;
+    if (cov(1) < target) { hi = 2; while (cov(hi) < target && hi < 64) hi *= 2; for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (cov(m) < target) lo = m; else hi = m; } }
+    mips.push(out(cur, w, h, hi));
+  }
+  return mips;
 }
 
 let _shared = null;

@@ -22,6 +22,8 @@ function leafTexture() {
   });
 }
 
+const SETTLE = 0.3; // seconds for a landed leaf to lie flat
+
 export class Leaves {
   constructor(scene, water, max = 600) {
     this.max = max;
@@ -50,7 +52,7 @@ export class Leaves {
     this.mesh.frustumCulled = false;
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
     scene.add(this.mesh);
-    this.m4 = new THREE.Matrix4(); this.q = new THREE.Quaternion(); this.e = new THREE.Euler(); this.s = new THREE.Vector3(); this.p = new THREE.Vector3();
+    this.m4 = new THREE.Matrix4(); this.q = new THREE.Quaternion(); this.q2 = new THREE.Quaternion(); this.e = new THREE.Euler(); this.s = new THREE.Vector3(); this.p = new THREE.Vector3();
     this.flow = { x: 0, z: 0 };
   }
 
@@ -73,6 +75,15 @@ export class Leaves {
     return r < 0.55 ? [0.95, 0.68, 0.08] : r < 0.85 ? [0.92, 0.45, 0.05] : [0.7, 0.2, 0.05];
   }
 
+  // A leaf that lands keeps the tumbling orientation it had and settles flat over SETTLE seconds (TR-137):
+  // the orientation it fell with, saved here, is eased into the flat one in the instance pass below.
+  land(L) {
+    this.e.set(L.rx, L.ry, L.rz, 'XYZ');
+    this.q.setFromEuler(this.e);
+    L.q0 = [this.q.x, this.q.y, this.q.z, this.q.w];
+    L.settle = 0;
+  }
+
   update(dt) {
     const t = U.uTime.value;
     const wind = U.uWind.value;
@@ -91,14 +102,16 @@ export class Leaves {
         L.rx += L.sx * dt; L.ry += L.sy * dt; L.rz += L.sz * dt;
         const wl = waterLevel(L.z);
         if (isWater(L.x, L.z, 0.02) && L.y <= wl + 0.01) {
+          this.land(L);
           L.mode = 'water'; L.y = wl; L.rx = -Math.PI / 2 + (Math.random() - 0.5) * 0.3; L.rz = 0;
           this.water.disturb(L.x, L.z, 0.2, 0.006);
           L.life = Math.max(L.life, L.age + 120);
         } else {
           const g = groundAt(L.x, L.z);
-          if (L.y <= g + 0.02) { L.mode = 'ground'; L.y = g + 0.02; L.rx = -Math.PI / 2 + (Math.random() - 0.5) * 0.5; L.rz = 0; L.life = Math.min(L.life, L.age + 30 + Math.random() * 30); }
+          if (L.y <= g + 0.02) { this.land(L); L.mode = 'ground'; L.y = g + 0.02; L.rx = -Math.PI / 2 + (Math.random() - 0.5) * 0.5; L.rz = 0; L.life = Math.min(L.life, L.age + 30 + Math.random() * 30); }
         }
       } else if (L.mode === 'water') {
+        if (L.q0) L.settle += dt;
         const f = flowAt(L.x, L.z, this.flow);
         const k = L.boat ? 0.85 : 0.95;
         L.vx += (f.x * k - L.vx) * Math.min(1, dt * 1.6) + Math.sin(t * 0.7 + L.seed) * 0.05 * dt;
@@ -125,8 +138,21 @@ export class Leaves {
       this.q.setFromEuler(this.e);
       const fade = Math.min(1, (L.life - L.age) / 3);
       const sc = L.size * (L.boat ? 3.5 : 1) * fade;
+      let lift = 0;
+      if (L.mode !== 'fall' && L.q0) {
+        if (L.mode === 'ground') L.settle += dt;
+        const k = Math.min(1, L.settle / SETTLE);
+        if (k >= 1) L.q0 = null;
+        else {
+          // ease out: the leaf tips over quickly at first, then lies down softly; held up by its edge meanwhile
+          const e = 1 - (1 - k) * (1 - k) * (1 - k);
+          this.q2.set(L.q0[0], L.q0[1], L.q0[2], L.q0[3]);
+          this.q.copy(this.q2.slerp(this.q, e));
+          lift = sc * 0.45 * (1 - e);
+        }
+      }
       this.s.set(sc, sc, sc);
-      this.p.set(L.x, L.y, L.z);
+      this.p.set(L.x, L.y + lift, L.z);
       this.m4.compose(this.p, this.q, this.s);
       this.mesh.setMatrixAt(i, this.m4);
       this.mesh.instanceColor.setXYZ(i, L.c[0], L.c[1], L.c[2]);

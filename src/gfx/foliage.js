@@ -53,7 +53,7 @@ export function makeLeafClusterTexture(kind = 'aspen', seed = 1) {
       g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.9); g.stroke();
       g.restore();
     }
-  }, { linear: true });
+  }, { linear: true, coverage: 0.45 });
 }
 
 export function makeNeedleTexture(seed = 3) {
@@ -78,12 +78,12 @@ export function makeNeedleTexture(seed = 3) {
           const a = ang + sgn * (0.9 + rnd() * 0.5);
           const nl = 9 + rnd() * 8 * (1 - t * 0.4);
           const br = Math.floor(150 + rnd() * 105);
-          g.strokeStyle = `rgb(${br},${Math.floor(rnd() * 255)},200)`; g.lineWidth = 1.6;
+          g.strokeStyle = `rgb(${br},${Math.floor(rnd() * 255)},200)`; g.lineWidth = 2.3;
           g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * nl, y + Math.sin(a) * nl); g.stroke();
         }
       }
     }
-  }, { linear: true });
+  }, { linear: true, coverage: 0.45 });
 }
 
 export function makeScaleSprayTexture(seed = 5, flowers = false) {
@@ -105,7 +105,7 @@ export function makeScaleSprayTexture(seed = 5, flowers = false) {
         g.beginPath(); g.arc(x, y, 3 + rnd() * 4, 0, Math.PI * 2); g.fill();
       }
     }
-  }, { linear: true });
+  }, { linear: true, coverage: 0.45 });
 }
 
 // ---------- shader pieces ----------
@@ -118,6 +118,7 @@ varying vec3 vWorldPos;
 varying vec3 vTint;
 varying float vPhase;
 varying float vHeightF;
+varying float vSize;     // the plant's height in metres (material height x instance scale), for the near-fade
 uniform float uStiff;
 uniform float uFlutter;
 uniform float uTreeH;
@@ -143,17 +144,21 @@ const treeWindVertex = /* glsl */`
   vec2 disp = wdir * bend;
   // shake when clicked
   disp += vec2(sin(uTime * 13.0 + basePos.x), cos(uTime * 11.0 + basePos.z)) * aShake * hf * hf * 0.35 * instScale;
-  // leaf flutter (quaking)
+  // leaf flutter (quaking). In still air the leaves rest: only a faint whisper (about 3% of the breezy
+  // flutter) is left at wind 0, rising to the full quake by a moderate breeze (TR-128, owner Q14). A shaken
+  // tree still quakes hard whatever the wind.
   #ifdef IS_LEAF
     float ph = aLeaf.w * 6.2831;
     float fl = sin(uTime * (9.0 + aLeaf.w * 7.0) + ph) * (0.35 + 0.65 * uWind.z) + sin(uTime * 23.0 + ph * 3.0) * 0.25;
+    float still = mix(0.04, 1.0, smoothstep(0.0, 0.5, uWind.z));
     vec3 fdir = normalize(normal + vec3(0.001));
-    wpos.xyz += (mat3(modelMatrix) * fdir) * fl * uFlutter * (0.4 + aShake * 4.0) * instScale;
+    wpos.xyz += (mat3(modelMatrix) * fdir) * fl * uFlutter * (0.4 * still + aShake * 4.0) * instScale;
   #endif
   wpos.xz += disp;
   wpos.y -= dot(disp, disp) * 0.15 / max(hgt, 0.5);
   vWorldPos = wpos.xyz;
   vHeightF = hf;
+  vSize = uTreeH * instScale;
   mvPosition = viewMatrix * wpos;
   gl_Position = projectionMatrix * mvPosition;
 `;
@@ -194,7 +199,7 @@ export function makeFoliageMaterial(opts) {
     vertexHead: (opts.isLeaf ? '#define IS_LEAF\n' : '') + foliageVertHead,
     fragmentHead: /* glsl */`
       ${commonGLSL}
-      varying vec3 vWorldPos; varying vec3 vTint; varying float vHeightF;
+      varying vec3 vWorldPos; varying vec3 vTint; varying float vHeightF; varying float vSize;
       uniform vec3 uSA, uSB, uAA, uAB, uFlowerCol; uniform float uDecid;
     `,
     vertex: {
@@ -208,8 +213,11 @@ export function makeFoliageMaterial(opts) {
         // seasonal leaf drop
         float drop = uDecid * smoothstep(1.0, 1.9, uSeason + hash12(floor(vMapUv * 24.0) + vTint.xy * 13.0) * 0.6);
         if (drop > 0.5) discard;
+        // near-fade, scaled by the plant's size (TR-009): a shrub's cards only dissolve within ~0.2-0.5 m of the lens,
+        // a tall tree's within ~0.4-1.2 m, so nothing melts away at normal viewing distance but a card never fills the lens
         float camD = length(vWorldPos - cameraPosition);
-        float nearFade = smoothstep(1.2, 5.0, camD);
+        float nf1 = clamp(vSize * 0.09, 0.5, 1.2);
+        float nearFade = smoothstep(nf1 * 0.35, nf1, camD);
         float autumn = clamp(uSeason, 0.0, 1.0);
         vec3 cs = mix(uSA, uSB, pick);
         vec3 ca = mix(uAA, uAB, pick);
@@ -234,12 +242,24 @@ export function makeFoliageMaterial(opts) {
   return mat;
 }
 
+// Shadow caster for leaves and bark. Leaves drop exactly as in makeFoliageMaterial (same hash, same season ramp),
+// so a bare winter aspen, oak or willow casts only its branches' shadow, not last summer's crown (TR-010).
 export function makeFoliageDepthMaterial(map, isLeaf, opts = {}) {
   const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: 0.45 });
   patchMaterial(mat, {
-    uniforms: { uStiff: { value: opts.stiff ?? 0.03 }, uFlutter: { value: opts.flutter ?? 0 }, uTreeH: { value: opts.treeH ?? 10 } },
-    vertexHead: (isLeaf ? '#define IS_LEAF\n' : '') + foliageVertHead.replace('attribute vec3 aTint;', 'attribute vec3 aTint;'),
-    vertex: { project_vertex: treeWindVertex },
+    uniforms: { uStiff: { value: opts.stiff ?? 0.03 }, uFlutter: { value: opts.flutter ?? 0 }, uTreeH: { value: opts.treeH ?? 10 }, uDecid: { value: opts.deciduous ? 1 : 0 } },
+    vertexHead: (isLeaf ? '#define IS_LEAF\n' : '') + foliageVertHead,
+    fragmentHead: isLeaf ? /* glsl */`
+      ${commonGLSL}
+      varying vec3 vTint;
+      uniform float uDecid;
+    ` : '',
+    vertex: { project_vertex: treeWindVertex + (isLeaf ? 'vTint = aTint;' : '') },
+    fragment: isLeaf ? {
+      alphatest_fragment: /* glsl */`$
+        if (uDecid * smoothstep(1.0, 1.9, uSeason + hash12(floor(vMapUv * 24.0) + vTint.xy * 13.0) * 0.6) > 0.5) discard;
+      `,
+    } : {},
   }, isLeaf ? 'foliage-depth-leaf' : 'foliage-depth-bark');
   return mat;
 }
@@ -258,8 +278,9 @@ export function makeBarkMaterial(kind, opts = {}) {
     vertex: { project_vertex: treeWindVertex + `vTint = aTint; vObj = objP;`, worldpos_vertex: `vec4 worldPosition = vec4(vWorldPos, 1.0);` },
     fragment: {
       map_fragment: /* glsl */`
+        // bark fades only right at the lens (TR-009): trunks and stems stay solid at any normal distance
         float camD = length(vWorldPos - cameraPosition);
-        diffuseColor.a = smoothstep(0.8, 3.5, camD);
+        diffuseColor.a = smoothstep(0.2, 0.55, camD);
         if (diffuseColor.a < 0.01) discard;
         float ang = atan(vObj.x, vObj.z);
         vec2 buv = vec2(ang * 0.32, vObj.y * 0.55);

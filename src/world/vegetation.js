@@ -73,6 +73,15 @@ function randomUnit(rng) {
   return new THREE.Vector3(r * Math.cos(a), u, r * Math.sin(a));
 }
 
+// the lowest ground under a ring of radius r around (x, z): a trunk set this deep never shows its open end
+function ringLow(x, z, r) {
+  let lo = groundAt(x, z);
+  for (let a = 0; a < 12; a++) lo = Math.min(lo, groundAt(x + Math.cos(a * 0.5236) * r, z + Math.sin(a * 0.5236) * r));
+  return lo;
+}
+// trunk radius at the ground for each tree set (metres, unscaled); shrubs default to a thin stem
+const TRUNK_R = { spruce: 0.3, aspen: 0.22, juniper: 0.22 };
+
 // ---------------- tree builders ----------------
 function buildAspen(seed) {
   const rng = new RNG(seed);
@@ -574,90 +583,110 @@ function makeGrassMaterial(colors, key, opts = {}) {
 }
 
 // ---------------- flowers ----------------
+// Atlas, 4 species x 2 rows. Top row: the plant from the side, several blooms on branching stems so a patch reads
+// as flowers and not as one sticker per stem (TR-072). Bottom row: the same plant seen from above, drawn on a flat
+// card at bloom height so a flower seen from a standing eye is a bloom, not a star of crossed cards.
+// 0 Colorado columbine, 1 Indian paintbrush, 2 aster, 3 blanketflower.
 function makeFlowerAtlas() {
-  return canvasTexture(1024, 256, (g, W, H) => {
-    g.clearRect(0, 0, W, H);
-    const cell = 256;
-    const stem = (x0, top, col = '#4f6b2a') => {
-      g.strokeStyle = col; g.lineWidth = 5; g.lineCap = 'round';
-      g.beginPath(); g.moveTo(x0, H); g.quadraticCurveTo(x0 + 8, (H + top) / 2, x0, top); g.stroke();
-      // leaves
+  return canvasTexture(1024, 512, (g, W) => {
+    g.clearRect(0, 0, W, 512);
+    const cell = 256, H = 256;
+    const stem = (x0, y0, x1, y1, col = '#4f6b2a', w = 5) => {
+      g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo((x0 + x1) / 2 + 8, (y0 + y1) / 2, x1, y1); g.stroke();
+    };
+    const leaves = (x0, col, n = 3, len = 24) => {
       g.fillStyle = col;
-      for (let i = 0; i < 3; i++) {
-        const y = H - 40 - i * 40; const s = i % 2 ? 1 : -1;
-        g.beginPath(); g.ellipse(x0 + s * 18, y, 22, 6, s * 0.6, 0, Math.PI * 2); g.fill();
+      for (let i = 0; i < n; i++) {
+        const y = H - 30 - i * 34, s = i % 2 ? 1 : -1;
+        g.beginPath(); g.ellipse(x0 + s * 18, y, len, 6, s * 0.6, 0, Math.PI * 2); g.fill();
       }
     };
-    // 0: Colorado columbine
-    {
-      const cx = cell * 0.5, cy = 70;
-      stem(cx, cy + 20);
+    // a columbine bloom: five blue sepals, five white petals, a gold boss (r ~ 1 = the full flower)
+    const columbine = (cx, cy, r) => {
       for (let i = 0; i < 5; i++) {
-        const a = -Math.PI / 2 + i / 5 * Math.PI * 2;
-        g.save(); g.translate(cx, cy); g.rotate(a);
-        g.fillStyle = '#5a6fd6'; g.beginPath(); g.ellipse(0, -34, 14, 36, 0, 0, Math.PI * 2); g.fill();
-        g.fillStyle = '#7d8ff0'; g.beginPath(); g.ellipse(0, -30, 7, 24, 0, 0, Math.PI * 2); g.fill();
+        g.save(); g.translate(cx, cy); g.rotate(-Math.PI / 2 + i / 5 * Math.PI * 2);
+        g.fillStyle = '#4f63d0'; g.beginPath(); g.ellipse(0, -r * 0.5, r * 0.2, r * 0.52, 0, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#7d8ff0'; g.beginPath(); g.ellipse(0, -r * 0.45, r * 0.1, r * 0.34, 0, 0, Math.PI * 2); g.fill();
         g.restore();
       }
       for (let i = 0; i < 5; i++) {
-        const a = -Math.PI / 2 + (i + 0.5) / 5 * Math.PI * 2;
-        g.save(); g.translate(cx, cy); g.rotate(a);
-        g.fillStyle = '#f6f3ea'; g.beginPath(); g.ellipse(0, -20, 11, 20, 0, 0, Math.PI * 2); g.fill();
+        g.save(); g.translate(cx, cy); g.rotate(-Math.PI / 2 + (i + 0.5) / 5 * Math.PI * 2);
+        g.fillStyle = '#f6f3ea'; g.beginPath(); g.ellipse(0, -r * 0.28, r * 0.16, r * 0.3, 0, 0, Math.PI * 2); g.fill();
         g.restore();
       }
-      g.fillStyle = '#f2c84a'; g.beginPath(); g.arc(cx, cy, 9, 0, Math.PI * 2); g.fill();
-    }
-    // 1: Indian paintbrush
-    {
-      const cx = cell * 1.5;
-      stem(cx, 60, '#5d6b2c');
-      for (let i = 0; i < 26; i++) {
-        const y = 40 + i * 4.2, w = 22 - i * 0.35;
+      g.fillStyle = '#f2c84a'; g.beginPath(); g.arc(cx, cy, r * 0.13, 0, Math.PI * 2); g.fill();
+    };
+    const daisy = (cx, cy, r, n, petal, centre, eye) => {
+      for (let i = 0; i < n; i++) {
+        g.save(); g.translate(cx, cy); g.rotate(i / n * Math.PI * 2);
+        g.fillStyle = typeof petal === 'function' ? petal(r) : petal;
+        g.beginPath(); g.ellipse(0, -r * 0.55, r * (n > 16 ? 0.11 : 0.2), r * 0.47, 0, 0, Math.PI * 2); g.fill(); g.restore();
+      }
+      g.fillStyle = centre; g.beginPath(); g.arc(cx, cy, r * 0.26, 0, Math.PI * 2); g.fill();
+      if (eye) { g.fillStyle = eye; g.beginPath(); g.arc(cx, cy, r * 0.13, 0, Math.PI * 2); g.fill(); }
+    };
+    const blanket = (r) => { const gr = g.createLinearGradient(0, 0, 0, -r); gr.addColorStop(0, '#c8321e'); gr.addColorStop(0.55, '#f08a24'); gr.addColorStop(1, '#ffd23a'); return gr; };
+    const brush = (cx, top, len, w) => {
+      for (let i = 0; i < 16; i++) {
+        const y = top + i * len / 16, ww = w * (0.55 + 0.45 * Math.min(1, i / 5));
         g.fillStyle = i % 3 === 0 ? '#ff6a2a' : i % 3 === 1 ? '#e8401e' : '#f58a3c';
-        g.beginPath(); g.ellipse(cx + Math.sin(i * 2.1) * w * 0.6, y, 12, 9, Math.sin(i), 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.ellipse(cx + Math.sin(i * 2.1) * ww * 0.5, y, ww * 0.6, len / 10, Math.sin(i), 0, Math.PI * 2); g.fill();
       }
+    };
+    // ---- top row: side views ----
+    { // columbine: two open flowers and a bud on branching stems
+      const cx = cell * 0.5;
+      leaves(cx, '#4f6b2a', 2, 26);
+      stem(cx, H, cx - 52, 66); stem(cx, H, cx + 50, 100); stem(cx + 10, H, cx + 8, 150, '#4f6b2a', 4);
+      columbine(cx - 52, 66, 60); columbine(cx + 50, 100, 52);
+      g.fillStyle = '#5a6fd6'; g.beginPath(); g.ellipse(cx + 8, 140, 9, 15, 0.3, 0, Math.PI * 2); g.fill();
     }
-    // 2: purple aster
-    {
-      const cx = cell * 2.5, cy = 74;
-      stem(cx, cy + 10);
-      g.fillStyle = '#a77ad9';
-      for (let i = 0; i < 22; i++) {
-        const a = i / 22 * Math.PI * 2;
-        g.save(); g.translate(cx, cy); g.rotate(a);
-        g.beginPath(); g.ellipse(0, -30, 6, 26, 0, 0, Math.PI * 2); g.fill(); g.restore();
-      }
-      g.fillStyle = '#f4c534'; g.beginPath(); g.arc(cx, cy, 15, 0, Math.PI * 2); g.fill();
-      g.fillStyle = '#d9962a'; g.beginPath(); g.arc(cx, cy, 8, 0, Math.PI * 2); g.fill();
+    { // paintbrush: three spikes of scarlet bracts
+      const cx = cell * 1.5;
+      for (const [dx, top] of [[-42, 50], [6, 28], [46, 74]]) { stem(cx + dx * 0.3, H, cx + dx, top + 60, '#5d6b2c'); brush(cx + dx, top, 96, 34); }
+      leaves(cx, '#5d6b2c', 2, 22);
     }
-    // 3: blanketflower / yellow daisy
-    {
-      const cx = cell * 3.5, cy = 74;
-      stem(cx, cy + 10, '#5c7030');
-      for (let i = 0; i < 14; i++) {
-        const a = i / 14 * Math.PI * 2;
-        g.save(); g.translate(cx, cy); g.rotate(a);
-        const grad = g.createLinearGradient(0, 0, 0, -56);
-        grad.addColorStop(0, '#c8321e'); grad.addColorStop(0.55, '#f08a24'); grad.addColorStop(1, '#ffd23a');
-        g.fillStyle = grad; g.beginPath(); g.ellipse(0, -30, 11, 28, 0, 0, Math.PI * 2); g.fill(); g.restore();
-      }
-      g.fillStyle = '#6b2414'; g.beginPath(); g.arc(cx, cy, 14, 0, Math.PI * 2); g.fill();
+    { // aster: a branched head of small purple daisies
+      const cx = cell * 2.5;
+      leaves(cx, '#4f6b2a', 2, 24);
+      for (const [dx, y, r] of [[-60, 70, 40], [0, 44, 44], [58, 78, 40], [-26, 120, 34], [34, 128, 32]]) { stem(cx, H, cx + dx, y, '#4f6b2a', 4); daisy(cx + dx, y, r, 22, '#a77ad9', '#f4c534', '#d9962a'); }
     }
-  });
+    { // blanketflower: two big red-and-gold heads
+      const cx = cell * 3.5;
+      leaves(cx, '#5c7030', 3, 22);
+      stem(cx, H, cx - 40, 70, '#5c7030'); stem(cx, H, cx + 44, 104, '#5c7030');
+      daisy(cx - 40, 70, 58, 14, blanket, '#6b2414'); daisy(cx + 44, 104, 50, 14, blanket, '#6b2414');
+    }
+    // ---- bottom row: the same plants from above ----
+    g.save(); g.translate(0, H);
+    { const cx = cell * 0.5; columbine(cx - 44, 100, 72); columbine(cx + 50, 150, 64); g.fillStyle = '#5a6fd6'; g.beginPath(); g.arc(cx + 20, 60, 12, 0, Math.PI * 2); g.fill(); }
+    { const cx = cell * 1.5; for (const [dx, dy, r] of [[-40, -30, 40], [30, -10, 46], [-8, 44, 40]]) { for (let i = 0; i < 9; i++) { const a = i / 9 * Math.PI * 2; g.fillStyle = i % 2 ? '#e8401e' : '#ff6a2a'; g.beginPath(); g.ellipse(cx + dx + Math.cos(a) * r * 0.45, 128 + dy + Math.sin(a) * r * 0.45, r * 0.35, r * 0.2, a, 0, Math.PI * 2); g.fill(); } g.fillStyle = '#f58a3c'; g.beginPath(); g.arc(cx + dx, 128 + dy, r * 0.32, 0, Math.PI * 2); g.fill(); } }
+    { const cx = cell * 2.5; for (const [dx, dy, r] of [[-56, -40, 44], [16, -60, 40], [58, 10, 44], [-30, 40, 42], [26, 70, 36]]) daisy(cx + dx, 128 + dy, r, 22, '#a77ad9', '#f4c534', '#d9962a'); }
+    { const cx = cell * 3.5; daisy(cx - 40, 100, 66, 14, blanket, '#6b2414'); daisy(cx + 46, 160, 56, 14, blanket, '#6b2414'); }
+    g.restore();
+  }, { coverage: 0.5 });
 }
 
 function buildFlowerGeo() {
-  // 3 crossed vertical quads, base at y=0, size 1x1 (scaled per instance)
+  // 3 crossed vertical quads (side views, the atlas's top row), base at y=0, size 1x1 (scaled per instance),
+  // and one flat card at bloom height showing the plant from above (the atlas's bottom row)
   const pos = [], nor = [], uv = [], idx = [];
+  const V0 = 0.502, V1 = 0.998;
   for (let i = 0; i < 3; i++) {
     const a = i / 3 * Math.PI;
     const dx = Math.cos(a) * 0.5, dz = Math.sin(a) * 0.5;
     const b = pos.length / 3;
     pos.push(-dx, 0, -dz, dx, 0, dz, dx, 1, dz, -dx, 1, -dz);
     for (let k = 0; k < 4; k++) nor.push(0, 1, 0);
-    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+    uv.push(0, V0, 1, V0, 1, V1, 0, V1);
     idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
   }
+  const b = pos.length / 3, y = 0.66, r = 0.36;
+  pos.push(-r, y, r, r, y, r, r, y, -r, -r, y, -r);
+  for (let k = 0; k < 4; k++) nor.push(0, 1, 0);
+  uv.push(0, 0.002, 1, 0.002, 1, 0.498, 0, 0.498);
+  idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
@@ -670,17 +699,29 @@ function makeFlowerMaterial(map) {
   const mat = new THREE.MeshStandardMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.7, alphaToCoverage: true });
   patchMaterial(mat, {
     vertexHead: /* glsl */`${commonGLSL}
-      attribute float aType; attribute float aBloom; varying vec3 vWorldPos; varying float vBloomF;`,
-    fragmentHead: `${commonGLSL} varying float vBloomF;`,
+      attribute float aType; attribute float aBloom; varying vec3 vWorldPos; varying float vBloomF; varying float vWilt;`,
+    fragmentHead: `${commonGLSL} varying float vBloomF; varying float vWilt;`,
     vertex: {
-      uv_vertex: `$ vMapUv.x = (vMapUv.x + aType) * 0.25;`,
+      // aType 0-3: the species; +4 marks a flower the player planted
+      uv_vertex: `$ vMapUv.x = (vMapUv.x + mod(aType, 4.0)) * 0.25;`,
       project_vertex: /* glsl */`
         vec3 tp = transformed;
+        vec3 basePos = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
+        // the season: each plant goes over at its own moment (TR-051), and the summer flowers (columbine,
+        // paintbrush, blanketflower) are spent before autumn while the asters carry on into it (TR-072).
+        // Wilting droops and shrinks the plant and browns it; a spent plant is gone.
+        float planted = step(3.5, aType);
+        float sp = aType - planted * 4.0;
+        float late = max(planted, step(1.5, sp) * step(sp, 2.5));
+        float th = mix(0.72, 1.55, late) + hash12(basePos.xz * 0.37 + 0.5) * 0.32;
+        float wilt = smoothstep(th - 0.3, th, uSeason);
+        tp.y *= 1.0 - wilt * 0.6;
+        tp.xz *= 1.0 - wilt * 0.45;
+        tp *= step(wilt, 0.995);
         // bloom pop: scale up around the head
         tp.xz *= 1.0 + aBloom * 0.5 * smoothstep(0.4, 1.0, tp.y);
         tp.y *= 1.0 + aBloom * 0.15;
         vec4 mvPosition = instanceMatrix * vec4(tp, 1.0);
-        vec3 basePos = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
         vec4 wpos = modelMatrix * mvPosition;
         float t = tp.y;
         vec2 w = windField(wpos.xyz, basePos.x * 3.1) * 0.7 + pushField(basePos) * 1.4;
@@ -690,13 +731,14 @@ function makeFlowerMaterial(map) {
         mvPosition = viewMatrix * wpos;
         gl_Position = projectionMatrix * mvPosition;
         vBloomF = aBloom;
+        vWilt = wilt;
       `,
       worldpos_vertex: `vec4 worldPosition = vec4(vWorldPos, 1.0);`,
     },
     fragment: {
       map_fragment: `$
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.36, 0.22), smoothstep(1.2, 1.8, uSeason) * 0.8);
-        if (uSeason > 1.85) discard;`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.36, 0.22), smoothstep(0.1, 0.8, vWilt) * 0.85);
+        if (vWilt > 0.995) discard;`,
       emissivemap_fragment: `$ totalEmissiveRadiance += diffuseColor.rgb * vBloomF * 0.6;`,
     },
   }, 'flower');
@@ -904,11 +946,13 @@ export class Vegetation {
     const variants = builders.map((f, i) => f(i));
     const H = variants.reduce((a, v) => a + v.H, 0) / variants.length;
     const leafMat = makeFoliageMaterial({ ...matOpts, treeH: H, key: name + '-leaf', isLeaf: true });
-    const leafDepth = makeFoliageDepthMaterial(matOpts.map, true, { stiff: matOpts.stiff, flutter: matOpts.flutter, treeH: H, key: name + '-ld' });
+    const leafDepth = makeFoliageDepthMaterial(matOpts.map, true, { stiff: matOpts.stiff, flutter: matOpts.flutter, treeH: H, deciduous: matOpts.deciduous, key: name + '-ld' });
     const barkMat = makeBarkMaterial(barkKind, { stiff: matOpts.stiff, treeH: H });
     const barkDepth = makeFoliageDepthMaterial(null, false, { stiff: matOpts.stiff, treeH: H, key: name + '-bd' });
     const per = variants.map(() => []);
     placements.forEach((p, i) => per[i % variants.length].push(p));
+    // the trunk's radius at the ground (metres, before instance scale), for sinking the base into a slope
+    const baseR = TRUNK_R[name] ?? 0.06;
     const rng = this.rng;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3();
     variants.forEach((vr, vi) => {
@@ -927,12 +971,14 @@ export class Vegetation {
         if (name === 'spruce') q.setFromEuler(new THREE.Euler(rng.range(-0.035, 0.035), rng.range(0, Math.PI * 2), rng.range(-0.035, 0.035), 'YXZ'));
         else q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng.range(0, Math.PI * 2));
         s.set(sc, sc, sc);
-        v.set(p.x, p.y - 0.15, p.z);
+        // sink the base until the whole trunk ring is in the ground, so no open tube end shows on the downhill
+        // side of a steep slope (TR-011): the lowest ground under the ring, less a hand's depth
+        v.set(p.x, Math.min(p.y - 0.15, ringLow(p.x, p.z, baseR * sc) - 0.1), p.z);
         m4.compose(v, q, s);
         leafIM.setMatrixAt(i, m4); trunkIM.setMatrixAt(i, m4);
         const t = tintFn(p, rng);
         tint[i * 3] = t[0]; tint[i * 3 + 1] = t[1]; tint[i * 3 + 2] = t[2];
-        this.trees.push({ kind: name, x: p.x, z: p.z, y: p.y, h: vr.H * sc, r: (name === 'spruce' ? 2.5 : name === 'aspen' ? 2.0 : 1.6) * sc, shakeAttr: shake, index: i, shake: 0, leafIM });
+        this.trees.push({ kind: name, x: p.x, z: p.z, y: p.y, base: v.y, h: vr.H * sc, r: (name === 'spruce' ? 2.5 : name === 'aspen' ? 2.0 : 1.6) * sc, shakeAttr: shake, index: i, shake: 0, leafIM });
       });
       const tintAttr = new THREE.InstancedBufferAttribute(tint, 3);
       for (const g of [leafGeo, trunkGeo]) { g.setAttribute('aTint', tintAttr); g.setAttribute('aShake', shake); }
@@ -948,7 +994,8 @@ export class Vegetation {
     const aspens = this.scatter(Math.round(380 * this.quality + 60), ({ x, z, g, n, b, u, above }) => {
       if (n.y < 0.82 || u < 1.9 || above < 0.5) return 0;
       const gv = grove(x, z);
-      return (b.forest * 0.9 + 0.12) * smoothstep(-0.1, 0.22, gv) * (1 - b.canyon) * (1 - b.arid) * (1 - smoothstep(26, 48, g));
+      // the small floor lets groves reach the meadow edges, but never past the forest's last reach (TR-053): no aspen on the desert side
+      return (b.forest * 0.9 + 0.12 * smoothstep(0.0, 0.08, b.forest)) * smoothstep(-0.1, 0.22, gv) * (1 - b.canyon) * (1 - b.arid) * (1 - smoothstep(26, 48, g));
     }, { rockPad: 0.8, spacing: 2.6 });
     const aspenTex = makeLeafClusterTexture('aspen', 11);
     this.makeTreeSet('aspen', [buildAspen.bind(null, 1), buildAspen.bind(null, 2), buildAspen.bind(null, 3), buildAspen.bind(null, 4)], aspens, {
@@ -977,6 +1024,8 @@ export class Vegetation {
       const x = streamCenter(z) + lat * Math.sqrt(1 + streamSlope(z) ** 2);
       const y = groundAt(x, z);
       if (normalAt(x, z).y < 0.8 || y < waterLevel(z) + 0.5 || this.nearRock(x, z, 1.0)) continue;
+      const bf = bioAt(x, z);
+      if (bf.forest < 0.1 || bf.arid > 0.3) continue; // the Utah side's slickrock and juniper grow no spruce (TR-053)
       if (spruces.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < 9)) continue;
       spruces.push({ x, z, y, scale: rng.range(0.8, 1.15) });
       n++;
@@ -1206,7 +1255,7 @@ export class Vegetation {
     const geo = buildFlowerGeo();
     const pl = [];
     // flowers in patches
-    const centers = this.scatter(70, ({ n, b, u }) => (n.y < 0.85 || u < 1.4) ? 0 : (1 - b.canyon * 0.8) * (1 - b.arid * 0.75), {});
+    const centers = this.scatter(70, ({ n, b, u }) => (n.y < 0.85 || u < 1.4) ? 0 : (1 - b.canyon * 0.8) * (1 - b.arid * 0.75), { rockPad: 0.2 });
     for (const c of centers) {
       const type = c.b.riparian > 0.5 ? (rng.chance(0.6) ? 0 : 2) : c.b.forest > 0.5 ? rng.pick([0, 0, 2]) : rng.pick([1, 2, 3, 3]);
       const cnt = rng.int(6, 16);
@@ -1214,7 +1263,8 @@ export class Vegetation {
         const x = c.x + rng.gauss() * 2.2, z = c.z + rng.gauss() * 2.2;
         const g = groundAt(x, z);
         if (g < waterLevel(z) + 0.1 || normalAt(x, z).y < 0.8 || trailNear(x, z).d < 0.9) continue;
-        pl.push({ x, z, y: g, type: rng.chance(0.85) ? type : rng.int(0, 3), s: rng.range(0.32, 0.55) });
+        if (this.nearRock(x, z, 0.15)) continue; // no flowers growing out of boulders or creek stones (TR-052)
+        pl.push({ x, z, y: g, type: rng.chance(0.85) ? type : rng.int(0, 3), s: rng.range(0.38, 0.62) });
       }
     }
     const EXTRA = 160;
@@ -1299,10 +1349,11 @@ export class Vegetation {
     const y = groundAt(x, z);
     const i = this.extraStart + (this.extraNext++ % this.extraCount);
     const f = { x, z, y, type, s: 0.4 + Math.random() * 0.15, index: i, bloom: 0, h: 0.45, rot: Math.random() * 6.28, grow: 0 };
-    // replace any older flower record using the same slot
-    this.flowers = this.flowers.filter((o) => o.index !== i);
+    // replace any older flower record using the same slot, in place: the butterflies and the camp hold this same array (TR-093)
+    const old = this.flowers.findIndex((o) => o.index === i);
+    if (old >= 0) this.flowers.splice(old, 1);
     this.flowers.push(f);
-    this.typeAttr.array[i] = type; this.typeAttr.needsUpdate = true;
+    this.typeAttr.array[i] = type + 4; this.typeAttr.needsUpdate = true; // +4: planted by hand, blooms until winter
     this.growing.push(f);
     return f;
   }
