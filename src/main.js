@@ -23,7 +23,7 @@ import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
 import { AudioEngine } from './audio/audio.js';
 import { UI } from './ui/ui.js';
-import { loadJSON, isPlainObject } from './core/storage.js';
+import { loadJSON, saveJSON, isPlainObject } from './core/storage.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
@@ -95,6 +95,21 @@ const savedQuality = (() => {
   return v ? v.q : null;
 })();
 
+// the rest of the dock (season, weather, wind, music, mute) is remembered the same way, as plain JSON under its own
+// key; a missing or malformed value is simply "not saved" and the usual default applies. A URL parameter always wins
+// for that visit and is never written back: only the visitor's own changes (the dock, M, N) are saved.
+const WEATHERS = ['clear', 'cloudy', 'rain'];
+const PREF_KEYS = { season: 'riffle.season', weather: 'riffle.weather', wind: 'riffle.wind', musicOn: 'riffle.musicOn', muted: 'riffle.muted' };
+const prefChecks = {
+  season: (v) => Number.isInteger(v) && v >= 0 && v <= 2,
+  weather: (v) => WEATHERS.includes(v),
+  wind: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1.6,
+  musicOn: (v) => typeof v === 'boolean',
+  muted: (v) => typeof v === 'boolean',
+};
+const loadPref = (name) => loadJSON(PREF_KEYS[name], null, prefChecks[name]);
+const savePref = (name, v) => saveJSON(PREF_KEYS[name], v);
+
 // the shadow map is redrawn at once when the sun or the shadow camera moves or a big caster is being moved, and
 // otherwise every SHADOW_EVERY frames (so wind-swayed foliage and critters still cast live shadows; TR-002)
 const SHADOW_EVERY = 3;
@@ -111,28 +126,24 @@ mountVersion();
 const ui = new UI(document.getElementById('ui'), {
   setTime: (t) => { app.sky.time = t; },
   togglePause: () => { app.sky.paused = !app.sky.paused; ui.setPaused(app.sky.paused); },
-  setWeather: (w) => {
-    app.sky.cloudTarget = w === 'clear' ? 0.28 : w === 'cloudy' ? 0.82 : 0.95;
-    app.sky.rainTarget = w === 'rain' ? 1 : 0;
-    app.windBase = w === 'rain' ? Math.max(1.0, app.windUser) : app.windUser;
-  },
-  setSeason: (s) => { app.seasonTarget = s; },
-  setWind: (v) => { app.windUser = v; app.windBase = v; },
+  setWeather: (w) => { applyWeather(w); savePref('weather', w); },
+  setSeason: (s) => { app.seasonTarget = s; savePref('season', s); },
+  setWind: (v) => { app.windUser = v; app.windBase = v; savePref('wind', v); },
   setVolume: (v) => audio.setVolume(v),
   setMusicVolume: (v) => audio.setMusicVolume(v),
   setWaterVolume: (v) => audio.setWaterVolume(v),
   skipMusic: () => {
     if (!audio.ready) return;
-    if (!audio.musicOn) { audio.setMusic(true); ui.setMusic(true); }
+    if (!audio.musicOn) setMusic(true);
     const title = audio.skipTrack();
     if (title) ui.toast(`<span class="em">♪</span> ${title}`, '', 2600);
   },
-  toggleMute: () => { audio.setMuted(!audio.muted); ui.setMuted(audio.muted); },
-  toggleMusic: () => { audio.setMusic(!audio.musicOn); ui.setMusic(audio.musicOn); },
+  toggleMute: () => setMuted(!audio.muted),
+  toggleMusic: () => setMusic(!audio.musicOn),
   setQuality: (q) => {
     app.setQuality(q);
     app.qualityManual = true;
-    try { localStorage.setItem(QUALITY_KEY, JSON.stringify({ q })); } catch { /* private mode: just not remembered */ }
+    saveJSON(QUALITY_KEY, { q }); // (private mode: just not remembered)
   },
   pageSound: () => audio.play('page', { gain: 0.6, wet: 0.05 }),
   bookSound: (name) => audio.play(name, { gain: 0.8, wet: 0.04 }),
@@ -148,6 +159,18 @@ const ui = new UI(document.getElementById('ui'), {
   whistle: () => app.interact && app.interact.whistle(),
 });
 app.ui = ui;
+
+// the dock's own changes (buttons, the M and N keys, the skip button turning music on) all come through these, so each
+// one is applied, shown and remembered the same way
+const setMuted = (m) => { audio.setMuted(m); ui.setMuted(audio.muted); savePref('muted', audio.muted); };
+const setMusic = (on) => { audio.setMusic(on); ui.setMusic(audio.musicOn); savePref('musicOn', audio.musicOn); };
+// the weather presets; `now` jumps the sky straight there instead of easing (the first frame of a visit)
+function applyWeather(w, now = false) {
+  app.sky.cloudTarget = w === 'clear' ? 0.28 : w === 'cloudy' ? 0.82 : 0.95;
+  app.sky.rainTarget = w === 'rain' ? 1 : 0;
+  app.windBase = w === 'rain' ? Math.max(1.0, app.windUser) : app.windUser;
+  if (now) { U.uCloud.value = app.sky.cloudTarget; U.uRain.value = app.sky.rainTarget; }
+}
 
 // the campsites, with your own camp leading the list once it's pitched
 function campList() {
@@ -316,6 +339,7 @@ async function boot() {
   app.interact = new Interaction(app);
   app.fishing = new Fishing(app);
   app.camp = new Camp(scene, app);
+  app.camp.restore();
   app.fossils = new Fossils(scene, app);
   app.fossils.seed(app.rocks.rocks, (r) => app.rocks.canCarry(r));
   // the orbiting eye never dips inside a boulder (the erratic is big enough to swallow it)
@@ -337,8 +361,20 @@ async function boot() {
   c.yaw = c.yawT = Math.abs(yaw0) > Math.PI ? Math.atan2(Math.sin(yaw0), Math.cos(yaw0)) : yaw0;
   c.pitchOffset = c.pitchOffsetT = num('p', -0.5, 0.6, c.pitchOffsetT);
   if (params.has('pause')) { app.sky.paused = true; ui.setPaused(true); }
+  // the saved dock settings first, then the URL on top of them (the URL wins and is never saved), and the dock shows
+  // whatever ended up in effect
+  const sWind = loadPref('wind'), sWeather = loadPref('weather'), sSeason = loadPref('season');
+  if (sWind !== null) { app.windUser = app.windBase = sWind; ui.setWind(sWind); }
+  if (sWeather !== null) applyWeather(sWeather, true);
+  if (sSeason !== null) app.seasonTarget = U.uSeason.value = sSeason;
   app.seasonTarget = U.uSeason.value = num('season', 0, 2, app.seasonTarget);
   if (params.has('rain')) { app.sky.rainTarget = U.uRain.value = 1; app.sky.cloudTarget = U.uCloud.value = 0.95; }
+  ui.selectSeg('.season', 's', Math.round(app.seasonTarget));
+  ui.selectSeg('.weather', 'w', app.sky.rainTarget > 0.5 ? 'rain' : app.sky.cloudTarget > 0.6 ? 'cloudy' : 'clear');
+  const sMuted = loadPref('muted'), sMusic = loadPref('musicOn');
+  if (sMuted !== null) audio.setMuted(sMuted);
+  if (sMusic !== null) audio.setMusic(sMusic);
+  ui.setMuted(audio.muted); ui.setMusic(audio.musicOn);
 
   // (a finger "leaves" every time it lifts; touch tracks its own presence in Controls)
   canvas.addEventListener('pointerenter', (e) => { if (e.pointerType !== 'touch') app.pointerInside = true; });
@@ -413,8 +449,8 @@ async function boot() {
     if (e.code === 'KeyH') ui.toggleHidden();
     if (e.code === 'KeyJ') ui.toggleGuide();
     if (e.code === 'KeyP') { app.sky.paused = !app.sky.paused; ui.setPaused(app.sky.paused); }
-    if (e.code === 'KeyM') { audio.setMuted(!audio.muted); ui.setMuted(audio.muted); }
-    if (e.code === 'KeyN') { audio.setMusic(!audio.musicOn); ui.setMusic(audio.musicOn); }
+    if (e.code === 'KeyM') setMuted(!audio.muted);
+    if (e.code === 'KeyN') setMusic(!audio.musicOn);
     if (e.code === 'KeyT') app.sky.time = (app.sky.time + 1) % 24;
     if (e.code === 'Slash') ui.toggleHints();
     if (e.code === 'Escape') ui.toggleGuide(false);

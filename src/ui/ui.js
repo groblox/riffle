@@ -507,6 +507,7 @@ export class UI {
     b.title = m ? 'Unmute (M)' : 'Mute everything (M)';
     b.setAttribute('aria-pressed', String(m));
   }
+  setWind(v) { this.$('.wind').value = v; }
   setMusic(on) { const b = this.$('.music'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   setCamp(on) {
     for (const b of [this.$('.camp'), this.$('.camp-t')]) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }

@@ -154,6 +154,12 @@ Vertex colours are linear: values around 0.5 render nearly white. Match the exis
 | `riffle.fxLevel`, `riffle.riverLevel`, `riffle.musicLevel` | the slider positions (0–1); the old `riffle.vol` / `waterVol` / `musicVol` keys are no longer read |
 | `riffle.dockFolded`, `riffle.trayFolded` | whether the dock and the touch tray are folded |
 | `riffle.catches`, `riffle.bestCatch`, `riffle.fly` | fish landed, the best (cm) per species (shown in the field guide), the fly on the line |
+| `riffle.quality` | `{ "q": 0–2 }`, a hand-picked graphics preset; a saved (or `?q=`) quality also turns off the first-run auto-fallback to Low, which itself is never saved |
+| `riffle.season`, `riffle.weather`, `riffle.wind` | JSON: season `0` / `1` / `2`, weather `"clear"` / `"cloudy"` / `"rain"`, the wind slider (0–1.6) |
+| `riffle.musicOn`, `riffle.muted` | JSON booleans: music on, mute-all |
+| `riffle.camp` | the pitched camp, `{ x, z, rot, lantern }`: written by `camp.confirm()` and lantern clicks, removed by `camp.packUp()`; **not** written by the `camp.place()` debug hook or by a cancelled move. Restored quietly at boot only if well-formed and `camp.check()` passes (otherwise the camp stays unpitched and the entry is kept) |
+
+All of these go through `core/storage.js` (`loadJSON` / `saveJSON` / `removeKey`), so corrupt or unavailable storage just means defaults. URL parameters (`?q=`, `?season=`, `?rain`, ...) win over saved dock settings for that visit and are never written back; the dock buttons show whatever is in effect.
 
 ---
 
