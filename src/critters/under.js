@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { RNG, smoothstep } from '../noise.js';
 import { groundAt, isWater, normalAt, lateral, streamHalfW, bioAt } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial } from './kit.js';
+import { build, critterMaterial, screenPx, farFade } from './kit.js';
 
 const SPECIES = {
   beetle:     { label: 'Ground Beetle', guide: 'beetle', r: 0.25 },
@@ -22,6 +22,9 @@ const _n = new THREE.Vector3();
 const PATCH_N = 8, PATCH_SEG = 28, PATCH_RINGS = 3, PATCH_V = 1 + PATCH_SEG * PATCH_RINGS;
 // body scale over the model's own size: about 2-2.5x life size (owner Q7), so a 2 cm beetle is ~5 cm
 const SIZE = { beetle: 1.15, millipede: 0.9, salamander: 1.5, sculpin: 1.75, stonefly: 1.7, caddis: 1.9 };
+// each model's length (m, before SIZE), for its size on screen: far past seeing, it shrinks away (TR-037)
+const LEN = { beetle: 0.05, millipede: 0.17, salamander: 0.21, sculpin: 0.11, stonefly: 0.07, caddis: 0.03 };
+const MILLI_N = 16;
 
 function legs(list, n, z0, z1, x, len, c, y = 0.004, splay = 0.45) {
   for (let i = 0; i < n; i++) {
@@ -184,6 +187,9 @@ export class UnderRock {
     this.geo = makeGeos();
     this.mat = critterMaterial({ key: 'under', rough: 0.55 });
     this.matShiny = critterMaterial({ key: 'under-shiny', rough: 0.22 });
+    // the millipede's instanced body has a material of its own: one material drawn both instanced and not would
+    // have three re-resolve its program on every draw (TR-038)
+    this.matInst = critterMaterial({ key: 'under-inst', rough: 0.55 });
     this.list = [];
     this.pending = [];
     this.patches = [];
@@ -198,6 +204,10 @@ export class UnderRock {
       m.scale.setScalar(0.01); m.frustumCulled = false;
       warm.add(m);
     }
+    // (and the millipede's instanced body, its own shader variant)
+    const wi = new THREE.InstancedMesh(this.geo.milliSeg, this.matInst, 1);
+    wi.setMatrixAt(0, new THREE.Matrix4().makeScale(0.01, 0.01, 0.01)); wi.frustumCulled = false;
+    warm.add(wi);
     scene.add(warm);
     this.warmFrames = 0;
   }
@@ -294,13 +304,16 @@ export class UnderRock {
     c.pick.obj = c;
     const grp = new THREE.Group();
     if (p.kind === 'millipede') {
-      c.segs = [];
-      for (let i = 0; i < 16; i++) {
-        const m = new THREE.Mesh(i === 0 ? this.geo.milliHead : this.geo.milliSeg, this.mat);
-        m.castShadow = true;
-        this.scene.add(m);
-        c.segs.push(m);
-      }
+      // the head, and the body segments as one instanced mesh (two draws, not sixteen); c.segs[k] is each segment's
+      // pose (the head's is its mesh), copied into the instances once posed
+      const head = new THREE.Mesh(this.geo.milliHead, this.mat);
+      head.castShadow = true;
+      this.scene.add(head);
+      c.segs = [head];
+      for (let i = 1; i < MILLI_N; i++) c.segs.push(new THREE.Object3D());
+      const im = c.im = new THREE.InstancedMesh(this.geo.milliSeg, this.matInst, MILLI_N - 1);
+      im.castShadow = true; im.frustumCulled = false; // it moves about a stone: one small draw, never stale bounds
+      this.scene.add(im);
       c.trail = [];
       c.life = 30;
     } else {
@@ -419,14 +432,17 @@ export class UnderRock {
         if (c.kind === 'sculpin' && c.state === 'pause') c.mesh.rotation.z = Math.sin(t * 3 + c.x) * 0.02;
         c.grp.position.set(c.x, c.y, c.z);
         c.grp.rotation.set(0, yaw, 0);
-        c.grp.scale.setScalar(c.size * Math.max(c.scale, 0.001));
+        const k = farFade(screenPx(c.x, c.y, c.z, LEN[c.kind] * c.size));
+        c.grp.scale.setScalar(c.size * Math.max(c.scale * k, 0.001));
+        c.grp.visible = k > 0;
       }
     }
   }
 
   // body segments follow the head's trail; curled up they coil into a flat spiral
   poseMillipede(c, dt) {
-    const S = c.size, L = 0.0105 * S;
+    const S = c.size, L = 0.0105 * S, far = farFade(screenPx(c.x, c.y, c.z, LEN.millipede * S));
+    c.segs[0].visible = c.im.visible = far > 0;
     const tr = c.trail;
     if (!tr.length || Math.hypot(tr[0].x - c.x, tr[0].z - c.z) > L * 0.25) tr.unshift({ x: c.x, z: c.z });
     if (tr.length > 200) tr.length = 200;
@@ -452,12 +468,14 @@ export class UnderRock {
       const prev = k === 0 ? null : c.segs[k - 1].position;
       m.position.set(px, groundAt(px, pz) + 0.002, pz);
       if (prev) m.rotation.set(0, Math.atan2(prev.x - px, prev.z - pz), 0); else m.rotation.set(0, c.heading, 0);
-      m.scale.setScalar(S * Math.max(c.scale, 0.001));
+      m.scale.setScalar(S * Math.max(c.scale * far, 0.001));
+      if (k > 0) { m.updateMatrix(); c.im.setMatrixAt(k - 1, m.matrix); }
     }
+    c.im.instanceMatrix.needsUpdate = true;
   }
 
   remove(c) {
-    if (c.segs) for (const m of c.segs) this.scene.remove(m);
+    if (c.segs) { this.scene.remove(c.segs[0], c.im); c.im.dispose(); }
     this.scene.remove(c.grp);
   }
 }
