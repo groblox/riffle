@@ -511,6 +511,9 @@ export class Dragonflies {
     const wingGeo = new THREE.PlaneGeometry(1, 1).translate(0.5, 0, 0).rotateX(-Math.PI / 2);
     const mats = DRAGONS.map((sp) => [false, true].map((hind) => new THREE.MeshStandardMaterial({
       map: dragonWingTexture(hind, sp.amber, sp.tint), transparent: true, side: THREE.DoubleSide, roughness: 0.18, metalness: 0.15, depthWrite: false,
+      // a wing is one flat quad, so three's back-then-front double pass draws exactly what one pass does, but it flips
+      // material.side with needsUpdate on every draw and re-resolves the program each time (TR-038)
+      forceSinglePass: true,
     })));
     const bodyMat = critterMaterial({ key: 'dfly', rough: 0.35 });
     const bodies = DRAGONS.map(dragonBody);
