@@ -3,7 +3,8 @@ import { U, initEnv } from './core/env.js';
 import { Controls } from './core/controls.js';
 import { Interaction } from './core/interact.js';
 import { Pipeline } from './gfx/pipeline.js';
-import { buildTerrain } from './world/terrain.js';
+import { sharedTextures } from './gfx/textures.js';
+import { buildTerrainAsync } from './world/terrain.js';
 import { layoutRocks, Rocks } from './world/rocks.js';
 import { Sky } from './world/sky.js';
 import { Water } from './world/water.js';
@@ -26,7 +27,7 @@ import { loadJSON, isPlainObject } from './core/storage.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
-import { WF_Z, WF_LEN, VIEW, PZ1, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
+import { WF_Z, WF_LEN, VIEW, PZ1, buildGrid, getProfileTexture, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
 
 const params = new URLSearchParams(location.search);
 // a numeric URL param, or `dflt` when it is missing, empty or not a finite number; in range it is returned untouched
@@ -53,12 +54,30 @@ renderer.debug.checkShaderErrors = import.meta.env.DEV;
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
 
+// a lost graphics context (a driver reset, the GPU process restarting) freezes the view: say so quietly until the
+// browser hands it back (TR-095). preventDefault asks for that restore; the water re-seeds its own simulation then.
+// (outside #ui, so it shows in photo mode too; it never takes a click)
+const glNote = document.createElement('div');
+glNote.className = 'gl-note glass';
+glNote.setAttribute('role', 'status');
+glNote.textContent = 'Graphics reset, restoring…';
+Object.assign(glNote.style, {
+  position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', zIndex: '5', padding: '10px 18px',
+  color: '#f6efe4', font: '14px/1.4 Inter, system-ui, sans-serif', pointerEvents: 'none', display: 'none',
+});
+document.body.appendChild(glNote);
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glNote.style.display = ''; });
+canvas.addEventListener('webglcontextrestored', () => { glNote.style.display = 'none'; });
+
 const scene = new THREE.Scene();
 const overlay = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 0.15, 7000);
 camera.layers.enable(1);
 
 const tick = () => new Promise((r) => setTimeout(r, 16));
+// hand the main thread back between boot steps without waiting a whole frame, so no single task holds it for long
+// (TR-090) and the loading bar can still paint
+const breathe = () => (globalThis.scheduler && scheduler.yield ? scheduler.yield() : new Promise((r) => setTimeout(r, 0)));
 
 // High is the default and is meant to keep a current mid/high-end GPU (e.g. an RTX 4070 Ti) busy;
 // if it runs badly on first load we fall back to Low (see the frame-rate check in frame()). High's sun shadow is
@@ -138,16 +157,22 @@ function campList() {
   return sites;
 }
 
-// fly to a campsite: the nearest first, then on round the others in turn
+// fly to a campsite: your own camp first once it's pitched (owner Q12), otherwise the nearest, then on round the
+// others in turn (from where you stand, the next one along)
 let campStop = null;
 app.visitCamp = () => {
   const c = app.controls;
-  if (!c || c.seat || !c.enabled) return;
+  if (!c || !c.enabled) return;
+  if (c.seat) { app.interact.seatedHint('fly off'); return; }
   const sites = campList();
   const t = c.target, d = (s) => Math.hypot(s.x - t.x, s.z - t.z);
   let i;
   if (campStop !== null && campStop < sites.length && (c.flight || d(sites[campStop]) < 18)) i = (campStop + 1) % sites.length;
-  else { i = 0; sites.forEach((s, k) => { if (d(s) < d(sites[i])) i = k; }); if (d(sites[i]) < 6 && sites.length > 1) i = (i + 1) % sites.length; }
+  else {
+    i = 0;
+    if (!sites[0].mine) sites.forEach((s, k) => { if (d(s) < d(sites[i])) i = k; });
+    if (d(sites[i]) < 6 && sites.length > 1) i = (i + 1) % sites.length;
+  }
   campStop = i;
   const s = sites[i];
   c.flyTo(s.x, s.z, s.mine ? 12 : 20);
@@ -207,14 +232,25 @@ app.viewLink = () => {
 async function boot() {
   ui.setProgress(0.05, 'Weaving noise…');
   await tick();
+  // (initEnv's two builders, one at a time; both keep what they make, so initEnv just picks them up)
+  getProfileTexture();
+  await breathe();
+  sharedTextures();
+  await breathe();
   initEnv();
+  await breathe();
   ui.setProgress(0.15, 'Carving the canyon…');
   await tick();
+  // (each step runs in the same order as ever, only with pauses between them: the seeded layouts are unchanged)
+  buildGrid();
+  await breathe();
   const rockData = layoutRocks();
-  buildTerrain(scene);
+  await breathe();
+  await buildTerrainAsync(scene, breathe);
   ui.setProgress(0.35, 'Placing boulders…');
   await tick();
   app.rocks = new Rocks(scene, rockData);
+  await breathe();
   app.sky = new Sky(scene);
   ui.setProgress(0.45, 'Growing aspens and grass…');
   await tick();
@@ -224,11 +260,12 @@ async function boot() {
   const qIdx = Math.round(num('q', 0, QUALITY.length - 1, savedQuality ?? (ui.touch ? 0 : 1)));
   app.quality = QUALITY[qIdx];
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
-  app.veg = new Vegetation(scene, rockData, 1, 1.6);
+  app.veg = await new Vegetation(scene, rockData, 1, 1.6, { defer: true }).buildAsync(breathe);
   ui.setProgress(0.7, 'Filling the creek…');
   await tick();
   app.water = new Water(renderer, rockData);
   overlay.add(app.water.mesh);
+  await breathe();
   app.falls = new Waterfall(app.water, rockData);
   overlay.add(app.falls.mesh);
   app.lake = new Lake(overlay, app.water.uniforms);
@@ -241,15 +278,23 @@ async function boot() {
   app.leaves = new Leaves(scene, app.water);
   ui.setProgress(0.82, 'Waking the critters…');
   await tick();
+  // start the GPU compiling the land, plants and water now, while the critters are built (the driver links the
+  // programs on its own threads); the critters' own materials are compiled once they exist, below
+  camera.updateMatrixWorld();
+  const precompile = (s) => renderer.compileAsync(s, camera).catch((e) => console.warn('precompile', e));
+  const warming = precompile(scene).then(() => precompile(overlay));
+  await breathe();
   const ctx = { water: app.water, parts: app.parts, audio, onEvent: null };
   app.fish = new Fishes(scene, ctx, 30);
   app.butterflies = new Butterflies(scene, ctx, app.veg.flowers, 16);
   app.dragonflies = new Dragonflies(scene, ctx, 15);
+  await breathe();
   app.ravens = new Ravens(scene, ctx, 2);
   app.hawks = new Ravens(scene, ctx, 2, HAWK);
   app.dippers = new Dippers(scene, ctx, rockData, 3);
   app.kingfishers = new Dippers(scene, ctx, rockData, 2, KINGFISHER);
   app.herons = [new Heron(scene, ctx, 2468, 66), new Heron(scene, ctx, 1357, -8)];
+  await breathe();
   app.chipmunks = new Chipmunks(scene, ctx, 8);
   app.squirrels = new Chipmunks(scene, ctx, 5, GROUND_SQUIRREL);
   app.cottontails = new Chipmunks(scene, ctx, 4, COTTONTAIL);
@@ -263,6 +308,7 @@ async function boot() {
   app.under = new UnderRock(scene, ctx);
   app.critterList = [app.fish, app.butterflies, app.dragonflies, app.ravens, app.hawks, app.dippers, app.kingfishers, ...app.herons, app.chipmunks, app.squirrels, app.cottontails, app.deer,
     app.lizards, app.whiptails, app.snakes, app.frogs, app.toads, app.under];
+  await breathe();
 
   app.pipeline = new Pipeline(renderer);
   app.controls = new Controls(camera, canvas);
@@ -274,6 +320,7 @@ async function boot() {
   app.fossils.seed(app.rocks.rocks, (r) => app.rocks.canCarry(r));
   // the orbiting eye never dips inside a boulder (the erratic is big enough to swallow it)
   c0.solidAt = (x, z) => app.rocks.supportAt(x, z);
+  await breathe();
   audio.onHeard = (id) => ui.discover(id, 'heard');
 
   // initial state
@@ -330,6 +377,36 @@ async function boot() {
   app.setQuality(qIdx);
   ui.selectSeg('.quality', 'q', qIdx);
 
+  // ---- what the keyboard is talking to (TR-082) ----
+  // One answer, in this order: the field guide has the keyboard to itself (it takes J, Esc and the page keys, and
+  // the camera is off); seated in a chair or the tent the hands are for looking about; the Places list; photo mode
+  // (the interface hidden); the rod out; otherwise free.
+  app.inputMode = () => {
+    if (ui.folio && ui.folio.want) return 'folio';
+    if (c.seat) return 'seated';
+    if (ui.placesOpen) return 'places';
+    if (ui.hidden) return 'photo';
+    if (app.fishing.on) return 'fishing';
+    return 'free';
+  };
+  // the keys that need your feet (a stone, a flower, a leaf boat, the rod, a whistle): held back while seated
+  const SEATED_BLOCK = { KeyF: 'skip a stone', KeyG: 'plant a flower', KeyB: 'float a leaf', KeyL: 'fish', Space: 'whistle' };
+  // the keys that fly you off or change what the Places list shows: it closes first, rather than going stale
+  const CLOSES_PLACES = new Set(['KeyC', 'KeyV', 'KeyL']);
+  c.keyGate = (e) => {
+    if (!c.enabled) return true;
+    if (ui.placesOpen && CLOSES_PLACES.has(e.code)) ui.togglePlaces(false);
+    const mode = app.inputMode();
+    if (mode === 'seated' && SEATED_BLOCK[e.code]) {
+      if (e.code === 'Space') e.preventDefault();
+      if (!e.repeat) app.interact.seatedHint(SEATED_BLOCK[e.code]);
+      return false;
+    }
+    // Esc in photo mode brings the interface back first (a second Esc then puts the rod away, gets up, ...)
+    if (ui.hidden && e.code === 'Escape') { ui.toggleHidden(false); return false; }
+    return true;
+  };
+
   // keyboard shortcuts (UI-level)
   c.on('key', (e) => {
     if (!c.enabled) return;
@@ -361,11 +438,10 @@ async function boot() {
   if (!params.has('d')) { c.dist = c.distT = 46; }
   ui.setProgress(0.9, 'Tuning the light…');
   await tick();
-  try {
-    camera.updateMatrixWorld();
-    await renderer.compileAsync(scene, camera);
-    await renderer.compileAsync(overlay, camera);
-  } catch (e) { console.warn('precompile', e); }
+  await warming;
+  // what was added since (the critters, the camp, the fossils): programs already linked are reused
+  camera.updateMatrixWorld();
+  await precompile(scene);
   // warm the PNG encoder off the critical path, so the first Save photo doesn't also pay for it (TR-086)
   const warmPng = () => { try { const w = document.createElement('canvas'); w.width = w.height = 2; w.getContext('2d'); w.toBlob(() => {}, 'image/png'); } catch { /* optional */ } };
   if (window.requestIdleCallback) requestIdleCallback(warmPng, { timeout: 4000 }); else setTimeout(warmPng, 1500);

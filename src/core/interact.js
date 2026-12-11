@@ -7,6 +7,7 @@ import { groundAt, waterLevel, isWater, bioAt, normalAt, flowAt, WF_Z, LAKE } fr
 import { splashFx, dustFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
 import { TREE_IDS, FLOWER_IDS } from '../ui/guide.js';
+import { flowerWilt } from '../critters/bugs.js';
 import { clamp } from '../noise.js';
 
 const TREE_LABEL = { aspen: 'Quaking Aspen', spruce: 'Engelmann Spruce', juniper: 'Utah Juniper', sage: 'Big Sagebrush', rabbit: 'Rubber Rabbitbrush', willow: 'Willow & Red-osier Dogwood', oak: 'Gambel Oak' };
@@ -24,6 +25,7 @@ export class Interaction {
     this.ray = new THREE.Raycaster();
     this.cursor = { x: 0, y: 0, z: 0, active: false, water: false };
     this.hovered = null;
+    this.seatHintT = -1e9;
     this.dragAcc = 0;
     this.stones = [];
     this.lastHoverT = 0;
@@ -125,9 +127,19 @@ export class Interaction {
   }
 
   setTool(t) {
+    // seated in a chair or the tent the hands are only for looking about (TR-082, GP-038-5): no tool, a word instead
+    if (t && this.tool !== t && this.app.controls.seat) { this.seatedHint(t === 'fish' ? 'fish' : 'do that'); return; }
     this.tool = this.tool === t ? null : t;
     this.app.ui.setTool(this.tool);
     this.app.fishing.setOn(this.tool === 'fish');
+  }
+
+  // what a key or a tool button that needs your feet says while you sit (at most every couple of seconds)
+  seatedHint(what = 'do that') {
+    const now = performance.now();
+    if (now - this.seatHintT < 2500) return;
+    this.seatHintT = now;
+    this.app.ui.toast(`<div class="t-n">Get up first</div><div class="t-l">then you can ${what} · Esc to get up</div>`, 'small', 2400);
   }
 
   // ---- ray helpers ----
@@ -244,6 +256,8 @@ export class Interaction {
       if (d2 > r * r) continue;
       const th = tc - Math.sqrt(r * r - d2);
       if (th >= (p.kind === 'fish' ? wetT : maxT)) continue;
+      // a flower gone over with the season (browned to a stalk, or gone) is no longer there to name or to bloom
+      if (p.kind === 'flower' && flowerWilt(p.obj, U.uSeason.value) > 0.8) continue;
       // small things win over big ones just in front of them, and animals over a bush or boulder they sit behind
       const score = th - (p.lowPri ? 0 : STILL.has(p.kind) ? 0.8 : ANIMAL_LEAD);
       if (score < this._bestS) { this._bestS = score; this._best = p; }

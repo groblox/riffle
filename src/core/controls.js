@@ -7,7 +7,7 @@
 // view (a twist turns it too) and pinch zooms. A tap is a click; press and hold, then drag, is the hand
 // (carrying a stone, trailing it through the water).
 import * as THREE from 'three';
-import { groundAt, waterLevel, isWater, streamCenter, VIEW, TRAIL, CAMPSITES } from '../world/shape.js';
+import { groundAt, waterLevel, isWater, inLake, LAKE, streamCenter, VIEW, TRAIL, CAMPSITES } from '../world/shape.js';
 import { clamp, smoothstep, lerp } from '../noise.js';
 
 const FINE = 0.28; // Shift: precision movement
@@ -52,6 +52,7 @@ export class Controls {
     this.blend = 1;        // 0..1 easing between a seated view and the orbit view
     this.from = null;
     this.solidAt = null;   // (x, z) -> top of anything solid there (big rocks), set by the app
+    this.keyGate = null;   // (keydown event) -> false to keep the key from the 'key' listeners, set by the app
     this.flight = null;    // a glide to somewhere (flyTo); any steering of your own ends it
     this.occP = 0;         // extra pitch while a wall is behind the eye: the view rises over it instead of sinking in
     this.occK = 1;         // share of the zoom actually used: below 1 while a wall tilting can't clear pulls the eye in
@@ -92,6 +93,8 @@ export class Controls {
       // Space on a focused button (or link, select, ...) is that control's own press: leave it to the browser
       if (e.code === 'Space' && (ownsSpace(e.target) || ownsSpace(document.activeElement))) return;
       this.keys.add(e.code);
+      // the app may hold a key back for the state it is in (seated, the Places list open: TR-082)
+      if (this.keyGate && !this.keyGate(e)) return;
       for (const f of this.listeners.key) f(e);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -390,8 +393,10 @@ export class Controls {
     return { x: r(x, 100, 0), z: r(z, 100, 0), d: r(d, 100, 30), yaw: r(wrap(Number.isFinite(yaw) ? yaw : 0), 1000, 0), p: r(p, 1000, 0) };
   }
 
+  // the ground, or the water over it: the creek's, or the tarn's (so the focus rests on the tarn, not its bed)
   surfaceY(x, z) {
     const g = groundAt(x, z);
+    if (inLake(x, z)) return LAKE.y;
     return isWater(x, z) ? Math.max(g, waterLevel(z)) : g;
   }
 
