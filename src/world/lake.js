@@ -3,7 +3,9 @@
 // tinted by the depth it passes through, clear over the pale granite gravel at the edges and deepening to a
 // blue-green in the middle. The surface mirrors the headwall, its snowfields and the sky in a planar
 // reflection rendered when the lake is in view (a small skyline map baked at load stands in otherwise),
-// and carries only the faintest breath of ripples, with cat's-paws where the wind touches it.
+// and carries only the faintest breath of ripples, with cat's-paws where the wind touches it. In winter a rim of ice
+// grows in from the shore over the shallow shelf, frosted and drifted with snow toward the bank and clear at its
+// ragged open edge, around a deep middle that stays open water.
 import * as THREE from 'three';
 import { U, fogGLSL } from '../core/env.js';
 import { LAKE, groundAt, normalAt } from './shape.js';
@@ -13,11 +15,13 @@ const AZ = 256, EL = 48, EL_MAX = 0.75; // fallback reflection map: azimuth x el
 
 const vert = /* glsl */`
 attribute float aWet;
+attribute vec2 aShore; // metres in from the shoreline, depth of the water (m, below zero off the basin)
 varying vec3 vWP;
 varying float vWet;
+varying vec2 vShore;
 void main(){
   vec4 w = modelMatrix * vec4(position, 1.0);
-  vWP = w.xyz; vWet = aWet;
+  vWP = w.xyz; vWet = aWet; vShore = aShore;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
@@ -47,11 +51,13 @@ uniform vec3 uSkyAmb;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform float uNight;
+uniform float uSnow;
 uniform float uShadowSize;
 uniform vec4 uFirePos;
 ${fogGLSL}
 varying vec3 vWP;
 varying float vWet;
+varying vec2 vShore;
 
 vec3 recon(vec2 uv, float d){
   vec4 ndc = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -90,7 +96,15 @@ void main(){
   vec2 wr = dn(q * 1.6 - uWind.xy * uTime * 0.7) * 0.5 + dn(q * 3.3 + uWind.xy * uTime * 0.35) * 0.5;
   // rain rings
   vec2 rn = dn(q * 2.6 + vec2(uTime * 0.7, -uTime * 0.5)) * uRain;
-  vec2 pert = sw * 0.035 + fine * (0.008 + uWind.z * 0.01) + wr * paws * 0.2 + rn * 0.25;
+
+  // ---- winter: an ice rim grows in from the shore over the shallow shelf as the snow comes, leaving the deep middle
+  // open, a dark turquoise mirror (owner decision Q5). Its inner edge wanders with two scales of noise. ----
+  float iceN = texture2D(uNoise, q * 0.05 + 0.13).r * 0.65 + texture2D(uNoise, q * 0.17 + 0.57).g * 0.35;
+  float rimW = uSnow * (1.3 + 3.0 * iceN);         // metres of ice out from the shore
+  float inIce = rimW - vShore.x;                   // how far inside the ice edge (m)
+  float ice = smoothstep(-0.04, 0.06, inIce) * smoothstep(0.0, 0.15, uSnow) * (1.0 - smoothstep(2.4, 3.6, vShore.y))
+            * smoothstep(0.0, 0.05, vShore.y);       // only over the basin's own water, out to the true shoreline
+  vec2 pert = (sw * 0.035 + fine * (0.008 + uWind.z * 0.01) + wr * paws * 0.2 + rn * 0.25) * (1.0 - ice);
   vec3 N = normalize(vec3(pert.x, 1.0, pert.y));
   float NdV = clamp(dot(N, V), 0.0, 1.0);
   float F = 0.03 + 0.97 * pow(1.0 - NdV, 4.5);
@@ -164,6 +178,28 @@ void main(){
   float spec = pow(nh, 2200.0) * 30.0 + pow(nh, 220.0) * 0.8;
   col += uSunColor * uSunIntensity * spec * sunVis * F * 3.0 * (1.0 - uNight * 0.35);
 
+  // ---- the ice ----
+  if (ice > 0.001) {
+    vec3 iceLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(uSunDir.y, 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
+    // new ice at the open edge is clear: the dark water through it, and a glassy sheen of sky
+    vec3 clearIce = body * 0.45 + vec3(0.015, 0.03, 0.035) * lightIn + refl * (0.05 + F * 0.6);
+    // older ice in toward the shore frosts over, and the snow drifts across it in patches, deepest at the bank
+    float frost = smoothstep(0.1, 1.0, inIce);
+    float n3 = texture2D(uNoise, q * 0.37 + 0.21).b;
+    float drift = smoothstep(0.35, 0.8, inIce * 0.35 + n3 * 0.6 - 0.2 + (1.0 - smoothstep(0.0, 1.4, vShore.x)) * 0.45);
+    vec3 frostCol = vec3(0.6, 0.69, 0.75) * iceLight * 0.72 + refl * F * 0.25;
+    vec3 snowCol = mix(vec3(0.78, 0.82, 0.89), vec3(0.88, 0.89, 0.92), n3) * iceLight; // as bright as the banks' snow
+    // pressure cracks: darker lines of clearer ice through the frost
+    float crack = (1.0 - smoothstep(0.03, 0.09, texture2D(tDetail, q * 0.16 + 0.3).a)) * frost * (1.0 - drift);
+    vec3 iceCol = mix(clearIce, frostCol, frost * 0.85);
+    iceCol = mix(iceCol, clearIce * 0.9, crack * 0.55);
+    iceCol = mix(iceCol, snowCol, drift);
+    // a pale slushy lip along the open edge, and a hard glint off the glassy ice
+    iceCol += iceLight * vec3(0.45, 0.5, 0.54) * exp(-pow((inIce - 0.1) / 0.09, 2.0)) * 0.3;
+    iceCol += uSunColor * uSunIntensity * pow(max(H.y, 0.0), 900.0) * 5.0 * sunVis * (1.0 - frost);
+    col = mix(col, iceCol, ice);
+  }
+
   if (uFirePos.w > 0.01) {
     vec3 toFire = uFirePos.xyz - wp;
     float fd2 = dot(toFire, toFire);
@@ -179,7 +215,7 @@ void main(){
   }
 
   // a soft line where the water meets the shore
-  float alpha = smoothstep(0.0, 0.035, vdepth);
+  float alpha = max(smoothstep(0.0, 0.035, vdepth), ice * smoothstep(0.0, 0.05, vdepth)); // the drifts feather onto the bank
   col = applyFog(col, cameraPosition, wp, uSunDir);
   gl_FragColor = vec4(col, alpha);
 }`;
@@ -255,6 +291,28 @@ export class Lake {
       }
     }
     geo.setAttribute('aWet', new THREE.BufferAttribute(mask, 1));
+    // how far each point lies in from the shore (a two-pass chamfer distance from the dry grid points, less half a
+    // cell for the shoreline running between them), and the water's depth there: the winter ice grows in from the
+    // shore over the shallows
+    const cell = (S * 2) / N, INF = 1e9, dist = new Float32Array(pos.count);
+    for (let k = 0; k < pos.count; k++) dist[k] = wet[k] ? INF : 0;
+    const relax = (k, kk, w) => { if (dist[kk] + w < dist[k]) dist[k] = dist[kk] + w; };
+    const dg = cell * Math.SQRT2;
+    for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
+      const k = j * W + i;
+      if (i > 0) relax(k, k - 1, cell);
+      if (j > 0) { relax(k, k - W, cell); if (i > 0) relax(k, k - W - 1, dg); if (i < W - 1) relax(k, k - W + 1, dg); }
+    }
+    for (let j = W - 1; j >= 0; j--) for (let i = W - 1; i >= 0; i--) {
+      const k = j * W + i;
+      if (i < W - 1) relax(k, k + 1, cell);
+      if (j < W - 1) { relax(k, k + W, cell); if (i < W - 1) relax(k, k + W + 1, dg); if (i > 0) relax(k, k + W - 1, dg); }
+    }
+    const shore = new Float32Array(pos.count * 2);
+    // (depth is signed, and held below zero in the dips beyond the basin's rim, so its zero line - interpolated across each
+    // triangle - traces the true shoreline rather than the grid's steps)
+    for (let k = 0; k < pos.count; k++) { shore[k * 2] = Math.max(0, Math.min(dist[k], 40) - cell * 0.5); shore[k * 2 + 1] = wet[k] || dep[k] <= 0 ? dep[k] : -0.15; }
+    geo.setAttribute('aShore', new THREE.BufferAttribute(shore, 2));
     geo.computeBoundingSphere();
     this.material = new THREE.ShaderMaterial({
       vertexShader: vert, fragmentShader: frag, transparent: true, depthWrite: false,
@@ -265,7 +323,7 @@ export class Lake {
         uReflMatrix: wu.uReflMatrix, uReflY: wu.uReflY, uReflOn: wu.uReflOn,
         uInvProj: wu.uInvProj, uCamWorld: wu.uCamWorld, uResolution: wu.uResolution,
         uNoise: U.uNoise, uTime: U.uTime, uWind: U.uWind, uRain: U.uRain, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity,
-        uSkyAmb: U.uSkyAmb, uZenith: U.uZenith, uHorizon: U.uHorizon, uNight: U.uNight,
+        uSkyAmb: U.uSkyAmb, uZenith: U.uZenith, uHorizon: U.uHorizon, uNight: U.uNight, uSnow: U.uSnow,
         uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
         uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
       },

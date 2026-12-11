@@ -189,6 +189,9 @@ export class Waterfall {
     this.covTex.magFilter = this.covTex.minFilter = THREE.LinearFilter;
     wu.tChuteCov.value = this.covTex;
     this.rebuild();
+    // after a lost GPU context, send the chute coverage up again with everything else (the ribbon's plunge foam
+    // reads it; TR-095)
+    water.renderer.domElement.addEventListener('webglcontextrestored', () => { this.covTex.needsUpdate = true; });
   }
 
   // open stretches of the lip between emergent rocks and the banks

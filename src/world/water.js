@@ -14,6 +14,38 @@ export const SIM = { latMin: -14, latMax: 14, z0: -150, z1: 150, W: 256, H: 2752
 SIM.dLat = SIM.latMax - SIM.latMin; SIM.dZ = SIM.z1 - SIM.z0;
 SIM.cell = SIM.dLat / SIM.W;
 
+// The shared ripple normal map wraps cleanly across (u) but not along (v): its noise octaves are stretched 4:6, 9:12,
+// 18:24 and 40:48 against one shared period, so every tile ends in a faint straight seam that shows across the creek
+// (TR-064, plainest looking steeply down into the pool). Cross-fade it with a copy shifted half a tile in v, weighted
+// so each copy's seam sits where the other carries all the weight. The blend keeps the variance of the signed normal,
+// so the ripples don't go flat in a band mid-fade; the foam pattern in alpha already wraps and is kept as it is.
+function seamlessRipples(src) {
+  const { data, width: W, height: H } = src.image;
+  const out = new Uint8Array(data.length);
+  for (let y = 0; y < H; y++) {
+    const d = Math.min(y + 0.5, H - y - 0.5) / (H / 2); // 0 at the seam, 1 mid-tile
+    const a = smoothstep(0.0, 1.0, d), b = 1 - a, k = 1 / Math.hypot(a, b);
+    const ys = (y + H / 2) % H;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, j = (ys * W + x) * 4;
+      for (let c = 0; c < 3; c++) out[i + c] = clamp(127.5 + ((data[i + c] - 127.5) * a + (data[j + c] - 127.5) * b) * k, 0, 255);
+      out[i + 3] = data[i + 3];
+    }
+  }
+  const t = new THREE.DataTexture(out, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.anisotropy = src.anisotropy;
+  t.needsUpdate = true;
+  return t;
+}
+
+// what the planar mirror leaves out: anything whose largest part is smaller than this (m) - critters, pebbles,
+// flowers - hardly shows in rippled water but costs a draw call or more each
+const REFL_SMALL = 0.3;
+// how far the mirror looks: past this the far mountains are mostly haze, and the sky (drawn at the far plane) shows
+const REFL_FAR = 3000;
+
 const fsVert = /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 const simFrag = /* glsl */`
@@ -241,7 +273,13 @@ void main(){
   F = clamp(F, 0.0, 0.92);
 
   // ---- refraction ----
-  vec2 distort = N.xz * 0.6 * clamp(thick0, 0.0, 1.2) / max(viewDist, 1.0);
+  // bent by the broad ripples and the sim's rings, not the fine glitter or the wind's shiver, and less the deeper the
+  // water and the flatter we look across it (a grazing view stretches every offset over the screen): a trout or a
+  // stone below keeps a readable outline rather than breaking into a squiggle (TR-068)
+  vec2 pertR = dnm * amp * 0.6 + sw * (0.1 + poolAg * 0.12) * calm - grad * 0.85 + vec2(bn.x * 0.22, bn.y * 0.04) * brink;
+  float viewK = smoothstep(0.06, 0.45, abs(dot(Ng, V)));
+  float depthK = 1.0 - 0.45 * smoothstep(0.4, 1.6, thick0);
+  vec2 distort = pertR * 0.45 * viewK * depthK * clamp(thick0, 0.0, 0.9) / max(viewDist, 1.0);
   vec2 ruv = clamp(suv + distort, vec2(0.001), vec2(0.999));
   float sd = texture2D(tDepth, ruv).r;
   vec3 sp = recon(ruv, sd);
@@ -390,6 +428,9 @@ export class Water {
     this.buildSim();
     this.buildMesh();
     this.buildReflection();
+    // after a lost GPU context three re-creates every buffer and texture, but the ripple/foam state comes back empty
+    // and would take seconds to build up again (far longer at a low frame rate): re-seed it at once (TR-095)
+    renderer.domElement.addEventListener('webglcontextrestored', () => this.onContextRestored());
   }
 
   // ---------- flow field ----------
@@ -399,6 +440,26 @@ export class Water {
     this.flowTex = new THREE.DataTexture(this.flowHalf, FW, FH, THREE.RGBAFormat, THREE.HalfFloatType);
     this.flowTex.magFilter = THREE.LinearFilter; this.flowTex.minFilter = THREE.LinearFilter;
     this.flowTex.wrapS = this.flowTex.wrapT = THREE.ClampToEdgeWrapping;
+    // the undisturbed stream per cell (speed, dry mask, riffle foam) depends only on the terrain, which never changes:
+    // solved once here, so re-solving around a moved stone only has to add the obstacles back in
+    this.flowU0 = new Float32Array(FW * FH);
+    this.flowFoam0 = new Float32Array(FW * FH);
+    this.flowDry = new Uint8Array(FW * FH);
+    for (let j = 0; j < FH; j++) {
+      const z = SIM.z0 + (j + 0.5) / FH * SIM.dZ;
+      const hw = streamHalfW(z), spd0 = streamSpeed(z), wl = waterLevel(z), c = streamCenter(z), k = Math.sqrt(1 + streamSlope(z) ** 2);
+      const turb = streamTurb(z);
+      for (let i = 0; i < FW; i++) {
+        const lat = SIM.latMin + (i + 0.5) / FW * SIM.dLat;
+        const u = Math.abs(lat) / hw;
+        const depth = wl - groundAt(c + lat * k, z);
+        const U0 = spd0 * Math.max(0, 1 - u * u) * 1.15 * smoothstep(0.0, 0.25, depth);
+        let foam = turb * 0.55 * Math.max(0, 1 - u * u);
+        if (depth > 0 && depth < 0.16) foam += smoothstep(0.4, 1.2, U0) * 0.5;
+        const n = j * FW + i;
+        this.flowU0[n] = U0; this.flowFoam0[n] = foam; this.flowDry[n] = depth < 0.0 ? 1 : 0;
+      }
+    }
     this.computeFlowRows(0, FH);
   }
 
@@ -411,31 +472,39 @@ export class Water {
 
   computeFlowRows(j0, j1) {
     const FW = this.FW, FH = this.FH, out = this.flowHalf, toHalf = THREE.DataUtils.toHalfFloat;
-    // emergent / shallow rocks in the stream as obstacles
+    // emergent / shallow rocks in the stream as obstacles, each with how far up and down stream it reaches: an
+    // emergent rock bends the flow out to 6 radii, a shallow one only foams the water within 0.8 m
     const obs = [];
+    let reach = 0;
     for (const rk of this.rocks) {
       if (!rk.stream || rk.moving) continue;
       const R = rockWaterRadius(rk);
+      const sub = R < 0 ? -R : 0;
+      const ro = R > 0 ? 6 * R : sub < 0.35 ? 0.8 : 0;
+      if (ro <= 0) continue;
       const k = Math.sqrt(1 + streamSlope(rk.z) ** 2);
       const lat = (rk.x - streamCenter(rk.z)) / k;
-      obs.push({ lat, z: rk.z, R, sub: R < 0 ? -R : 0 });
+      obs.push({ lat, z: rk.z, R, sub, ro });
+      reach = Math.max(reach, ro);
     }
     const buckets = new Map();
     for (const o of obs) { const b = Math.floor(o.z / 4); if (!buckets.has(b)) buckets.set(b, []); buckets.get(b).push(o); }
+    const U0s = this.flowU0, foam0 = this.flowFoam0, dry = this.flowDry;
+    const near = [];
     for (let j = j0; j < j1; j++) {
       const z = SIM.z0 + (j + 0.5) / FH * SIM.dZ;
-      const hw = streamHalfW(z), spd0 = streamSpeed(z), wl = waterLevel(z), c = streamCenter(z), k = Math.sqrt(1 + streamSlope(z) ** 2);
-      const turb = streamTurb(z);
-      const near = [];
-      for (let b = Math.floor(z / 4) - 3; b <= Math.floor(z / 4) + 2; b++) if (buckets.has(b)) near.push(...buckets.get(b));
+      // only the obstacles whose reach covers this row: every rock the flow could feel, and nothing more
+      // (a fixed window of buckets used to cut big rocks' influence off along straight lines across the creek)
+      near.length = 0;
+      for (let b = Math.floor((z - reach) / 4); b <= Math.floor((z + reach) / 4); b++) {
+        const list = buckets.get(b);
+        if (list) for (const o of list) if (Math.abs(z - o.z) < o.ro) near.push(o);
+      }
       for (let i = 0; i < FW; i++) {
         const lat = SIM.latMin + (i + 0.5) / FW * SIM.dLat;
-        const u = Math.abs(lat) / hw;
-        const x = c + lat * k;
-        const ground = groundAt(x, z);
-        const depth = wl - ground;
-        let U0 = spd0 * Math.max(0, 1 - u * u) * 1.15 * smoothstep(0.0, 0.25, depth);
-        let vz = U0, vl = 0, mask = depth < 0.0 ? 1 : 0, foam = 0;
+        const n = j * FW + i;
+        const U0 = U0s[n];
+        let vz = U0, vl = 0, mask = dry[n], foam = foam0[n];
         for (const o of near) {
           const a = z - o.z, bb = lat - o.lat;
           const r2 = a * a + bb * bb;
@@ -458,9 +527,7 @@ export class Water {
             foam += smoothstep(R, 0.2, r) * Math.min(U0, 2) * (0.35 - o.sub) * 1.5;
           }
         }
-        if (depth > 0 && depth < 0.16) foam += smoothstep(0.4, 1.2, U0) * 0.5;
-        foam += turb * 0.55 * Math.max(0, 1 - u * u);
-        const o = (j * FW + i) * 4;
+        const o = n * 4;
         out[o] = toHalf(vl); out[o + 1] = toHalf(vz); out[o + 2] = toHalf(mask); out[o + 3] = toHalf(foam);
       }
     }
@@ -509,6 +576,26 @@ export class Water {
     r.setRenderTarget(this.simB);
     r.render(this.simScene, this.simCam);
     const t = this.simA; this.simA = this.simB; this.simB = t;
+  }
+
+  // The GPU context came back (TR-095): three has re-created the sim targets, but empty, so the foam that builds up
+  // over seconds below the falls and through the riffles would be missing - for a long while at a low frame rate,
+  // where the sim only gets a few steps a frame. Clear both targets cleanly, re-upload the data textures and run the
+  // sim on by three seconds at once, so the white water is back in the first frame drawn.
+  onContextRestored() {
+    const r = this.renderer;
+    this.flowTex.needsUpdate = true;
+    this.uniforms.tDetail.value.needsUpdate = true;
+    r.setRenderTarget(this.simA); r.setClearColor(0x000000, 0); r.clear();
+    r.setRenderTarget(this.simB); r.clear();
+    const pending = this.drops;
+    this.drops = [];
+    for (let i = 0; i < 180; i++) this.stepSim(1 / 60);
+    this.drops = pending;
+    r.setRenderTarget(null);
+    this.simAcc = 0;
+    this.uniforms.tSim.value = this.simA.texture;
+    this._reflFresh = false; // the mirror's target is empty too: draw it again before it is reused
   }
 
   // world-space disturbance. strength ~ metres of depression (0.02 small, 0.2 big splash)
@@ -569,7 +656,7 @@ export class Water {
     geo.computeBoundingSphere();
     const tex = sharedTextures();
     this.uniforms = {
-      tSim: { value: this.simA.texture }, tFlow: { value: this.flowTex }, tDetail: { value: tex.waterNormal },
+      tSim: { value: this.simA.texture }, tFlow: { value: this.flowTex }, tDetail: { value: seamlessRipples(tex.waterNormal) },
       tScene: { value: null }, tDepth: { value: null }, tRefl: { value: null },
       tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
       uReflMatrix: { value: new THREE.Matrix4() }, uReflY: { value: 0 }, uReflOn: { value: 1 },
@@ -588,14 +675,45 @@ export class Water {
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;
+    // bounds of the ribbon in 8 m pieces, each with the span of water levels it holds, so the mirror can tell whether
+    // any water that would show it is on screen
+    this.creekBounds = [];
+    const pts = [];
+    for (let z0 = zs[0]; z0 < zs[zs.length - 1]; z0 += 8) {
+      pts.length = 0;
+      let lo = Infinity, hi = -Infinity;
+      for (let zz = z0; zz <= z0 + 8.001; zz += 1) {
+        const c = streamCenter(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2), ext = waterExt(zz) * k, wl = waterLevel(zz);
+        lo = Math.min(lo, wl); hi = Math.max(hi, wl);
+        pts.push(new THREE.Vector3(c - ext, wl, zz), new THREE.Vector3(c + ext, wl, zz));
+      }
+      const sphere = new THREE.Sphere().setFromPoints(pts);
+      sphere.radius += 0.6;
+      this.creekBounds.push({ sphere, lo, hi });
+    }
   }
 
   // ---------- reflection ----------
   buildReflection() {
     this.reflCam = new THREE.PerspectiveCamera();
+    // layer 0 only: the grass (and on Low the pebbles) sit on layer 1, which only the main camera draws
     this.reflCam.layers.set(0);
     this.reflRT = null;
     this.reflScale = 0.5;
+    // passes drawn / skipped because no water that shows the mirror is on screen / skipped on Low reusing the last one
+    this.reflStats = { rendered: 0, gated: 0, reused: 0 };
+    this._reflFresh = false;      // whether tRefl holds a picture for the current plane and target size
+    this._reflPlane = NaN;
+    this._reflAge = 0;            // frames since it was drawn
+    this._reflPos = new THREE.Vector3();
+    this._reflDir = new THREE.Vector3();
+    this._camDir = new THREE.Vector3();
+    this._frustum = new THREE.Frustum();
+    this._pv = new THREE.Matrix4();
+    this._small = [];             // top-level scene objects left out of the mirror (see reflSmall)
+    this._smallScene = null; this._smallN = -1; this._smallAge = 0;
+    this._hidden = [];
+    this._m4 = new THREE.Matrix4();
     this._camPos = new THREE.Vector3();
     this._normal = new THREE.Vector3(0, 1, 0);
     this._planePos = new THREE.Vector3();
@@ -613,13 +731,84 @@ export class Water {
     if (this.reflRT) this.reflRT.dispose();
     this.reflRT = new THREE.WebGLRenderTarget(Math.max(1, Math.floor(w * this.reflScale)), Math.max(1, Math.floor(h * this.reflScale)), { type: THREE.HalfFloatType, samples: 0 });
     this.uniforms.uResolution.value.set(w, h);
+    this._reflFresh = false;
   }
 
-  renderReflection(scene, camera, focusZ, planeY = waterLevel(focusZ)) {
+  // whether any of the creek that would show a mirror at height planeY is on screen: the ribbon's pieces in the view
+  // whose water lies within the 0.9 m the shader still trusts the plane for (beyond that it shows the sky instead)
+  creekInView(camera, planeY) {
+    const f = this._frustum.setFromProjectionMatrix(this._pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const b of this.creekBounds) {
+      if (b.hi < planeY - 0.9 || b.lo > planeY + 0.9) continue;
+      if (f.intersectsSphere(b.sphere)) return true;
+    }
+    return false;
+  }
+
+  // The top-level scene objects too small to be worth mirroring: those whose largest part (a mesh, or one instance
+  // of an instanced mesh) is under REFL_SMALL across - critters, pebbles, flowers. Whole objects only, so a deer or a
+  // heron is mirrored whole, legs and all. Re-sorted when the scene gains or loses objects, and every couple of
+  // seconds for pooled meshes that grow or shrink their instances.
+  reflSmall(scene) {
+    if (scene === this._smallScene && scene.children.length === this._smallN && ++this._smallAge < 120) return this._small;
+    this._smallScene = scene; this._smallN = scene.children.length; this._smallAge = 0;
+    const out = this._small, m4 = this._m4;
+    out.length = 0;
+    for (const root of scene.children) {
+      let size = 0, meshes = 0;
+      root.traverse((o) => {
+        if (!o.isMesh || !o.geometry) return;
+        meshes++;
+        const g = o.geometry;
+        // a bare quad (a wing, a card) is sized in its shader, not by its geometry: it says nothing about the size
+        if (g.attributes.position && g.attributes.position.count <= 4) return;
+        if (!g.boundingSphere) g.computeBoundingSphere();
+        let s = g.boundingSphere.radius;
+        if (o.isInstancedMesh) {
+          // the biggest instance (sampled on very large sets): scale is the longest column of its matrix
+          const n = o.count, step = Math.max(1, Math.floor(n / 512));
+          let k2 = 0;
+          for (let i = 0; i < n; i += step) {
+            const e = m4.fromArray(o.instanceMatrix.array, i * 16).elements;
+            k2 = Math.max(k2, e[0] * e[0] + e[1] * e[1] + e[2] * e[2], e[4] * e[4] + e[5] * e[5] + e[6] * e[6], e[8] * e[8] + e[9] * e[9] + e[10] * e[10]);
+          }
+          s *= Math.sqrt(k2);
+        }
+        size = Math.max(size, s * o.matrixWorld.getMaxScaleOnAxis());
+      });
+      if (meshes && size < REFL_SMALL) out.push(root);
+    }
+    return out;
+  }
+
+  // One planar reflection pass, for the creek (planeY omitted: the water level at the focus) or the tarn. Returns
+  // whether it drew one. Skipped when no water that would show it is on screen (TR-036: the tarn's caller only asks
+  // when the tarn is in view) - the shaders then fall back to the sky / the baked skyline, and the first frame the
+  // water comes back into view draws a fresh one before it is shown, so nothing stale ever flashes. On Low the last
+  // pass is reused every other frame while the eye holds roughly still.
+  renderReflection(scene, camera, focusZ, planeY) {
+    const tarn = planeY !== undefined;
+    if (!tarn) planeY = waterLevel(focusZ);
+    const camPos = this._camPos.setFromMatrixPosition(camera.matrixWorld);
+    if (camPos.y < planeY + 0.05 || (!tarn && !this.creekInView(camera, planeY))) {
+      this.uniforms.uReflOn.value = 0;
+      this._reflFresh = false;
+      this.reflStats.gated++;
+      return false;
+    }
+    const dir = camera.getWorldDirection(this._camDir);
+    // Low (the only preset that shrinks the mirror's target): every 2nd frame, unless the plane changed (creek to tarn),
+    // the target is new, or the eye jumped or turned (a Places flight, a fast drag) - then the old picture is redrawn
+    if (this.reflScale < 0.5 && this._reflFresh && this._reflAge < 1 && planeY === this._reflPlane
+      && camPos.distanceToSquared(this._reflPos) < 0.35 * 0.35 && dir.dot(this._reflDir) > 0.9994) {
+      this._reflAge++;
+      this.reflStats.reused++;
+      return false;
+    }
+    this._reflFresh = true; this._reflAge = 0; this._reflPlane = planeY;
+    this._reflPos.copy(camPos); this._reflDir.copy(dir);
     const r = this.renderer;
     this.uniforms.uReflY.value = planeY;
-    const camPos = this._camPos.setFromMatrixPosition(camera.matrixWorld);
-    if (camPos.y < planeY + 0.05) { this.uniforms.uReflOn.value = 0; return; }
     this.uniforms.uReflOn.value = 1;
     const normal = this._normal.set(0, 1, 0);
     const planePos = this._planePos.set(camPos.x, planeY, camPos.z);
@@ -631,9 +820,10 @@ export class Water {
     rc.position.copy(view);
     rc.up.set(0, 1, 0).applyMatrix4(rot).reflect(normal);
     rc.lookAt(target);
-    rc.near = camera.near; rc.far = camera.far;
     rc.updateMatrixWorld();
-    rc.projectionMatrix.copy(camera.projectionMatrix);
+    rc.fov = camera.fov; rc.aspect = camera.aspect; rc.zoom = camera.zoom;
+    rc.near = camera.near; rc.far = Math.min(camera.far, REFL_FAR);
+    rc.updateProjectionMatrix();
     const tm = this.uniforms.uReflMatrix.value;
     tm.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
     tm.multiply(rc.projectionMatrix).multiply(rc.matrixWorldInverse);
@@ -649,10 +839,17 @@ export class Water {
     cp.multiplyScalar(2 / cp.dot(qv));
     pm.elements[2] = cp.x; pm.elements[6] = cp.y; pm.elements[10] = cp.z + 1; pm.elements[14] = cp.w;
     rc.projectionMatrixInverse.copy(pm).invert();
+    // leave out the small things for this pass (put back just after, exactly as they were)
+    const hidden = this._hidden;
+    hidden.length = 0;
+    for (const o of this.reflSmall(scene)) if (o.visible) { o.visible = false; hidden.push(o); }
     r.setRenderTarget(this.reflRT);
     r.setClearColor(0x000000, 1);
     r.clear(true, true, true);
     r.render(scene, rc);
+    for (const o of hidden) o.visible = true;
+    this.reflStats.rendered++;
+    return true;
   }
 
   update(dt) {
