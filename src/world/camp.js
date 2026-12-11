@@ -8,6 +8,9 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { groundAt, waterLevel, normalAt, isWater, inLake, WORLD, CAMPSITES } from './shape.js';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
+import { loadJSON, saveJSON, removeKey, isPlainObject } from '../core/storage.js';
+
+const CAMP_KEY = 'riffle.camp';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -596,6 +599,7 @@ export class Camp {
     this.app.ui.setCamp && this.app.ui.setCamp(false);
     const first = !this.placed;
     this.settle({ ...this.ghost }, false);
+    this.save();
     const a = this.app, f = this.fire;
     a.audio.play('rustle', { x: this.tent.wx, y: this.tent.wy + 0.5, z: this.tent.wz, gain: 0.9, size: 1.2 });
     setTimeout(() => a.audio.play('thud', { x: this.tent.wx, y: this.tent.wy, z: this.tent.wz, gain: 0.35, size: 0.3 }), 250);
@@ -604,6 +608,24 @@ export class Camp {
     for (let i = 0; i < 40; i++) this.ember(true);
     a.interact.scareAll(f.wx, f.wz, 6);
     a.ui.toast(`<div class="t-n">${first ? 'Camp pitched' : 'Camp moved'}</div><div class="t-l">click the fire to stoke it · a chair to sit · C to move · X to pack up</div>`, 'small', 3800);
+  }
+
+  // remember the pitched camp (confirm and the lantern); place() is the console hook and saves nothing
+  save() {
+    const p = this.placed;
+    if (p) saveJSON(CAMP_KEY, { x: p.x, z: p.z, rot: p.rot, lantern: this.lantern });
+  }
+
+  // at boot: pitch the remembered camp again, quietly, but only if it is well-formed and still a good spot. A camp that
+  // doesn't pass stays unpitched without a word, and its saved entry stays until the next pitch or pack up.
+  restore() {
+    const s = loadJSON(CAMP_KEY, null, (o) => isPlainObject(o) && [o.x, o.z, o.rot].every((n) => typeof n === 'number' && Number.isFinite(n)));
+    if (!s || this.placed) return false;
+    const pose = { x: s.x, z: s.z, rot: s.rot };
+    if (this.check(pose)) return false;
+    this.lantern = typeof s.lantern === 'boolean' ? s.lantern : true;
+    this.settle(pose, true);
+    return true;
   }
 
   // pitch directly (console / tests): faces the camera unless rot is given; returns the reason if the spot is bad
@@ -619,6 +641,7 @@ export class Camp {
 
   packUp() {
     if (this.placing) this.cancel();
+    removeKey(CAMP_KEY);
     if (!this.placed) return;
     this.getUp();
     const a = this.app;
@@ -786,6 +809,7 @@ export class Camp {
       }
       case 'table': {
         this.lantern = !this.lantern;
+        this.save();
         a.audio.play('tick', { x: it.wx, y: it.wy + 0.6, z: it.wz, gain: 0.7 });
         break;
       }

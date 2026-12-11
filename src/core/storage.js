@@ -21,3 +21,14 @@ export function loadJSON(key, fallback, check = Array.isArray(fallback) ? Array.
     return fallback;
   }
 }
+
+// Write `value` as JSON under `key`. Private mode, a full quota or a throwing localStorage just means "not remembered":
+// it never breaks the page. Returns whether it was written.
+export function saveJSON(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
+}
+
+// Forget `key` (same promise: a throwing localStorage is ignored).
+export function removeKey(key) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
