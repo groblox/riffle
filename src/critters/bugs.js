@@ -1,12 +1,30 @@
 // Butterflies (swallowtail, mourning cloak, painted lady) and dragonflies.
 import * as THREE from 'three';
-import { RNG, clamp } from '../noise.js';
+import { RNG, clamp, smoothstep, fract } from '../noise.js';
 import { groundAt, waterLevel, streamCenter, streamHalfW, BOUNDS } from '../world/shape.js';
 import { rockTopAt } from '../world/rocks.js';
 import { U } from '../core/env.js';
 import { canvasTexture } from '../gfx/textures.js';
 import { build, critterMaterial } from './kit.js';
 import { turnToward, angleDiff } from './model.js';
+import { setFade } from './birds.js';
+
+// ---------------- which flowers are in bloom ----------------
+// The flower meshes go over with the season in their vertex shader (vegetation.js, makeFlowerMaterial): each plant
+// at its own moment, the summer flowers before autumn, the asters and hand-planted ones into it. The same sum here
+// (with the shader's hash12), so a butterfly only goes to a flower still standing in bloom, never to a wilted one.
+function hash12(x, y) {
+  let a = fract(x * 0.1031), b = fract(y * 0.1031), c = a;
+  const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+  a += d; b += d; c += d;
+  return fract((a + b) * c);
+}
+export function flowerWilt(f, season) {
+  const late = typeof f.grow === 'number' || f.type === 2; // planted by hand (it has a grow-in), or an aster
+  const th = (late ? 1.55 : 0.72) + hash12(f.x * 0.37 + 0.5, f.z * 0.37 + 0.5) * 0.32;
+  return smoothstep(th - 0.3, th, season);
+}
+const BLOOM = 0.15; // wilt below this: still upright and in colour
 
 // ---------------- keeping fliers out of the rocks ----------------
 // A coarse grid of every stone (the house-sized erratic included) so a flier can ask "what is the highest solid
@@ -241,7 +259,7 @@ export class Butterflies {
       const b = {
         grp, pR, pL, kind, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
         state: 'fly', timer: rng.range(2, 8), target: null, flap: rng.range(0, 6), heading: 0, seed: rng.range(0, 100),
-        wing: 0.35, glide: 0, glideCool: rng.range(3, 12),
+        wing: 0.35, glide: 0, glideCool: rng.range(3, 12), fade: 1, settling: false, settleT: 0,
         pick: { r: 0.45, label: BUTTERFLIES[kind].label, guide: BUTTERFLIES[kind].id, kind: 'butterfly' },
       };
       b.y = flyRocks.floor(b.x, b.z) + 1;
@@ -251,17 +269,23 @@ export class Butterflies {
     }
   }
 
-  // a spot to fly to: a flower in reach (not one a stone has buried), or a patch of air over open ground
+  // where a butterfly sits on the flower f: on the head, which droops a little as the plant goes over
+  flowerTarget(f, wilt) { return { x: f.x, z: f.z, y: f.y + f.h * 0.85 * (1 - 0.6 * wilt), flower: f }; }
+  // a spot to fly to: a flower in reach and in bloom (not one a stone has buried, nor one wilted with the season),
+  // or a patch of air over open ground
   pickTarget(b) {
-    const rng = this.rng;
+    const rng = this.rng, season = U.uSeason.value;
     if (this.flowers.length && rng.chance(0.75)) {
       let best = null;
       for (let k = 0; k < 10; k++) {
         const f = this.flowers[rng.int(0, this.flowers.length - 1)];
         const d = Math.hypot(f.x - b.x, f.z - b.z);
-        if (d < 30 && (!best || d < best.d) && flyRocks.floor(f.x, f.z) < f.y + f.h * 0.6) best = { f, d };
+        if (d < 30 && (!best || d < best.d) && flyRocks.floor(f.x, f.z) < f.y + f.h * 0.6) {
+          const w = flowerWilt(f, season);
+          if (w < BLOOM) best = { f, d, w };
+        }
       }
-      if (best) { b.target = { x: best.f.x, z: best.f.z, y: best.f.y + best.f.h * 0.85, flower: best.f }; return; }
+      if (best) { b.target = this.flowerTarget(best.f, best.w); return; }
     }
     let x = b.x, z = b.z, fl = 0;
     for (let k = 0; k < 6; k++) {
@@ -294,11 +318,33 @@ export class Butterflies {
     return this.near;
   }
 
+  // dusk, rain or winter: somewhere close by to settle for the night, a flower in bloom or else down in the grass (or
+  // on a stone) just below; null over the water, where there is nowhere to land
+  settleTarget(b) {
+    const season = U.uSeason.value;
+    let best = null, bd = 12;
+    for (const f of this.flowers) {
+      const d = Math.hypot(f.x - b.x, f.z - b.z);
+      if (d >= bd || flyRocks.floor(f.x, f.z) >= f.y + f.h * 0.6 || flowerWilt(f, season) >= BLOOM) continue;
+      best = f; bd = d;
+    }
+    if (best) return this.flowerTarget(best, flowerWilt(best, season));
+    const g = groundAt(b.x, b.z), fl = flyRocks.floor(b.x, b.z);
+    if (fl <= g + 0.05 && g < waterLevel(b.z)) return null;
+    return { x: b.x, z: b.z, y: fl + (fl > g + 0.05 ? B_ROCK : B_CLEAR) + 0.02, flower: null, rest: true };
+  }
+
   update(dt, focus) {
     const night = U.uNight.value;
     const t = U.uTime.value;
-    const rain = U.uRain.value;
+    const rain = U.uRain.value, season = U.uSeason.value;
     flyRocks.sync(32);
+    // TR-136: dusk, rain or winter puts them down: each settles on a flower in bloom near by (or in the grass), closes
+    // its wings and fades out over about a second and a half; they come back the same way. Hysteresis, so a value
+    // sitting at the threshold doesn't flicker them.
+    const want = this.sleeping ? night > 0.42 || rain > 0.4 || season > 1.55 : night > 0.5 || rain > 0.5 || season > 1.6;
+    if (this.sleeping === undefined && want) for (const b of this.list) { b.fade = 0; b.settling = true; b.settleT = 0; }
+    this.sleeping = want;
     for (const b of this.list) {
       // keep butterflies around the player: quietly relocate stragglers to flowers nearby
       if (focus && Math.hypot(b.x - focus.x, b.z - focus.z) > 70) {
@@ -311,9 +357,21 @@ export class Butterflies {
           b.state = 'fly'; b.glide = 0; this.pickTarget(b);
         }
       }
-      const asleep = night > 0.5 || rain > 0.5 || U.uSeason.value > 1.6;
-      b.grp.visible = !asleep;
-      if (asleep) continue;
+      if (want) {
+        if (!b.settling) {
+          b.settling = true; b.settleT = 8; b.glide = 0;
+          if (b.state === 'fly') { const tg = this.settleTarget(b); if (tg) b.target = tg; else b.settleT = 0; }
+        }
+        b.settleT -= dt;
+      } else if (b.settling) {
+        b.settling = false;
+        if (b.state === 'perch') b.timer = Math.min(b.timer, this.rng.range(0.6, 3));
+      }
+      // out once it has settled (or straight away if it found nowhere within 8 s), in again on waking
+      const fadeT = want && (b.state === 'perch' || b.settleT <= 0) ? 0 : 1;
+      b.fade += clamp(fadeT - b.fade, -dt / 1.4, dt / 1.4);
+      setFade(b.grp, b.fade);
+      if (b.fade <= 0) continue;
       b.timer -= dt;
       if (b.state === 'fly') {
         const tg = b.target;
@@ -322,7 +380,7 @@ export class Butterflies {
         const sp = 1.4;
         // now and then a short, calm glide on open wings (TR-126)
         b.glideCool -= dt;
-        if (b.glide <= 0 && b.glideCool < 0 && d > 1.5 && b.vy > -0.4 && b.y > flyRocks.floor(b.x, b.z) + 0.6 && this.rng.chance(dt * 0.2)) {
+        if (!b.settling && b.glide <= 0 && b.glideCool < 0 && d > 1.5 && b.vy > -0.4 && b.y > flyRocks.floor(b.x, b.z) + 0.6 && this.rng.chance(dt * 0.2)) {
           b.glide = this.rng.range(0.3, 0.8); b.glideCool = this.rng.range(8, 20);
         }
         const gliding = b.glide > 0;
@@ -332,7 +390,7 @@ export class Butterflies {
         const ay = gliding ? (-0.18 - b.vy) : dy / (d + 0.01) * sp - b.vy + Math.sin(t * 6.3 + b.seed * 2) * 2.2;
         const k = gliding ? 0.8 : 2;
         b.vx += ax * dt * k; b.vy += ay * dt * k; b.vz += az * dt * k;
-        if (steerClear(b, 0.7, B_ROCK, dt) && tg && !tg.flower && flyRocks.floor(tg.x, tg.z) > groundAt(tg.x, tg.z) + 1) this.pickTarget(b);
+        if (steerClear(b, 0.7, B_ROCK, dt) && !b.settling && tg && !tg.flower && flyRocks.floor(tg.x, tg.z) > groundAt(tg.x, tg.z) + 1) this.pickTarget(b);
         const px = b.x, pz = b.z;
         b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
         const g = groundAt(b.x, b.z);
@@ -350,15 +408,22 @@ export class Butterflies {
         b.pR.rotation.z = b.wing; b.pL.rotation.z = -b.wing;
         const hd = Math.atan2(b.vx, b.vz);
         b.heading = turnToward(b.heading, hd, Math.min(Math.abs(angleDiff(b.heading, hd)) * dt * 5, 8 * dt));
-        if (d < 0.25 && tg.flower) { b.state = 'perch'; b.glide = 0; b.timer = 3 + Math.random() * 8; b.x = tg.x; b.z = tg.z; b.y = tg.y; }
-        else if (d < 0.6 || b.timer < 0) { b.timer = 4 + Math.random() * 6; this.pickTarget(b); }
+        if (d < 0.25 && (tg.flower || tg.rest)) { b.state = 'perch'; b.glide = 0; b.timer = 3 + Math.random() * 8; b.x = tg.x; b.z = tg.z; b.y = tg.y; }
+        else if (d < 0.6 || b.timer < 0) {
+          b.timer = 4 + Math.random() * 6;
+          if (!b.settling) this.pickTarget(b);
+          else if (b.settleT > 0) { const tg2 = this.settleTarget(b); if (tg2) b.target = tg2; else b.settleT = 0; }
+        }
       } else {
-        // perched: wings slowly open & close, basking
+        // perched: wings slowly open & close, basking; folded shut over its back for the night
         b.flap += dt * 1.4;
-        const target = (Math.sin(b.flap) * 0.5 + 0.5) * 1.3;
-        b.wing += (target - b.wing) * Math.min(1, dt * 8);
+        const target = b.settling ? 1.45 : (Math.sin(b.flap) * 0.5 + 0.5) * 1.3;
+        b.wing += (target - b.wing) * Math.min(1, dt * (b.settling ? 3 : 8));
         b.pR.rotation.z = b.wing; b.pL.rotation.z = -b.wing;
         b.vx = b.vy = b.vz = 0;
+        if (b.settling) b.timer = Math.max(b.timer, 1);
+        // the flower it sits on has gone over with the season: off to another
+        else if (b.target && b.target.flower && flowerWilt(b.target.flower, season) > 0.5) b.timer = Math.min(b.timer, 0);
         if (b.timer < 0) { b.state = 'fly'; b.vy = 1; this.pickTarget(b); b.timer = 6; b.flap = Math.PI - Math.asin(clamp((b.wing - 0.35) / 0.575, -1, 1)); }
       }
       b.grp.position.set(b.x, b.y, b.z);
@@ -492,6 +557,7 @@ export class Dragonflies {
       const d = {
         sp, grp, wings, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
         timer: rng.range(0.5, 2), heading: 0, pitch: 0, seed: rng.range(0, 100), state: 'fly', perch: { tip, side: stalk.rotation.y }, toPerch: rng.range(6, 20), stalk,
+        fade: 1, sleepT: 0,
         pick: { r: 0.4, label: sp.label, guide: sp.id, kind: 'dragonfly' },
       };
       d.pick.obj = d;
@@ -500,20 +566,44 @@ export class Dragonflies {
   }
   scare(x, z, r) { for (const d of this.list) if (Math.hypot(d.x - x, d.z - z) < r) { d.timer = 0; d.flee = 1; if (d.state !== 'fly') { d.state = 'fly'; d.vy = 1.2; } d.toPerch = 8 + Math.random() * 8; } }
   pickables() { return this.list.filter((d) => d.grp.visible).map((d) => { d.pick.x = d.x; d.pick.y = d.y; d.pick.z = d.z; return d.pick; }); }
+  // the landing spot on its stalk: meadowhawks sit on the tip; darners hang off the side of it, a little below
+  perchSpot(d) {
+    const darner = d.sp.id === 'darner', o = darner ? 0.006 * d.sp.scale : 0, hd = d.heading, back = darner ? 0 : 0.017 * d.sp.scale;
+    return { x: d.perch.tip.x + Math.cos(d.perch.side) * o - Math.sin(hd) * back, y: d.perch.tip.y + (darner ? -0.02 : 0.0075 * d.sp.scale), z: d.perch.tip.z + Math.sin(d.perch.side) * o - Math.cos(hd) * back };
+  }
   update(dt) {
-    const t = U.uTime.value;
-    const sleep = U.uNight.value > 0.4 || U.uRain.value > 0.5 || U.uSeason.value > 1.5;
+    const t = U.uTime.value, night = U.uNight.value, rain = U.uRain.value, season = U.uSeason.value;
+    // TR-136: dusk, rain or the end of the season sends each back to its reed stalk, where it settles and fades out
+    // over about a second and a half; it comes back the same way. Hysteresis, so no flicker at the threshold.
+    const want = this.sleeping ? night > 0.33 || rain > 0.4 || season > 1.45 : night > 0.4 || rain > 0.5 || season > 1.5;
+    if (this.sleeping === undefined && want) {
+      for (const d of this.list) {
+        d.state = 'perch'; d.fade = 0; d.vx = d.vy = d.vz = 0;
+        d.heading = d.sp.id === 'darner' ? d.perch.side + Math.PI / 2 : d.heading; d.pitch = d.sp.id === 'darner' ? -1.35 : -0.08;
+        const p = this.perchSpot(d); d.x = p.x; d.y = p.y; d.z = p.z; d.target = p;
+      }
+    }
+    this.sleeping = want;
     flyRocks.sync(16);
     for (const d of this.list) {
-      d.grp.visible = !sleep;
-      if (sleep) continue;
+      if (want) {
+        d.sleepT += dt;
+        if (d.state === 'fly') { d.toPerch = -1; d.flee = 0; }
+        if (d.state === 'perch') d.timer = Math.max(d.timer, 1);
+      } else if (d.sleepT > 0) {
+        d.sleepT = 0;
+        if (d.state === 'perch') d.timer = Math.min(d.timer, this.rng.range(0.6, 4));
+      }
+      // out once on the stalk (or after 8 s on the way, if it hasn't made it), in again on waking
+      const fadeT = want && (d.state === 'perch' || d.sleepT > 8) ? 0 : 1;
+      d.fade += clamp(fadeT - d.fade, -dt / 1.4, dt / 1.4);
+      setFade(d.grp, d.fade);
+      if (d.fade <= 0) continue;
       d.timer -= dt; d.toPerch -= dt;
       const darner = d.sp.id === 'darner';
       if (d.state === 'fly' && d.toPerch < 0) {
         d.state = 'land';
-        // meadowhawks sit on the tip; darners hang off the side of the stalk, a little below it
-        const o = darner ? 0.006 * d.sp.scale : 0, hd = d.heading, back = darner ? 0 : 0.017 * d.sp.scale;
-        d.target = { x: d.perch.tip.x + Math.cos(d.perch.side) * o - Math.sin(hd) * back, y: d.perch.tip.y + (darner ? -0.02 : 0.0075 * d.sp.scale), z: d.perch.tip.z + Math.sin(d.perch.side) * o - Math.cos(hd) * back };
+        d.target = this.perchSpot(d);
       }
       if (d.state === 'fly' && d.timer < 0) {
         const r = d.flee ? 10 : 6;
