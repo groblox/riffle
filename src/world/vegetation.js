@@ -82,6 +82,29 @@ function ringLow(x, z, r) {
 // trunk radius at the ground for each tree set (metres, unscaled); shrubs default to a thin stem
 const TRUNK_R = { spruce: 0.3, aspen: 0.22, juniper: 0.22, krummholz: 0.3 };
 
+const TREE_CHUNK = 64, TREE_CHUNK_TRIS = 20000;
+// Deal a variant's placements out into area chunks for culling (TR-037): split the longer side at the median,
+// again and again, while a chunk spans more than maxExt metres and holds enough triangles (triPer per tree) that
+// both halves are still worth a draw of their own. Cheap low shrubs (sage, rabbitbrush) stay one mesh per
+// variant, while the heavy trees (spruce, oak, aspen, juniper) are cut into areas a frustum can drop. Median
+// splits keep chunks about equally full and roughly square, so their bounding spheres stay snug. Returns lists
+// of indices into `list`, each in placement order. Deterministic: no random draws.
+function treeChunks(list, triPer, maxExt = TREE_CHUNK, minTris = TREE_CHUNK_TRIS) {
+  const out = [];
+  const split = (idx) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const i of idx) { const p = list[i]; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+    const wx = x1 - x0, wz = z1 - z0;
+    if (Math.max(wx, wz) <= maxExt || idx.length * triPer < minTris * 2 || idx.length < 8) { out.push(idx.sort((a, b) => a - b)); return; }
+    const ax = wx >= wz ? 'x' : 'z';
+    const s = idx.slice().sort((a, b) => list[a][ax] - list[b][ax] || a - b);
+    const h = s.length >> 1;
+    split(s.slice(0, h)); split(s.slice(h));
+  };
+  if (list.length) split(list.map((_, i) => i));
+  return out;
+}
+
 // ---------------- tree builders ----------------
 // Quaking aspen: a tall clean white stem, self-pruned below; short ascending limbs from about half height up, each
 // with fine upturned twigs, carrying a narrow oval crown (TR-026). Leaves are held along the limbs' shoots, so the
@@ -1252,12 +1275,9 @@ export class Vegetation {
       const list = per[vi];
       if (!list.length) return;
       const n = list.length;
-      const tint = new Float32Array(n * 3);
-      const shake = new THREE.InstancedBufferAttribute(new Float32Array(n), 1);
-      shake.setUsage(THREE.DynamicDrawUsage);
-      const leafGeo = vr.leaves.clone(), trunkGeo = vr.trunk.clone();
-      const leafIM = new THREE.InstancedMesh(leafGeo, leafMat, n);
-      const trunkIM = new THREE.InstancedMesh(trunkGeo, barkMat, n);
+      // every instance is posed first, in placement order (the seeded draws stay in the same order: H-11), and only
+      // then dealt out to its area's chunk
+      const tint = new Float32Array(n * 3), mats = new Float32Array(n * 16), recs = [];
       list.forEach((p, i) => {
         const sc = p.scale ?? rng.range(0.75, 1.2);
         // conifers stand a degree or two off true, never quite in step with each other
@@ -1268,15 +1288,57 @@ export class Vegetation {
         // side of a steep slope (TR-011): the lowest ground under the ring, less a hand's depth
         v.set(p.x, Math.min(p.y - 0.15, ringLow(p.x, p.z, baseR * sc) - 0.1), p.z);
         m4.compose(v, q, s);
-        leafIM.setMatrixAt(i, m4); trunkIM.setMatrixAt(i, m4);
+        m4.toArray(mats, i * 16);
         const t = tintFn(p, rng);
         tint[i * 3] = t[0]; tint[i * 3 + 1] = t[1]; tint[i * 3 + 2] = t[2];
-        this.trees.push({ kind, x: p.x, z: p.z, y: p.y, base: v.y, h: vr.H * sc, r: (name === 'spruce' ? 2.5 : name === 'aspen' ? 2.0 : 1.6) * sc, shakeAttr: shake, index: i, shake: 0, leafIM });
+        // shakeAttr, index and leafIM are filled in below, once the tree's chunk is known
+        const rec = { kind, x: p.x, z: p.z, y: p.y, base: v.y, h: vr.H * sc, r: (name === 'spruce' ? 2.5 : name === 'aspen' ? 2.0 : 1.6) * sc, shakeAttr: null, index: 0, shake: 0, leafIM: null };
+        this.trees.push(rec); recs.push(rec);
       });
-      const tintAttr = new THREE.InstancedBufferAttribute(tint, 3);
-      for (const g of [leafGeo, trunkGeo]) { g.setAttribute('aTint', tintAttr); g.setAttribute('aShake', shake); }
-      leafIM.customDepthMaterial = leafDepth; trunkIM.customDepthMaterial = barkDepth;
-      for (const im of [leafIM, trunkIM]) { im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere(); this.scene.add(im); }
+      // One instanced mesh pair per area chunk rather than one over the whole map (TR-037, FL-028-1), so each chunk's
+      // bounding sphere is snug and three's frustum culling drops it from any pass whose camera can't see it: the
+      // main view, the sun's shadow map (culled against the shadow camera's own box, so casters just off screen still
+      // throw their shadows) and the creek and tarn mirrors. Nothing is culled by distance: the map is small enough
+      // that the far treeline is always on screen when it is in view, so a chunk can't pop at a range boundary. The
+      // geometry's buffers are shared by all of a variant's chunks (uploaded once); only the per-instance data differs.
+      const shareGeo = (src) => {
+        const g = new THREE.BufferGeometry();
+        g.setIndex(src.index);
+        for (const k in src.attributes) g.setAttribute(k, src.attributes[k]);
+        for (const gr of src.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+        if (!src.boundingSphere) src.computeBoundingSphere();
+        g.boundingSphere = src.boundingSphere.clone();
+        return g;
+      };
+      // sway, a shake and leaf flutter move the crown up to about a metre at the top: pad the bounds past that
+      const pad = 1.5 + 0.1 * vr.H * 1.4;
+      const tris = (g) => (g.index ? g.index.count : g.attributes.position.count) / 3;
+      for (const idx of treeChunks(list, tris(vr.leaves) + tris(vr.trunk))) {
+        const m = idx.length;
+        const ct = new Float32Array(m * 3);
+        const shake = new THREE.InstancedBufferAttribute(new Float32Array(m), 1);
+        shake.setUsage(THREE.DynamicDrawUsage);
+        const leafGeo = shareGeo(vr.leaves), trunkGeo = shareGeo(vr.trunk);
+        const leafIM = new THREE.InstancedMesh(leafGeo, leafMat, m);
+        const trunkIM = new THREE.InstancedMesh(trunkGeo, barkMat, m);
+        const la = leafIM.instanceMatrix.array, ta = trunkIM.instanceMatrix.array;
+        idx.forEach((k, j) => {
+          const src = mats.subarray(k * 16, k * 16 + 16);
+          la.set(src, j * 16); ta.set(src, j * 16);
+          ct[j * 3] = tint[k * 3]; ct[j * 3 + 1] = tint[k * 3 + 1]; ct[j * 3 + 2] = tint[k * 3 + 2];
+          const rec = recs[k];
+          rec.shakeAttr = shake; rec.index = j; rec.leafIM = leafIM;
+        });
+        const tintAttr = new THREE.InstancedBufferAttribute(ct, 3);
+        for (const g of [leafGeo, trunkGeo]) { g.setAttribute('aTint', tintAttr); g.setAttribute('aShake', shake); }
+        leafIM.customDepthMaterial = leafDepth; trunkIM.customDepthMaterial = barkDepth;
+        for (const im of [leafIM, trunkIM]) {
+          im.castShadow = true; im.receiveShadow = true; im.frustumCulled = true;
+          im.computeBoundingSphere(); im.boundingSphere.radius += pad;
+          im.userData.treeChunk = name;
+          this.scene.add(im);
+        }
+      }
     });
   }
 
