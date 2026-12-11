@@ -594,8 +594,7 @@ async function boot() {
     // one planar reflection a frame: the tarn's when it's in view up close, otherwise the creek's. Skipped behind
     // the book, and on a photo frame (last frame's reflection is still bound, and the readback waits on less work)
     if (!folio && !shot) {
-      app.water.renderReflection(scene, camera, c.smoothTarget.z, app.lake.wantsReflection(camera) ? app.shape.LAKE.y : undefined);
-      rs.reflections++;
+      if (app.water.renderReflection(scene, camera, c.smoothTarget.z, app.lake.wantsReflection(camera) ? app.shape.LAKE.y : undefined)) rs.reflections++;
     }
     app.water.bindFrame(app.pipeline, camera, app.sky.sun);
     sunScreen.copy(app.sky.sunDir).multiplyScalar(1000).add(camera.position).project(camera);
