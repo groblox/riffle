@@ -14,6 +14,18 @@ const FINE = 0.28; // Shift: precision movement
 const SLOP = 10;    // px a finger may wander and still count as a tap or a hold
 const HOLD = 0.32;  // s of stillness before a press becomes a hold
 const PACE = 0.6;   // walking and zooming run at 60% of their old speed (orbiting is unchanged)
+const CLEAR = 0.45; // the eye is never closer than this above the ground right around it (the near plane is 0.15 m)
+const SIDE = [-2.5, -1.2, 1.2, 2.5]; // m either side of the eye that a canyon wall or a steep bank is looked for
+const MIN_K = 0.3;  // the furthest a wall that tilting can't clear may pull the eye in (a share of the zoom)
+const TILT = 1.2;   // rad: the steepest the view tips up by itself to clear a wall (about 69 degrees down)
+
+// keys that belong to a focused control: Space presses a focused button rather than whistling
+function ownsSpace(el) {
+  if (!el || el === document.body || !el.tagName) return false;
+  const t = el.tagName;
+  return t === 'BUTTON' || t === 'A' || t === 'INPUT' || t === 'SELECT' || t === 'TEXTAREA' || t === 'SUMMARY'
+    || el.isContentEditable || !!(el.closest && el.closest('[role="button"]'));
+}
 
 export class Controls {
   constructor(camera, dom) {
@@ -42,6 +54,8 @@ export class Controls {
     this.solidAt = null;   // (x, z) -> top of anything solid there (big rocks), set by the app
     this.flight = null;    // a glide to somewhere (flyTo); any steering of your own ends it
     this.occP = 0;         // extra pitch while a wall is behind the eye: the view rises over it instead of sinking in
+    this.occK = 1;         // share of the zoom actually used: below 1 while a wall tilting can't clear pulls the eye in
+    this.occKV = 0;        // and how fast that share is changing
     this.baseFov = 50;     // widened on tall (portrait) screens so the view isn't a slot; see setAspect
     // touch
     this.touches = new Map();  // pointerId -> { x, y }
@@ -63,9 +77,20 @@ export class Controls {
     this._pos = new THREE.Vector3();
     this._look = new THREE.Vector3();
     this._qScratch = new THREE.Quaternion();
+    // scratch for the touch paths, so a drag or a pinch allocates nothing per move
+    this._ndc = new THREE.Vector2();
+    this._pa = new THREE.Vector3();
+    this._pb = new THREE.Vector3();
+    this._pd = new THREE.Vector3();
+    this._pv = new THREE.Vector3();
+    this._g = [{ cx: 0, cy: 0, span: 1, ang: 0 }, { cx: 0, cy: 0, span: 1, ang: 0 }];
+    this._occ = { p: 0, k: 1 };
+    this.floorV = 0;       // how fast the camera's floor is climbing (m/s), so a ledge coming up lifts the eye smoothly
 
     window.addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      // Space on a focused button (or link, select, ...) is that control's own press: leave it to the browser
+      if (e.code === 'Space' && (ownsSpace(e.target) || ownsSpace(document.activeElement))) return;
       this.keys.add(e.code);
       for (const f of this.listeners.key) f(e);
     });
@@ -173,9 +198,13 @@ export class Controls {
     }
   }
 
+  // the two fingers' midpoint, spread and angle, written into whichever of the two pooled records isn't the current one
   gesture() {
-    const [a, b] = [...this.touches.values()];
-    return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, span: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)), ang: Math.atan2(b.y - a.y, b.x - a.x) };
+    const it = this.touches.values(), a = it.next().value, b = it.next().value;
+    const g = this._g[0] === this.gest ? this._g[1] : this._g[0];
+    g.cx = (a.x + b.x) / 2; g.cy = (a.y + b.y) / 2;
+    g.span = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)); g.ang = Math.atan2(b.y - a.y, b.x - a.x);
+    return g;
   }
 
   touchMove(e) {
@@ -252,7 +281,7 @@ export class Controls {
   // where a screen point's ray meets the level of the focus (null near or above the horizon)
   planeHit(sx, sy, out) {
     const r = this.dom.getBoundingClientRect();
-    this.ray.setFromCamera({ x: ((sx - r.left) / r.width) * 2 - 1, y: -((sy - r.top) / r.height) * 2 + 1 }, this.camera);
+    this.ray.setFromCamera(this._ndc.set(((sx - r.left) / r.width) * 2 - 1, -((sy - r.top) / r.height) * 2 + 1), this.camera);
     const o = this.ray.ray.origin, d = this.ray.ray.direction;
     if (d.y > -0.04) return null;
     const t = Math.min((this.smoothTarget.y - o.y) / d.y, this.dist * 5 + 20);
@@ -262,8 +291,8 @@ export class Controls {
 
   // drag the land: the patch of ground under the finger stays under it
   panBy(x0, y0, x1, y1) {
-    const a = this.planeHit(x0, y0, new THREE.Vector3()), b = a && this.planeHit(x1, y1, new THREE.Vector3());
-    const d = new THREE.Vector3();
+    const a = this.planeHit(x0, y0, this._pa), b = a && this.planeHit(x1, y1, this._pb);
+    const d = this._pd.set(0, 0, 0);
     if (a && b) d.subVectors(a, b);
     else {
       // too near the horizon to grab: a flat push scaled by distance instead
@@ -275,7 +304,7 @@ export class Controls {
     if (l > max) d.multiplyScalar(max / l);
     this.pan.add(d);
     const now = performance.now() / 1000, dt = Math.max(1 / 240, now - this.panT);
-    this.panVel.lerp(d.clone().divideScalar(dt), now - this.panT > 0.1 ? 1 : 0.4);
+    this.panVel.lerp(this._pv.copy(d).divideScalar(dt), now - this.panT > 0.1 ? 1 : 0.4);
     this.panT = now;
   }
 
@@ -289,16 +318,44 @@ export class Controls {
     return lerp(0.13, 0.95, Math.pow(smoothstep(3.5, 150, dist), 0.6));
   }
 
-  // is the eye (or the last stretch of the line to it) inside the terrain at this pitch? Only that end counts:
-  // the focus itself trails the ground a little while it climbs, and the rock near it isn't what's in the way.
-  rayBlocked(pitch) {
-    const f = this.smoothTarget, cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const dx = Math.sin(this.yaw) * cp * this.dist, dy = sp * this.dist, dz = Math.cos(this.yaw) * cp * this.dist;
-    for (let i = 8; i <= 14; i++) {
+  // is the line to the eye (from a little way out from the focus) inside the terrain at this pitch and distance, or
+  // is the eye itself down a slot, with a canyon wall or a steep bank close beside it standing above it? The stretch
+  // right by the focus doesn't count: the focus trails the ground a little while it climbs, and the rock it sits on
+  // isn't what's in the way.
+  rayBlocked(pitch, dist = this.dist, yaw = this.yaw) {
+    const f = this.smoothTarget, cp = Math.cos(pitch), sp = Math.sin(pitch), sy = Math.sin(yaw), cy = Math.cos(yaw);
+    const dx = sy * cp * dist, dy = sp * dist, dz = cy * cp * dist;
+    for (let i = 4; i <= 14; i++) {
       const u = i / 14;
-      if (f.y + dy * u < this.surfaceY(f.x + dx * u, f.z + dz * u) - 0.35) return true;
+      // the eye's own end must clear the ground with room to spare; along the way only real rock counts
+      if (f.y + dy * u < this.surfaceY(f.x + dx * u, f.z + dz * u) + (i === 14 ? CLEAR : -0.35)) return true;
+    }
+    // beside the eye (square to the view) the ground may rise one metre for each metre out past 1.2 m: a cone, so an
+    // ordinary side slope passes but a wall leaning over the eye doesn't
+    const ex = f.x + dx, ey = f.y + dy, ez = f.z + dz;
+    for (let i = 0; i < SIDE.length; i++) {
+      const o = SIDE[i];
+      if (ey < groundAt(ex + cy * o, ez - sy * o) - (Math.abs(o) - 1.2)) return true;
     }
     return false;
+  }
+
+  // how much extra tilt clears the view looking along `yaw` (the least that does, by bisection), and, when the
+  // steepest comfortable tilt can't, the largest share of the zoom that is clear there: past TILT the view stops
+  // tipping toward straight down and the eye comes in instead. Written into this._occ; allocates nothing.
+  clearance(pitch0, yaw) {
+    const o = this._occ;
+    o.p = 0; o.k = 1;
+    if (!this.rayBlocked(pitch0, this.dist, yaw)) return o;
+    const top = Math.max(TILT, pitch0);
+    let lo = 0, hi = top - pitch0;
+    if (this.rayBlocked(top, this.dist, yaw)) {
+      o.p = hi;
+      let kl = MIN_K, kh = 1;
+      if (this.rayBlocked(top, this.dist * kl, yaw)) o.k = kl;
+      else { for (let i = 0; i < 6; i++) { const m = (kl + kh) / 2; if (this.rayBlocked(top, this.dist * m, yaw)) kh = m; else kl = m; } o.k = kl; }
+    } else { for (let i = 0; i < 7; i++) { const m = (lo + hi) / 2; if (this.rayBlocked(pitch0 + m, this.dist, yaw)) lo = m; else hi = m; } o.p = hi; }
+    return o;
   }
 
   // glide the focus to (x, z) and settle the zoom at `dist`. With a `yaw` (and `pitch`, the tilt offset) the view
@@ -457,17 +514,26 @@ export class Controls {
     // rock between the focus and the eye (a cliff behind you, a ridge in the way) would have the eye sink into
     // the wall and be hoisted onto its surface. Instead the camera tips up and looks down over it, by the least
     // amount that clears it; it rises quickly and settles back slowly.
+    // Where tipping up as far as TILT can't clear it (down a slot, a wall leaning over), the eye also slides in
+    // along the line toward the focus, just far enough, and eases back out once it's clear (on a damped spring, so
+    // it gathers speed rather than lurching).
+    // While the view is turning it also looks a little ahead, along where the orbit is heading, so it is already
+    // rising when a wall swings round behind the eye rather than being shoved up the moment it arrives.
     const pitch0 = clamp(this.basePitch(this.dist) + this.pitchOffset, 0.04, 1.45);
-    let need = 0;
-    if (this.rayBlocked(pitch0)) {
-      let lo = 0, hi = 1.45 - pitch0;
-      if (this.rayBlocked(pitch0 + hi)) need = hi;
-      else { for (let i = 0; i < 7; i++) { const m = (lo + hi) / 2; if (this.rayBlocked(pitch0 + m)) lo = m; else hi = m; } need = hi; }
+    const lead = clamp((this.yawT - this.yaw) * 2, -0.6, 0.6);
+    let { p: need, k: needK } = this.clearance(pitch0, this.yaw);
+    if (Math.abs(lead) > 0.02) {
+      const o = this.clearance(pitch0, this.yaw + lead);
+      need = Math.max(need, o.p); needK = Math.min(needK, o.k);
     }
-    this.occP += clamp((need - this.occP) * (1 - Math.exp(-dt * (need > this.occP ? 5 : 1.2))), -0.7 * dt, 1.5 * dt);
+    this.occP += clamp((need - this.occP) * (1 - Math.exp(-dt * (need > this.occP ? 5 : 1.2))), -0.7 * dt, 2 * dt);
+    const w = needK < this.occK ? 4 : 1.5, h = Math.min(dt, 0.05);
+    this.occKV += ((needK - this.occK) * w * w - 2 * w * this.occKV) * h;
+    this.occK = clamp(this.occK + this.occKV * h, MIN_K, 1);
+    if ((this.occK === 1 && this.occKV > 0) || (this.occK === MIN_K && this.occKV < 0)) this.occKV = 0;
     const pitch = Math.min(1.45, pitch0 + this.occP);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const off = this._off.set(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp).multiplyScalar(this.dist);
+    const off = this._off.set(Math.sin(this.yaw) * cp, sp, Math.cos(this.yaw) * cp).multiplyScalar(this.dist * this.occK);
     // the eye stays inside the detailed terrain: if orbiting or zooming would carry it out,
     // the focus slides inward instead
     const C = VIEW.cam;
@@ -476,14 +542,36 @@ export class Controls {
     if (ox || oz) { this.smoothTarget.x -= ox; this.smoothTarget.z -= oz; this.target.x -= ox; this.target.z -= oz; }
     const pos = this._pos.copy(this.smoothTarget).add(off);
     // keep camera above ground / water
-    // (the highest of a few spots around the eye, so it starts to rise just before a ledge reaches it)
-    let minY = isWater(pos.x, pos.z) ? Math.max(groundAt(pos.x, pos.z), waterLevel(pos.z)) + 0.55 : groundAt(pos.x, pos.z) + 1.05;
-    for (let i = 0; i < 4; i++) minY = Math.max(minY, groundAt(pos.x + (i % 2 ? 1.2 : -1.2) * (i < 2 ? 1 : 0), pos.z + (i % 2 ? 1.2 : -1.2) * (i < 2 ? 0 : 1)) + 1.05);
+    // (the highest of a few spots around the eye, so it starts to rise just before a ledge reaches it). `hard` is
+    // the ground right around the eye: the eye never goes below it plus CLEAR, whatever the smoothing says.
+    const water = isWater(pos.x, pos.z);
+    const g0 = groundAt(pos.x, pos.z);
+    let hard = (water ? Math.max(g0, waterLevel(pos.z)) : g0) + (water ? 0.3 : CLEAR);
+    let minY = water ? Math.max(g0, waterLevel(pos.z)) + 0.55 : g0 + 1.05;
+    for (let i = 0; i < 12; i++) {
+      const r = i < 4 ? 0.35 : i < 8 ? 1.2 : 2.5, s = i % 2 ? r : -r, ax = (i >> 1) % 2 === 0;
+      const g = groundAt(pos.x + (ax ? s : 0), pos.z + (ax ? 0 : s));
+      if (i < 4) hard = Math.max(hard, g + 0.2);        // the near plane's own reach: nothing there may stand at eye height
+      else if (i < 8) minY = Math.max(minY, g + 1.05);  // a ledge 1.2 m off
+      else minY = Math.max(minY, g + 0.4);              // and a bank 2.5 m off
+    }
+    // where the orbit is heading (half and all of the lead), so the floor is already rising when the eye gets there
+    if (Math.abs(lead) > 0.02) {
+      const R = cp * this.dist * this.occK, f = this.smoothTarget;
+      for (let i = 1; i <= 2; i++) { const ya = this.yaw + lead * i * 0.5; minY = Math.max(minY, groundAt(f.x + Math.sin(ya) * R, f.z + Math.cos(ya) * R) + 1.05); }
+    }
     // never inside a boulder
-    if (this.solidAt) minY = Math.max(minY, this.solidAt(pos.x, pos.z) + 0.7);
-    // that floor climbs fast but only sinks gently, so riding over a cliff edge or a terrace doesn't snap the view
-    if (this.floorY === undefined || Math.abs(minY - this.floorY) > 40 || this.blend < 1) this.floorY = minY;
-    else { const d = minY - this.floorY; this.floorY += d > 0 ? Math.min(d, 20 * dt) : Math.max(d, -6 * dt); }
+    if (this.solidAt) { const top = this.solidAt(pos.x, pos.z); minY = Math.max(minY, top + 0.7); hard = Math.max(hard, top + CLEAR); }
+    // that floor climbs fast but only sinks gently, so riding over a cliff edge or a terrace doesn't snap the view:
+    // it gathers speed toward a ledge rather than jumping to it, and eases over the top instead of stopping dead.
+    // Below `hard` (the eye would be in the ground) there is no limit at all: it is lifted out at once.
+    if (this.floorY === undefined || !Number.isFinite(this.floorY) || Math.abs(minY - this.floorY) > 40 || this.blend < 1) { this.floorY = minY; this.floorV = 0; }
+    else {
+      const d = minY - this.floorY, want = d > 0 ? Math.min(d * 9, 45) : Math.max(d * 2, -6);
+      this.floorV += (want - this.floorV) * (1 - Math.exp(-dt * (want < this.floorV ? 20 : 12)));
+      this.floorY += this.floorV * dt;
+    }
+    if (this.floorY < hard) this.floorY = hard;
     if (pos.y < this.floorY) pos.y = this.floorY;
     this.camera.position.copy(pos);
     // look slightly above the focus when close, so the horizon shows
