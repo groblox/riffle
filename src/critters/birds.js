@@ -672,10 +672,16 @@ export class Dippers {
           }
         }
         if (up) {
-          const wl = waterLevel(d.z), p = d.surf.p;
+          const wl = waterLevel(d.z);
+          let p = d.surf.p;
           this.splash(d, d.x, d.z, 0.2, 0.3, 0.02, 0);
           d.surf = null;
-          if (this.free(p, d) && !this.roosting) {
+          // its stone was taken while it was under: the nearest free one instead (only with none left, off to roost)
+          if (!this.free(p, d)) {
+            let bd = 1e9; p = null;
+            for (const q of this.perches) { if (!this.free(q, d)) continue; const dd = Math.hypot(q.x - d.x, q.z - d.z); if (dd < bd) { bd = dd; p = q; } }
+          }
+          if (p && !this.roosting) {
             this.hop(d, { x: d.x, y: wl, z: d.z }, p);
             d.dur = Math.max(d.dur, Math.max(0.4, Math.hypot(p.x - d.x, p.z - d.z) / 5));
           } else { d.y = wl; this.toRoost(d); }
