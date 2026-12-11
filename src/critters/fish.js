@@ -119,16 +119,22 @@ function fishGeometry(whitefish = false) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aFin', new THREE.Float32BufferAttribute(fin, 3));
   g.setIndex(idx);
+  // drawn twice, back faces (material 0) then front faces (material 1): see fishMaterial
+  g.addGroup(0, idx.length, 0);
+  g.addGroup(0, idx.length, 1);
   g.computeVertexNormals();
   g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
 }
 
+// Transparent and double-sided, the fish was drawn by three.js in two passes (back faces, then front) by flipping
+// material.side and setting needsUpdate on every draw, which re-resolved its shader program twice per fish per
+// frame (TR-038). A fixed-side pair over two geometry groups (see fishGeometry) keeps that back-then-front order
+// with stable programs. Both share one uniforms object; the front one is the fish's `mat`.
 function fishMaterial(species) {
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.34, metalness: 0.12, side: THREE.DoubleSide, transparent: true, depthWrite: true });
   const uniforms = { uAmp: { value: 0.05 }, uFreq: { value: 9 }, uPhase: { value: Math.random() * 10 }, uSpecies: { value: species } };
-  patchMaterial(mat, {
+  const hooks = {
     uniforms,
     vertexHead: `${commonGLSL}\nuniform float uAmp, uFreq, uPhase; attribute vec3 aFin; varying vec3 vObj; varying vec3 vObjN; varying vec3 vFin;`,
     fragmentHead: `${commonGLSL}
@@ -351,9 +357,13 @@ vec2 fishCellSpot(vec2 p, float prob) {
         diffuseColor.a = clamp(alpha, 0.0, 1.0);
       `,
     },
-  }, 'fish');
-  mat.userData.u = uniforms;
-  return mat;
+  };
+  return [THREE.BackSide, THREE.FrontSide].map((side) => {
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.34, metalness: 0.12, side, transparent: true, depthWrite: true });
+    patchMaterial(mat, hooks, 'fish');
+    mat.userData.u = uniforms;
+    return mat;
+  });
 }
 
 const SPECIES = [
@@ -397,8 +407,8 @@ export class Fishes {
       }
       if (crowded) continue;
       const r = rng.next(), sp = r < 0.13 ? 2 : r < 0.36 ? 1 : r < 0.5 ? 3 : r < 0.62 ? 4 : 0;
-      const mat = fishMaterial(sp);
-      const mesh = new THREE.Mesh(sp === 4 ? whitefishGeo : troutGeo, mat);
+      const mats = fishMaterial(sp), mat = mats[1];
+      const mesh = new THREE.Mesh(sp === 4 ? whitefishGeo : troutGeo, mats);
       const L = rng.range(0.26, 0.48) * (sp === 1 ? 1.15 : sp === 3 ? 0.85 : 1);
       mesh.scale.setScalar(L);
       mesh.castShadow = false; mesh.receiveShadow = true;
