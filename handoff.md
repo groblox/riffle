@@ -68,7 +68,7 @@ npm run preview
   |---|---|
   | `play` | skip the intro |
   | `pause` | freeze time |
-  | `t=17.5` | hour of the day |
+  | `t=14.75` | hour of the day |
   | `season=0\|1\|2` | summer, autumn or winter |
   | `rain` | start rain |
   | `q=0\|1\|2` | quality; also disables the auto-fallback to Low |
@@ -266,8 +266,8 @@ No automated tests exist. Every change so far has been checked visually with the
 | View | Settings |
 |---|---|
 | Waterfall front | x 0.9, z −36.3, d 8, yaw 0 |
-| Falls and pool (README shot) | x 0.9, z −33, d 13, yaw 0.25, t 17.6 |
-| Valley (README hero) | x −5, z 40, d 45, yaw 0.9, pitch offset −0.35, t 17.6 |
+| Falls and pool (README shot) | x 0.9, z −33, d 13, yaw 0.25, t 14.75 |
+| Valley (README hero) | x −5, z 40, d 45, yaw 0.9, pitch offset −0.35, t 14.75 (the western ridge shades the valley floor from about 15:15) |
 | Camp at night | `__riffle.camp.place(-18, -12, 0.6)`, then x −18, z −12, d 8, yaw 2.4, pitch offset 0.25, t 21.5 |
 | World edge | x 0, z 98, d 14, yaw π |
 

@@ -175,7 +175,7 @@ public/audio/   sound-effect recordings and the music tracks
 | Parameter | Effect |
 |---|---|
 | `?x=&z=&d=&yaw=&p=` | set the camera |
-| `t=17.5` | set the hour |
+| `t=14.75` | set the hour |
 | `pause` | stop time |
 | `season=0\|1\|2` | summer, autumn or winter |
 | `rain` | start rain |
