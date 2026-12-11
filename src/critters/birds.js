@@ -36,6 +36,40 @@ function rockTop(rocks, x, z) {
 }
 const ease = (t) => t * t * (3 - 2 * t);
 
+// ---------------- leaving and coming back (TR-136) ----------------
+// Fade a critter in or out (a = 0..1), or darken it (tint < 1: the dipper seen through the water). Each mesh gets its
+// own copy of its material the first time it needs one: transparent for a fade, opaque for a plain tint (it has to
+// stay in the opaque pass the water refracts). At full strength and no tint it gets its shared material back.
+function cloneMat(m0, transparent) {
+  const ud = m0.userData; m0.userData = {}; // the compiled shader is kept there: don't deep-copy it
+  const m = m0.clone(); m0.userData = ud;
+  m.onBeforeCompile = m0.onBeforeCompile; m.customProgramCacheKey = m0.customProgramCacheKey;
+  if (transparent) m.transparent = true;
+  return m;
+}
+export function setFade(grp, a, tint = 1) {
+  a = a < 0 ? 0 : a > 1 ? 1 : a;
+  const ud = grp.userData;
+  if (ud.fadeA === a && ud.fadeTint === tint) return;
+  ud.fadeA = a; ud.fadeTint = tint;
+  grp.visible = a > 0.004;
+  if (!grp.visible) return;
+  grp.traverse((o) => {
+    if (!o.isMesh) return;
+    const u = o.userData, m0 = u.mat0 || (u.mat0 = o.material);
+    if (u.shadow0 === undefined) u.shadow0 = o.castShadow;
+    if (a >= 1 && tint >= 1) { o.material = m0; o.castShadow = u.shadow0; return; }
+    let m;
+    if (a < 1) {
+      m = u.matF || (u.matF = cloneMat(m0, true));
+      m.opacity = m0.opacity * a;
+      if (m0.alphaTest > 0) m.alphaTest = Math.max(0.02, m0.alphaTest * a);
+    } else m = u.matT || (u.matT = cloneMat(m0, false));
+    m.color.copy(m0.color).multiplyScalar(tint);
+    o.material = m; o.castShadow = u.shadow0 && a > 0.5;
+  });
+}
+
 function wingPanel(len, chord, fingers = 0, tipTaper = 0.6) {
   // outline in XZ: x outward, z forward (leading edge at +z)
   const pts = [[0, chord * 0.5], [len, chord * 0.5 * tipTaper + chord * 0.05], [len, -chord * 0.4 * tipTaper], [0, -chord * 0.5]];
@@ -63,7 +97,8 @@ function colorGeo(g, c) {
 // fan of a tail, and warm brown on top. Both carry long, broad wings (span about 2.1x the body length) and a
 // rounded head set off from the neck.
 const black = [0.025, 0.025, 0.035];
-const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven', scale: 1.15, alt: [30, 55], flaps: 0.05, rough: 0.35,
+// tumble: the chance per second of a playful roll (TR-135; owner Q14: rare and calm, about one every few minutes)
+const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven', scale: 1.15, alt: [30, 55], flaps: 0.05, rough: 0.35, tumble: 1 / 150,
   body: [R(-0.24, 0, 0.03, 0.02, 0.018), R(-0.17, 0, 0.07, 0.06, 0.055), R(-0.06, 0, 0.092, 0.08, 0.075), R(0.06, 0, 0.088, 0.074, 0.08), R(0.15, 0.01, 0.058, 0.054, 0.062),
     R(0.205, 0.024, 0.064, 0.062, 0.056), R(0.255, 0.027, 0.054, 0.052, 0.046), R(0.292, 0.021, 0.03, 0.034, 0.031), R(0.345, 0.009, 0.015, 0.018, 0.016), R(0.385, -0.006, 0.004, 0.006, 0.004)],
   bodyC: (q) => (q.p.z > 0.29 ? [0.02, 0.02, 0.022] : mix3(black, [0.045, 0.045, 0.06], sstep(0.2, 0.9, q.cy) * 0.5)),
@@ -162,6 +197,8 @@ export class Ravens {
         grp, wings, cx: rng.range(20, 70), cz: rng.range(-80, 80), R: rng.range(25, 55), ang: rng.range(0, 6.28), angV: rng.range(0.12, 0.22) * (rng.chance(0.5) ? 1 : -1),
         alt: rng.range(...spec.alt), flap: 0, flapT: 0, bank: 0, heading: 0, nextCall: rng.range(5, 30),
         pick: { r: 2.2, label: spec.label, guide: spec.guide, kind: 'raven', sys: this }, x: 0, y: 0, z: 0,
+        // leave: 0 out soaring .. 1 gone to roost; tumbleT: -1, or 0..1 through a roll
+        state: 'soar', leave: 0, leaveRate: rng.range(1 / 7, 1 / 5), tumbleT: -1, tumbleFull: false, tumbleDir: 1, roll: 0, drop: 0,
       };
       r.pick.obj = r;
       this.list.push(r);
@@ -169,39 +206,64 @@ export class Ravens {
   }
   pickables() { return this.list.filter((r) => r.grp.visible).map((r) => { r.pick.x = r.x; r.pick.y = r.y; r.pick.z = r.z; return r.pick; }); }
   poke(r) { r.flapT = 3; r.angV *= -1; this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.4 }); r.nextCall = 6; }
+  // TR-135: a roll on the wing. Mostly a half-roll onto the back and out again the same way, now and then the whole
+  // way round; the heading never changes, it drops a metre or so and the wings tuck in a little
+  tumble(r) {
+    if (r.tumbleT >= 0) return;
+    r.tumbleT = 0; r.tumbleFull = this.rng.chance(0.35); r.tumbleDir = this.rng.chance(0.5) ? 1 : -1; r.flapT = 0;
+  }
   update(dt) {
-    const t = U.uTime.value;
-    // gone to roost at night (WP-20b turns this gate into a fly-off and return)
-    const roost = U.uNight.value > 0.55;
+    const t = U.uTime.value, night = U.uNight.value;
+    // TR-136 / TR-046: at nightfall they climb away toward the roost on the canyon walls and fade from sight over the
+    // last second and a half; at dawn they come back down the same way (hysteresis: no flicker at the threshold)
+    if (this.roosting === undefined) {
+      this.roosting = night > 0.55;
+      for (const r of this.list) r.leave = this.roosting ? 1 : 0;
+    } else if (this.roosting ? night < 0.45 : night > 0.55) this.roosting = !this.roosting;
     for (const r of this.list) {
-      r.grp.visible = !roost;
+      r.leave = clamp(r.leave + dt * r.leaveRate * (this.roosting ? 1 : -1), 0, 1);
+      const lv = ease(r.leave);
+      setFade(r.grp, 1 - smoothstep(0.75, 1, r.leave));
+      r.state = r.leave >= 1 ? 'roost' : r.leave > 0 ? 'leave' : r.tumbleT >= 0 ? 'tumble' : 'soar';
       r.ang += r.angV * dt;
       // slowly wander the circle centre
       r.cx += Math.sin(t * 0.05 + r.R) * dt * 0.8; r.cz += Math.cos(t * 0.04 + r.R) * dt * 0.8;
       r.cx = clamp(r.cx, -60, 110); r.cz = clamp(r.cz, -110, 110);
-      const x = r.cx + Math.cos(r.ang) * r.R, z = r.cz + Math.sin(r.ang) * r.R;
+      // leaving: the circle widens and climbs, so it drifts off and up rather than turning on the spot
+      const R = r.R * (1 + 1.3 * lv);
+      const x = r.cx + Math.cos(r.ang) * R, z = r.cz + Math.sin(r.ang) * R;
       const g = Math.max(groundAt(x, z), waterLevel(z));
-      const y = g + r.alt + Math.sin(t * 0.3 + r.R) * 4;
+      // the tumble: rare, only out soaring in daylight with the wings still
+      if (r.tumbleT < 0 && this.spec.tumble && r.leave === 0 && r.flapT <= 0 && Math.random() < dt * this.spec.tumble) this.tumble(r);
+      if (r.tumbleT >= 0) {
+        r.tumbleT += dt / (r.tumbleFull ? 1.5 : 1.3);
+        const s = Math.min(1, r.tumbleT);
+        r.roll = r.tumbleDir * (r.tumbleFull ? Math.PI * 2 * ease(s) : Math.PI * Math.sin(Math.PI * ease(s)));
+        r.drop = -1.3 * Math.sin(Math.PI * s);
+        if (s >= 1) { r.tumbleT = -1; r.roll = 0; r.drop = 0; }
+      }
+      const tuck = r.tumbleT >= 0 ? Math.sin(Math.PI * Math.min(1, r.tumbleT)) : 0;
+      const y = g + r.alt + 30 * lv + Math.sin(t * 0.3 + r.R) * 4;
       const vx = x - r.x, vz = z - r.z;
       const hd = Math.atan2(vx, vz);
       if (r.x !== 0) r.heading = lerpAngle(r.heading, hd, Math.min(1, dt * 3));
       r.x = x; r.y = lerp(r.y || y, y, Math.min(1, dt)); r.z = z;
-      r.bank = lerp(r.bank, -Math.sign(r.angV) * 0.35, dt);
+      r.bank = lerp(r.bank, -Math.sign(r.angV) * 0.35 * (1 - tuck), dt);
       r.flapT -= dt;
-      if (Math.random() < dt * this.spec.flaps) r.flapT = 1.5 + Math.random() * 2;
+      if (r.tumbleT < 0 && Math.random() < dt * this.spec.flaps * (1 + r.leave * 6)) r.flapT = 1.5 + Math.random() * 2;
       const flapping = r.flapT > 0;
       r.flap += dt * (flapping ? 7 : 0);
       for (const w of r.wings) {
-        const a = flapping ? Math.sin(r.flap) * 0.55 : 0.12 + Math.sin(t * 1.3) * 0.03;
+        const a = flapping ? Math.sin(r.flap) * 0.55 : 0.12 + Math.sin(t * 1.3) * 0.03 - 0.3 * tuck;
         w.sh.rotation.z = a * w.side;
-        w.el.rotation.z = (flapping ? Math.sin(r.flap - 0.8) * 0.4 : 0.05) * w.side;
+        w.el.rotation.z = (flapping ? Math.sin(r.flap - 0.8) * 0.4 : 0.05 - 0.45 * tuck) * w.side;
       }
-      r.grp.position.set(r.x, r.y, r.z);
-      r.grp.rotation.set(0, r.heading, r.bank, 'YXZ');
+      r.grp.position.set(r.x, r.y + r.drop, r.z);
+      r.grp.rotation.set(0, r.heading, r.bank + r.roll, 'YXZ');
       r.nextCall -= dt;
       if (r.nextCall < 0) {
         r.nextCall = (12 + Math.random() * 40) / 0.7 / 0.6 / 0.5; // 30% fewer calls, 40% fewer again, then half
-        if (U.uNight.value < 0.5) this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.0 });
+        if (U.uNight.value < 0.5 && r.leave < 0.5) this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.0 });
       }
     }
   }
@@ -239,7 +301,8 @@ const DIPPER = { seed: 4545, label: 'American Dipper', guide: 'dipper', scale: 2
 // collar, a slate-blue band across the white breast
 const kb = [0.15, 0.19, 0.24], kw = [0.8, 0.8, 0.76], kd = [0.05, 0.05, 0.06];
 const tuft = (pts, w, h) => pts.map((p, i) => { const k = i / (pts.length - 1); return { p, w: Math.max(0.0008, w * (1 - k * 0.9)), hu: Math.max(0.0008, h * (1 - k * 0.9)), hd: Math.max(0.0008, h * (1 - k * 0.9)) }; });
-export const KINGFISHER = { seed: 9292, label: 'Belted Kingfisher', guide: 'kingfisher', call: 'rattle', scale: 2.3, under: [0.25, 0.5], wing: kb, rough: 0.85,
+// fisher: hunts by hovering over open water and plunging in (TR-122), not by walking in off a stone like the dipper
+export const KINGFISHER = { seed: 9292, label: 'Belted Kingfisher', guide: 'kingfisher', call: 'rattle', scale: 2.3, under: [0.25, 0.5], fisher: true, wing: kb, rough: 0.85,
   make: () => perchBird({
     body: [R(-0.07, 0.09, 0.018, 0.012), R(-0.05, 0.083, 0.038, 0.034), R(-0.015, 0.074, 0.048, 0.046, 0.048), R(0.022, 0.088, 0.047, 0.044, 0.046), R(0.045, 0.112, 0.038, 0.036),
       R(0.062, 0.13, 0.044, 0.044, 0.036), R(0.082, 0.132, 0.034, 0.032, 0.026), R(0.097, 0.128, 0.012, 0.011), R(0.13, 0.124, 0.006, 0.006), R(0.155, 0.12, 0.0012, 0.0012)],
@@ -294,6 +357,7 @@ export class Dippers {
       const d = {
         grp, body, wings, x: 0, y: 0, z: 0, perch: null, claim: null, state: 'perch', timer: rng.range(2, 6), bob: 0, heading: rng.range(0, 6.28), headingT: 0, swim: 0,
         from: null, to: null, t: 0, lift: new Float32Array(HOP_MAX + 1), hopN: 1, nextBob: 0.5, nextCall: rng.range(4, 15),
+        pitch: 0, fade: 1, planned: false, splashed: false, home: null, surf: null, tries: 0, hoverT: 0, roostAt: null,
         pick: { r: 0.45, label: spec.label, guide: spec.guide, kind: 'dipper', sys: this },
       };
       d.headingT = d.heading;
@@ -367,7 +431,12 @@ export class Dippers {
   // the landing, so the bird rises ahead of it and settles after; the lift profile is kept for update().
   hop(d, from, to) {
     this.take(d, to);
-    d.state = 'fly'; d.from = from; d.to = to; d.t = 0; d.perch = null;
+    this.plan(d, from, to);
+    d.state = 'fly'; d.perch = null;
+  }
+  // the flight itself, to any point (a perch, the water, a hover spot, the roost): see hop()
+  plan(d, from, to) {
+    d.from = from; d.to = to; d.t = 0; d.planned = true; d.splashed = false;
     const dist = Math.hypot(to.x - from.x, to.z - from.z);
     const n = d.hopN = clamp(Math.ceil(dist / 0.3), 8, HOP_MAX), L = d.lift;
     const near = rocksAlong(this.rockList, from.x, from.z, to.x, to.z, 0.2, this._near);
@@ -394,10 +463,11 @@ export class Dippers {
     }
     d.dur = Math.max(0.4, (dist + top * 1.5) / 5.5);
   }
-  // the nearest point within 2 m of (x, z), leaning toward the perch p, that is water with no rock within 0.35 m
-  openWater(x, z, p) {
+  // the nearest point within 2 m of (x, z), leaning toward the perch p, that is water at least minDep deep with no
+  // rock within 0.35 m
+  openWater(x, z, p, minDep = 0.1) {
     const a0 = Math.atan2(p.x - x, p.z - z), clear = (px, pz) => {
-      if (!isWater(px, pz, 0.1)) return false;
+      if (!isWater(px, pz, minDep)) return false;
       const wl = waterLevel(pz), near = rocksAlong(this.rockList, px, pz, px, pz, 0.4, this._near);
       for (const [ox, oz] of [[0, 0], [0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35]]) if (rockTop(near, px + ox, pz + oz) > wl - 0.05) return false;
       return true;
@@ -409,11 +479,98 @@ export class Dippers {
     return null;
   }
   scare(x, z, r) { for (const d of this.list) if (d.state === 'perch' && Math.hypot(d.x - x, d.z - z) < r) this.flyAway(d, true); }
+
+  // ---- the dipper under water (TR-134) ----
+  // where its feet are as it walks the bed: on the bottom, or (where the pool is deeper) swimming a hand's depth down
+  underY(x, z) { return Math.max(groundAt(x, z), waterLevel(z) - 0.34); }
+  // somewhere it can walk: under water, and with no stone standing up into its body (or its bill, ahead)
+  underOk(x, z, h) {
+    if (!isWater(x, z, 0.16)) return false;
+    const y = this.underY(x, z), near = rocksAlong(this.rockList, x, z, x, z, 0.35, this._near);
+    if (!near.length) return true;
+    for (const [ox, oz] of [[0, 0], [0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12], [Math.sin(h) * 0.22, Math.cos(h) * 0.22]]) if (rockTop(near, x + ox, z + oz) > y - 0.02) return false;
+    return true;
+  }
+  dive(d) {
+    if (this.spec.fisher) return this.fishOut(d);
+    // a short hop off the stone into open water beside it, ahead if it can, then under
+    const spot = this.openWater(d.x, d.z, { x: d.x + Math.sin(d.heading) * 2, z: d.z + Math.cos(d.heading) * 2 }, 0.26);
+    if (!spot || !this.underOk(spot.x, spot.z, d.heading)) return this.flyAway(d);
+    this.release(d); d.perch = null;
+    this.plan(d, { x: d.x, y: d.y, z: d.z }, { x: spot.x, y: this.underY(spot.x, spot.z), z: spot.z });
+    d.dur = Math.max(d.dur, 0.55);
+    d.state = 'dive';
+  }
+
+  // ---- the kingfisher's fishing (TR-122) ----
+  // a plunge spot: open water deep enough to go into head first, no stone within reach of the dive
+  plungeOk(x, z) {
+    if (!isWater(x, z, 0.38)) return false;
+    const wl = waterLevel(z), near = rocksAlong(this.rockList, x, z, x, z, 0.5, this._near);
+    for (const [ox, oz] of [[0, 0], [0.45, 0], [-0.45, 0], [0, 0.45], [0, -0.45]]) {
+      if (!isWater(x + ox, z + oz, 0.25) || rockTop(near, x + ox, z + oz) > wl - 0.45) return false;
+    }
+    return true;
+  }
+  // out from the perch over open water to hover; it keeps its claim on the stone and comes back to it
+  fishOut(d) {
+    const rng = this.rng;
+    let spot = null;
+    for (let k = 0; k < 18 && !spot; k++) {
+      const a = d.heading + rng.range(-1.8, 1.8), rr = rng.range(2, 6);
+      const x = d.x + Math.sin(a) * rr, z = d.z + Math.cos(a) * rr;
+      if (Math.abs(z) < BOUNDS && this.plungeOk(x, z)) spot = { x, z };
+    }
+    if (!spot) return this.flyAway(d);
+    d.home = d.perch; d.perch = null;
+    this.plan(d, { x: d.x, y: d.y, z: d.z }, { x: spot.x, y: waterLevel(spot.z) + rng.range(1.6, 2.4), z: spot.z });
+    d.state = 'out';
+  }
+  // back from the water: its own stone if it is still there, else the nearest free one, else off to roost
+  homeward(d) {
+    let to = d.home && this.perches.find((p) => p.rk === d.home.rk && this.free(p, d));
+    if (!to) {
+      let bd = 1e9;
+      for (const p of this.perches) { if (!this.free(p, d)) continue; const dd = Math.hypot(p.x - d.x, p.z - d.z); if (dd < bd) { bd = dd; to = p; } }
+    }
+    d.home = null;
+    if (to) this.hop(d, { x: d.x, y: d.y, z: d.z }, to);
+    else this.toRoost(d);
+  }
+  splash(d, x, z, s, r, str, gain) {
+    const wl = waterLevel(z);
+    splashFx(this.ctx.parts, x, wl, z, s);
+    this.ctx.water && this.ctx.water.disturb(x, z, r, str);
+    if (gain) this.ctx.audio && this.ctx.audio.play('plop', { x, y: wl, z, gain });
+  }
+
+  // ---- roosting (TR-136) ----
+  // off up or down the creek and over the bank into the streamside brush, fading as it goes (now: already there)
+  toRoost(d, now = false) {
+    const rng = this.rng;
+    this.release(d); d.perch = null; d.home = null;
+    const side = rng.chance(0.5) ? 1 : -1, z = clamp(d.z + rng.range(10, 18) * (rng.chance(0.5) ? 1 : -1), -BOUNDS + 5, BOUNDS - 5);
+    const x = streamCenter(z) + side * (streamHalfW(z) + rng.range(3, 6));
+    const near = rocksAlong(this.rockList, x, z, x, z, 0.3, this._near);
+    const to = { x, z, y: Math.max(groundAt(x, z), rockTop(near, x, z), waterLevel(z)) + 2.2 };
+    d.roostAt = to;
+    if (now) { d.state = 'roost'; d.x = to.x; d.y = to.y; d.z = to.z; d.fade = 0; d.planned = false; return; }
+    this.plan(d, { x: d.x, y: d.y, z: d.z }, to);
+    d.state = 'leave';
+  }
+
   update(dt) {
-    const rng = this.rng, t = U.uTime.value;
+    const rng = this.rng, t = U.uTime.value, night = U.uNight.value, rain = U.uRain.value, fisher = !!this.spec.fisher;
+    // TR-136: nightfall (and for the kingfisher, which hunts by sight, hard rain) sends them to roost; they come
+    // back when it passes. Hysteresis, so a value sitting at the threshold doesn't send them back and forth.
+    const want = this.roosting ? night > 0.5 || (fisher && rain > 0.35) : night > 0.6 || (fisher && rain > 0.5);
+    if (this.roosting === undefined && want) for (const d of this.list) this.toRoost(d, true);
+    this.roosting = want;
     for (const d of this.list) {
-      d.grp.visible = U.uNight.value < 0.6 && d.state !== 'under';
       d.timer -= dt;
+      let pitchT = 0, pitchRate = 6, tint = 1, wingsOn = false, beat = 45, beatA = 0.9;
+      // a scripted 'dive' (no flight planned yet): set one up from the perch
+      if (d.state === 'dive' && !d.planned) { d.state = 'perch'; this.dive(d); }
       if (d.state === 'perch') {
         d.nextBob -= dt;
         if (d.nextBob < 0) { d.bob = 1; d.nextBob = rng.range(0.4, 1.3); }
@@ -423,16 +580,15 @@ export class Dippers {
         // looks about: a new way to face now and then, turned to briskly rather than in one frame
         if (rng.next() < dt * 0.4) d.headingT = d.heading + rng.range(-1.2, 1.2);
         d.heading = turnToward(d.heading, d.headingT, 5 * dt);
-        if (d.timer < 0) {
+        if (this.roosting) { if (rng.next() < dt * 0.6) this.toRoost(d); }
+        else if (d.timer < 0) {
           d.timer = rng.range(3, 9);
-          if (rng.chance(0.35)) {
-            // dive in and forage under water; the perch is free for another bird meanwhile
-            d.state = 'dive'; d.t = 0; d.from = { x: d.x, y: d.y, z: d.z };
-            this.release(d); d.perch = null;
-          } else this.flyAway(d);
+          // dipper: dive in and forage under water (the perch is free for another bird meanwhile);
+          // kingfisher: out over the water to hover and plunge
+          if (rng.chance(fisher ? 0.3 : 0.35)) this.dive(d);
+          else this.flyAway(d);
         }
-        for (const w of d.wings) w.p.visible = false;
-      } else if (d.state === 'fly') {
+      } else if (d.state === 'fly' || d.state === 'out' || d.state === 'dive' || d.state === 'leave') {
         d.t += dt / Math.max(d.dur, 0.2);
         const k = Math.min(1, d.t);
         const e = ease(k);
@@ -443,43 +599,109 @@ export class Dippers {
         d.headingT = Math.atan2(d.to.x - d.from.x, d.to.z - d.from.z);
         d.heading = turnToward(d.heading, d.headingT, 9 * dt);
         d.x = x; d.y = y; d.z = z;
-        for (const w of d.wings) { w.p.visible = true; w.p.rotation.z = Math.sin(t * 45) * 0.9 * w.side; }
+        wingsOn = true;
         d.body.position.y = 0; d.body.rotation.x = -0.1;
-        if (k >= 1) { d.state = 'perch'; d.perch = d.to; d.timer = rng.range(3, 8); d.x = d.to.x; d.y = d.to.y; d.z = d.to.z; }
-      } else if (d.state === 'dive') {
-        d.t += dt;
-        const wl = waterLevel(d.z);
-        d.x += Math.sin(d.heading) * dt * 0.5; d.z += Math.cos(d.heading) * dt * 0.5;
-        d.y -= dt * 0.8;
-        if (d.y < wl) {
-          d.state = 'under'; d.t = 0; d.timer = rng.range(...this.spec.under); d.swim = d.heading;
-          splashFx(this.ctx.parts, d.x, wl, d.z, 0.25); this.ctx.water.disturb(d.x, d.z, 0.3, 0.03);
-          this.ctx.audio && this.ctx.audio.play('plop', { x: d.x, y: wl, z: d.z, gain: 0.5 });
-        }
-      } else if (d.state === 'under') {
-        // out of sight: it forages along the bed in its own swim direction (the body's heading is left alone)
-        d.x += Math.sin(d.swim) * dt * 0.6; d.z += Math.cos(d.swim) * dt * 0.6;
-        if (rng.next() < dt * 3) this.ctx.water.disturb(d.x, d.z, 0.2, 0.004);
-        if (!isWater(d.x, d.z, 0.1)) d.swim += Math.PI * 0.6;
-        if (d.timer < 0) {
-          // pop up onto the nearest free perch (or forage a little longer)
-          let best = null, bd = 1e9;
-          for (const p of this.perches) { if (!this.free(p, d)) continue; const dd = Math.hypot(p.x - d.x, p.z - d.z); if (dd < bd) { bd = dd; best = p; } }
-          // it comes up in open water, not from under a rock: out of sight, it may still slip up to 2 m toward the perch
-          const spot = best && this.openWater(d.x, d.z, best);
-          if (!spot) d.timer = 0.3;
+        // the dipper's hop into the creek: the splash as it meets the water
+        if (d.state === 'dive' && !d.splashed && y < waterLevel(z) + 0.03) { d.splashed = true; this.splash(d, x, z, 0.25, 0.3, 0.03, 0.5); }
+        if (d.state === 'dive') pitchT = 0.5 * k;
+        if (k >= 1) {
+          d.planned = false; d.x = d.to.x; d.y = d.to.y; d.z = d.to.z;
+          if (d.state === 'fly') { d.state = 'perch'; d.perch = d.to; d.timer = rng.range(3, 8); }
+          else if (d.state === 'out') { d.state = 'hover'; d.t = 0; d.hoverT = rng.range(1, 2); d.from = { x: d.x, y: d.y, z: d.z }; }
+          else if (d.state === 'leave') d.state = 'roost';
           else {
-            d.x = spot.x; d.z = spot.z;
-            const wl = waterLevel(d.z);
-            splashFx(this.ctx.parts, d.x, wl, d.z, 0.2); this.ctx.water.disturb(d.x, d.z, 0.3, 0.02);
-            d.y = wl;
-            this.hop(d, { x: d.x, y: wl, z: d.z }, best);
-            d.dur = Math.max(d.dur, Math.max(0.4, bd / 5));
+            if (!d.splashed) this.splash(d, d.x, d.z, 0.25, 0.3, 0.03, 0.5);
+            d.state = 'under'; d.t = 0; d.timer = rng.range(...this.spec.under); d.swim = d.heading; d.surf = null; d.tries = 0;
           }
         }
+      } else if (d.state === 'hover') {
+        // TR-122: held over the water on a blur of wings, body tipped up, bill down, watching
+        d.t += dt;
+        d.x = d.from.x; d.z = d.from.z; d.y = d.from.y + Math.sin(d.t * 9) * 0.02;
+        pitchT = -0.75; wingsOn = true; beat = 80; beatA = 1.05;
+        d.body.position.y = 0; d.body.rotation.x = 0;
+        if (d.t >= d.hoverT) { d.state = 'plunge'; d.t = 0; d.from = { x: d.x, y: d.y, z: d.z }; d.splashed = false; }
+      } else if (d.state === 'plunge') {
+        // folds its wings and drops head first, steeply, gathering speed, into a splash and a ring
+        d.t += dt / 0.45;
+        const k = Math.min(1, d.t), wl = waterLevel(d.from.z);
+        d.y = lerp(d.from.y, wl - 0.08, k * k);
+        d.x = d.from.x + Math.sin(d.heading) * 0.25 * k; d.z = d.from.z + Math.cos(d.heading) * 0.25 * k;
+        pitchT = 1.35; pitchRate = 12;
+        d.body.position.y = 0; d.body.rotation.x = 0;
+        if (!d.splashed && d.y < wl + 0.2) { d.splashed = true; this.splash(d, d.x, d.z, 0.4, 0.4, 0.045, 0.6); }
+        if (k >= 1) { d.state = 'under'; d.t = 0; d.timer = rng.range(...this.spec.under); }
+      } else if (d.state === 'under' && fisher) {
+        // a moment under, then up and out with a shake of spray
+        pitchT = 1.35; tint = 0.7;
+        if (d.timer < 0) { d.state = 'emerge'; d.t = 0; d.from = { x: d.x, y: d.y, z: d.z }; this.splash(d, d.x, d.z, 0.18, 0.3, 0.02, 0); }
+      } else if (d.state === 'emerge') {
+        d.t += dt / 0.4;
+        const k = Math.min(1, d.t);
+        d.y = lerp(d.from.y, waterLevel(d.z) + 0.5, ease(k));
+        pitchT = -0.45; pitchRate = 9; wingsOn = true; beat = 70;
+        if (k >= 1) this.homeward(d);
+      } else if (d.state === 'under') {
+        // TR-134: the dipper walks the bed a hand's depth under the surface, head down, turning stones, and can be
+        // seen through the water (a little darker); it surfaces in open water and flies up to a perch
+        tint = 0.62;
+        if (d.surf) d.swim = Math.atan2(d.surf.x - d.x, d.surf.z - d.z);
+        d.heading = turnToward(d.heading, d.swim, 3 * dt);
+        const sp = 0.45 * Math.max(0, Math.cos(angleDiff(d.heading, d.swim)));
+        const nx = d.x + Math.sin(d.heading) * dt * sp, nz = d.z + Math.cos(d.heading) * dt * sp;
+        if (sp > 0) {
+          if (this.underOk(nx, nz, d.heading)) { d.x = nx; d.z = nz; }
+          else if (d.surf) { d.surf = null; d.timer = 0.4; d.tries++; d.swim = d.heading + (rng.chance(0.5) ? 1 : -1) * rng.range(1.2, 2.2); }
+          else d.swim = d.heading + (rng.chance(0.5) ? 1 : -1) * rng.range(1.2, 2.2);
+        }
+        // up a rising bed at once (never into it), easing down into a deeper pool
+        const yU = this.underY(d.x, d.z);
+        d.y = yU > d.y ? yU : d.y + (yU - d.y) * Math.min(1, dt * 5);
+        d.body.position.y = 0; d.body.rotation.x = 0.35 + Math.sin(t * 7 + d.nextCall) * 0.12;
+        if (rng.next() < dt * 2.5) this.ctx.water.disturb(d.x + Math.sin(d.heading) * 0.15, d.z + Math.cos(d.heading) * 0.15, 0.22, 0.006);
+        const up = d.surf && Math.hypot(d.surf.x - d.x, d.surf.z - d.z) < 0.08;
+        if (!d.surf && d.timer < 0) {
+          // time to come up: walk to open water on the way to the nearest free perch
+          let best = null, bd = 1e9;
+          for (const p of this.perches) { if (!this.free(p, d)) continue; const dd = Math.hypot(p.x - d.x, p.z - d.z); if (dd < bd) { bd = dd; best = p; } }
+          if (!best) d.timer = 0.5;
+          else if (d.tries > 3 && isWater(d.x, d.z, 0.1)) d.surf = { x: d.x, z: d.z, p: best }; // blocked again and again: up here
+          else {
+            const spot = this.openWater(d.x, d.z, best, 0.16);
+            if (spot) d.surf = { ...spot, p: best }; else { d.timer = 0.4; d.tries++; }
+          }
+        }
+        if (up) {
+          const wl = waterLevel(d.z);
+          let p = d.surf.p;
+          this.splash(d, d.x, d.z, 0.2, 0.3, 0.02, 0);
+          d.surf = null;
+          // its stone was taken while it was under: the nearest free one instead (only with none left, off to roost)
+          if (!this.free(p, d)) {
+            let bd = 1e9; p = null;
+            for (const q of this.perches) { if (!this.free(q, d)) continue; const dd = Math.hypot(q.x - d.x, q.z - d.z); if (dd < bd) { bd = dd; p = q; } }
+          }
+          if (p && !this.roosting) {
+            this.hop(d, { x: d.x, y: wl, z: d.z }, p);
+            d.dur = Math.max(d.dur, Math.max(0.4, Math.hypot(p.x - d.x, p.z - d.z) / 5));
+          } else { d.y = wl; this.toRoost(d); }
+        }
+      } else if (d.state === 'roost') {
+        // waiting out the night (or the rain) in the brush, unseen; then back to a free perch near by
+        if (!this.roosting && rng.next() < dt * 0.5) {
+          let best = null, bd = 1e9;
+          for (const p of this.perches) { if (!this.free(p, d)) continue; const dd = Math.hypot(p.x - d.x, p.z - d.z); if (dd < bd) { bd = dd; best = p; } }
+          if (best) this.hop(d, { x: d.x, y: d.y, z: d.z }, best);
+        }
       }
+      for (const w of d.wings) { w.p.visible = wingsOn; if (wingsOn) w.p.rotation.z = Math.sin(t * beat) * beatA * w.side; }
+      d.pitch += clamp(pitchT - d.pitch, -pitchRate * dt, pitchRate * dt);
+      // fade out over the last 1.3 s of the flight to roost, in over the first 1.3 s back
+      const fadeT = d.state === 'roost' || (d.state === 'leave' && (1 - d.t) * d.dur < 1.3) ? 0 : 1;
+      d.fade += clamp(fadeT - d.fade, -dt / 1.3, dt / 1.3);
+      setFade(d.grp, d.fade, tint);
       d.grp.position.set(d.x, d.y, d.z);
-      d.grp.rotation.set(0, d.heading, 0);
+      d.grp.rotation.set(d.pitch, d.heading, 0, 'YXZ');
     }
   }
 }
@@ -543,13 +765,15 @@ export class Heron {
     // legs hang from the hip (y = 0.76), so they can swing back in flight: feathered chestnut tibia, a bare
     // backward "knee" (the ankle), long dark shanks and long toes
     const legC = (q) => mix3([0.4, 0.21, 0.11], leg, sstep(-0.05, -0.15, q.p.y));
-    const oneLeg = (x, dz, tilt) => {
-      const pts = [[x, 0.06, 0], [x, -0.12, -0.02], [x, -0.33, -0.05], [x, -0.745, 0.0]].map(([a, b, c]) => [a, b * Math.cos(tilt) - c * Math.sin(tilt), b * Math.sin(tilt) + c * Math.cos(tilt) + dz]);
-      const f = pts[3], out = [{ geo: limb(pts, [0.032, 0.014, 0.011, 0.0085], { color: legC, rad: 8 }) }];
-      for (const [tx, tz] of [[0.035, 0.08], [0.0, 0.1], [-0.035, 0.08], [0.0, -0.06]]) out.push({ geo: limb([f, [f[0] + tx, f[1] - 0.01, f[2] + tz]], [0.006, 0.0035], { c: leg, rad: 5 }) });
-      return out;
+    // TR-123: each leg in two parts so it can step: the thigh and tibia swing from the hip, the shank and toes fold
+    // at the ankle (the backward "knee"); the lower part is built about the ankle, its pivot
+    const oneLeg = (x) => {
+      const pts = [[x, 0.06, 0], [x, -0.12, -0.02], [x, -0.33, -0.05], [x, -0.745, 0.0]], a = pts[2], f = pts[3];
+      const upper = build([{ geo: limb(pts.slice(0, 3), [0.032, 0.014, 0.011], { color: legC, rad: 8 }) }]);
+      const low = [{ geo: limb([a, f], [0.011, 0.0085], { color: legC, rad: 8 }) }];
+      for (const [tx, tz] of [[0.035, 0.08], [0.0, 0.1], [-0.035, 0.08], [0.0, -0.06]]) low.push({ geo: limb([f, [f[0] + tx, f[1] - 0.01, f[2] + tz]], [0.006, 0.0035], { c: leg, rad: 5 }) });
+      return { upper, lower: build(low).translate(-a[0], -a[1], -a[2]), ankle: a };
     };
-    const legs = build([...oneLeg(0.05, 0, 0), ...oneLeg(-0.05, 0.0, 0.15)]);
     const hd = heronHead();
     // grey neck, the white throat streaked black down the front
     const neckC = (q) => mix3([0.42, 0.45, 0.5], mix3(white, [0.05, 0.05, 0.06], sstep(0.3, 0.7, Math.sin(q.p.y * 120)) * sstep(2.85, 3.05, Math.abs(q.a)) * 0.8), sstep(2.3, 2.7, Math.abs(q.a)));
@@ -571,8 +795,15 @@ export class Heron {
     this.rig = new THREE.Group(); this.rig.position.y = 0.86;
     this.body = new THREE.Mesh(body, mat); this.body.position.y = -0.86;
     this.folded = new THREE.Mesh(folded, mat); this.folded.position.y = -0.86;
-    this.legs = new THREE.Mesh(legs, mat);
-    this.hip = new THREE.Group(); this.hip.position.set(0, 0.76 - 0.86, -0.02); this.hip.add(this.legs);
+    this.hip = new THREE.Group(); this.hip.position.set(0, 0.76 - 0.86, -0.02);
+    // the right leg straight under it, the left set a little back (rest: its thigh angle standing)
+    this.legRig = [[0.05, 0], [-0.05, 0.15]].map(([x, rest]) => {
+      const L = oneLeg(x), thigh = new THREE.Group(), ankle = new THREE.Group();
+      ankle.position.set(...L.ankle); ankle.add(new THREE.Mesh(L.lower, mat));
+      thigh.add(new THREE.Mesh(L.upper, mat), ankle); thigh.rotation.x = rest;
+      this.hip.add(thigh);
+      return { thigh, ankle, rest, x };
+    });
     this.neck = new THREE.Mesh(neck, mat);
     this.flyNeck = new THREE.Mesh(flyNeck, mat); this.flyNeck.visible = false;
     this.neckPivot = new THREE.Group(); this.neckPivot.position.set(0, 0.93 - 0.86, 0.22); this.neckPivot.add(this.neck, this.flyNeck);
@@ -612,7 +843,7 @@ export class Heron {
     const s = this.spots.reduce((a, b) => (Math.abs(b.z - startZ) < Math.abs(a.z - startZ) ? b : a), this.spots[0]);
     this.x = s.x; this.z = s.z; this.y = this.surface(s.x, s.z);
     this.heading = Math.PI * 0.7; this.headingT = this.heading; this.state = 'stand'; this.timer = 5; this.strike = 0; this.step = 0;
-    this.phase = 0; this.amp = 0; this.bank = 0;
+    this.phase = 0; this.amp = 0; this.bank = 0; this.gait = 0; this.gaitPh = 0;
     this.pick = { r: 1.0, label: 'Great Blue Heron', guide: 'heron', kind: 'heron', obj: this };
   }
   pickables() { this.pick.x = this.x; this.pick.y = this.y + (this.state === 'fly' ? 0.86 : 0.8); this.pick.z = this.z; return [this.pick]; }
@@ -681,6 +912,31 @@ export class Heron {
     return sn;
   }
 
+  // TR-123 / TR-132: a slow, poised stride, its phase running on with the distance walked (a step is 0.32 m, about
+  // 1.3 s): each leg in turn folds at the ankle, lifting the foot, and reaches forward, while the other, planted,
+  // sweeps back under the body. Each foot set down in the water (or lifted out of it) sends out a small ring, and
+  // the water ripples now and then round legs standing in the current.
+  stride(dt, moved) {
+    const SW = 0.2, ph0 = this.gaitPh;
+    this.gait += ((moved > 0 ? 1 : 0) - this.gait) * Math.min(1, dt * 4);
+    this.gaitPh = (this.gaitPh + moved / 0.32) % 2;
+    const h = this.heading, sh = Math.sin(h), ch = Math.cos(h);
+    for (let i = 0; i < 2; i++) {
+      const L = this.legRig[i], s = (this.gaitPh + i) % 2, s0 = (ph0 + i) % 2;
+      let th, an = 0;
+      if (s < 1) { th = lerp(SW, -SW, ease(s)); an = Math.sin(Math.PI * s) * 1.1; } else th = lerp(-SW, SW, s - 1);
+      L.thigh.rotation.x = lerp(L.rest, th, this.gait);
+      L.ankle.rotation.x = an * this.gait;
+      const down = s0 < 1 && s >= 1, up = s0 > s;
+      if ((down || up) && this.ctx.water) {
+        const fwd = down ? 0.16 : -0.16, fx = this.x + sh * fwd + ch * L.x, fz = this.z + ch * fwd - sh * L.x;
+        if (waterDepthAt(fx, fz) > 0.03) this.ctx.water.disturb(fx, fz, down ? 0.22 : 0.16, down ? 0.012 : 0.006);
+      }
+    }
+    this.rig.position.y = 0.86 + Math.abs(Math.sin(Math.PI * this.gaitPh)) * 0.012 * this.gait;
+    if (moved === 0 && this.ctx.water && this.rng.next() < dt * 0.25 && waterDepthAt(this.x, this.z) > 0.05) this.ctx.water.disturb(this.x, this.z, 0.18, 0.004);
+  }
+
   update(dt, camPos) {
     const rng = this.rng;
     this.timer -= dt;
@@ -694,15 +950,15 @@ export class Heron {
       this.heading = turnToward(this.heading, this.headingT, 1.6 * dt);
       // too close? leave
       if (camPos && Math.hypot(camPos.x - this.x, camPos.z - this.z) < 2.2 && camPos.y - this.y < 3) this.takeOff();
+      let moved = 0;
       if (this.state === 'walk') {
         // it steps on once (roughly) facing the new way, and turns in place when the way is blocked
         if (Math.abs(dh) < 0.35) {
           this.step += dt;
           const nx = this.x + Math.sin(this.heading) * dt * 0.25, nz = this.z + Math.cos(this.heading) * dt * 0.25;
           const dep = waterDepthAt(nx, nz), sN = this.surface(nx, nz);
-          if (dep < 0.4 && sN < waterLevel(nz) + 0.15 && Math.abs(sN - this.y) < 0.12) { this.x = nx; this.z = nz; }
+          if (dep < 0.4 && sN < waterLevel(nz) + 0.15 && Math.abs(sN - this.y) < 0.12) { this.x = nx; this.z = nz; moved = dt * 0.25; }
           else if (Math.abs(dh) < 0.05) this.headingT = this.heading + 1.2;
-          this.rig.position.y = 0.86 + Math.abs(Math.sin(this.step * 3)) * 0.015;
         }
         if (this.timer < 0) { this.state = 'stand'; this.timer = rng.range(4, 12); }
       } else if (this.timer < 0) {
@@ -712,6 +968,7 @@ export class Heron {
         else this.timer = rng.range(3, 8);
       }
       this.y = this.surface(this.x, this.z);
+      this.stride(dt, moved);
       if (this.strike > 0) {
         this.strike -= dt * 1.6;
         const s = Math.sin(Math.max(0, this.strike) * Math.PI);
@@ -726,6 +983,9 @@ export class Heron {
     } else if (this.state === 'fly') {
       const f = this.flight;
       this.t += dt;
+      // legs straight out behind (the hip swings them), not mid-stride
+      this.gait = 0;
+      for (const L of this.legRig) { L.thigh.rotation.x = L.rest; L.ankle.rotation.x = 0; }
       const prev = this.pointAt(f.s, this._p0);
       // speed: a laboured start, an easy 7 m/s along the creek, braking into the landing. TR-138: stepped in small
       // fixed slices with an exact exponential approach, so how far it has flown after a given time doesn't depend
