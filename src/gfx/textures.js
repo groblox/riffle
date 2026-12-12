@@ -7,26 +7,46 @@ function hash2(i, j, seed) {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
+// Boot cost: the lattice values (a hash per cell, and for gradient noise its cos/sin) are the same for every texel
+// that lands in a cell, so they are computed once per (period, seed) and looked up. The arithmetic on them is
+// unchanged, so the textures are byte-for-byte what computing them per texel gave.
+const lattice = (cache, period, seed, stride, fill) => {
+  const key = period * 1024 + seed;
+  let t = cache.get(key);
+  if (!t) {
+    cache.set(key, (t = new Float64Array(period * period * stride)));
+    for (let j = 0; j < period; j++) for (let i = 0; i < period; i++) fill(t, (j * period + i) * stride, i, j, seed);
+  }
+  return t;
+};
+const valueCells = new Map(), gradCells = new Map(), worleyCells = new Map();
+const fillValue = (t, o, i, j, seed) => { t[o] = hash2(i, j, seed); };
+const fillGrad = (t, o, i, j, seed) => { const a = hash2(i, j, seed) * Math.PI * 2; t[o] = Math.cos(a); t[o + 1] = Math.sin(a); };
+// feature point offset (x, y) and id
+const fillWorley = (t, o, i, j, seed) => { t[o] = hash2(i, j, seed); t[o + 1] = hash2(i, j, seed + 99); t[o + 2] = hash2(i, j, seed + 7); };
+const wrap = (a, period) => ((a % period) + period) % period;
+
 // periodic value noise
 function vnoise(x, y, period, seed) {
   const xi = Math.floor(x), yi = Math.floor(y);
   const fx = x - xi, fy = y - yi;
   const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const m = (a) => ((a % period) + period) % period;
-  const a = hash2(m(xi), m(yi), seed), b = hash2(m(xi + 1), m(yi), seed);
-  const c = hash2(m(xi), m(yi + 1), seed), d = hash2(m(xi + 1), m(yi + 1), seed);
+  const t = lattice(valueCells, period, seed, 1, fillValue);
+  const x0 = wrap(xi, period), x1 = wrap(xi + 1, period), r0 = wrap(yi, period) * period, r1 = wrap(yi + 1, period) * period;
+  const a = t[r0 + x0], b = t[r0 + x1];
+  const c = t[r1 + x0], d = t[r1 + x1];
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 // periodic gradient noise (smoother, less blocky)
 function gnoise(x, y, period, seed) {
   const xi = Math.floor(x), yi = Math.floor(y);
   const fx = x - xi, fy = y - yi;
-  const m = (a) => ((a % period) + period) % period;
-  const g = (i, j) => { const a = hash2(m(i), m(j), seed) * Math.PI * 2; return [Math.cos(a), Math.sin(a)]; };
+  const t = lattice(gradCells, period, seed, 2, fillGrad);
+  const x0 = wrap(xi, period) * 2, x1 = wrap(xi + 1, period) * 2, r0 = wrap(yi, period) * period * 2, r1 = wrap(yi + 1, period) * period * 2;
   const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const g00 = g(xi, yi), g10 = g(xi + 1, yi), g01 = g(xi, yi + 1), g11 = g(xi + 1, yi + 1);
-  const n00 = g00[0] * fx + g00[1] * fy, n10 = g10[0] * (fx - 1) + g10[1] * fy;
-  const n01 = g01[0] * fx + g01[1] * (fy - 1), n11 = g11[0] * (fx - 1) + g11[1] * (fy - 1);
+  const i00 = r0 + x0, i10 = r0 + x1, i01 = r1 + x0, i11 = r1 + x1;
+  const n00 = t[i00] * fx + t[i00 + 1] * fy, n10 = t[i10] * (fx - 1) + t[i10 + 1] * fy;
+  const n01 = t[i01] * fx + t[i01 + 1] * (fy - 1), n11 = t[i11] * (fx - 1) + t[i11 + 1] * (fy - 1);
   const nx0 = n00 + (n10 - n00) * u, nx1 = n01 + (n11 - n01) * u;
   return (nx0 + (nx1 - nx0) * v) * 0.7071 + 0.5;
 }
@@ -35,17 +55,23 @@ function fbm(x, y, period, oct, seed, fn = gnoise) {
   for (let o = 0; o < oct; o++) { s += a * fn(x * f, y * f, period * f, seed + o * 17); n += a; a *= 0.5; f *= 2; }
   return s / n;
 }
+// the two nearest feature points and the nearest's id, returned in `cell` (reused: this runs per texel)
+const cell = [0, 0, 0];
 function worley(x, y, period, seed) {
   const xi = Math.floor(x), yi = Math.floor(y);
+  const t = lattice(worleyCells, period, seed, 3, fillWorley);
   let f1 = 9, f2 = 9, id = 0;
-  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-    const cx = xi + i, cy = yi + j;
-    const mx = ((cx % period) + period) % period, my = ((cy % period) + period) % period;
-    const px = cx + hash2(mx, my, seed), py = cy + hash2(mx, my, seed + 99);
-    const d = Math.hypot(px - x, py - y);
-    if (d < f1) { f2 = f1; f1 = d; id = hash2(mx, my, seed + 7); } else if (d < f2) f2 = d;
+  for (let j = -1; j <= 1; j++) {
+    const cy = yi + j, row = wrap(cy, period) * period;
+    for (let i = -1; i <= 1; i++) {
+      const cx = xi + i, o = (row + wrap(cx, period)) * 3;
+      // (sqrt rather than the far slower hypot: they can differ in the last bit, never by a texture byte here)
+      const dx = cx + t[o] - x, dy = cy + t[o + 1] - y, d = Math.sqrt(dx * dx + dy * dy);
+      if (d < f1) { f2 = f1; f1 = d; id = t[o + 2]; } else if (d < f2) f2 = d;
+    }
   }
-  return [f1, f2, id];
+  cell[0] = f1; cell[1] = f2; cell[2] = id;
+  return cell;
 }
 
 function makeTex(data, size, opts = {}) {
@@ -238,13 +264,22 @@ export function coverageMips(img, threshold) {
 }
 
 let _shared = null;
+const SHARED = {
+  noise: () => makeNoiseTexture(256),
+  pebbles: () => makePebbleTexture(512),
+  strata: () => makeStrataTexture(),
+  waterNormal: () => makeWaterNormalTexture(256),
+};
 export function sharedTextures() {
   if (_shared) return _shared;
-  _shared = {
-    noise: makeNoiseTexture(256),
-    pebbles: makePebbleTexture(512),
-    strata: makeStrataTexture(),
-    waterNormal: makeWaterNormalTexture(256),
-  };
+  _shared = {};
+  for (const k in SHARED) _shared[k] = SHARED[k]();
   return _shared;
+}
+// the same four, handing the main thread back after each (boot only: sharedTextures() then finds them made)
+export async function sharedTexturesAsync(breathe) {
+  if (_shared) return _shared;
+  const made = {};
+  for (const k in SHARED) { made[k] = SHARED[k](); await breathe(); }
+  return (_shared = made);
 }

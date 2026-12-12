@@ -84,6 +84,7 @@ npm run preview
 1. Creates the renderer, scene, an `overlay` scene (for transparent things drawn after the water) and the camera.
 2. Builds the UI and audio engine, then awaits `boot()`.
 3. `boot()` builds the world in order (terrain grid, terrain, rocks, sky, water, waterfall, lake, vegetation, critters, camp, fossils), yielding to the browser between steps so the progress bar moves.
+4. Shaders start linking as each batch of materials exists (`precompile`), and `boot()` waits for them once, at the end. Anything new that draws in the first frame belongs in one of those batches, including passes `compile()` doesn't reach by itself (post passes, the ripple simulation, shadow depth materials). The light count is part of every lit program, so a zero-intensity stand-in holds the camp fire's place until the camp exists.
 
 ### Frame loop (`frame()` in `main.js`)
 1. **Timing:** `dt` is clamped to 50 ms. An FPS check drops to Low once if the first seconds on High average under 32 fps; it is skipped when `q` is in the URL.

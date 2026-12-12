@@ -125,8 +125,10 @@ export function flowAt(x, z, out = { x: 0, z: 0 }) {
 }
 
 // ---------------- Terrain ----------------
-function eastDist(z) { return 33 + 9 * Math.sin(z * 0.031 + 1) + 7 * noise.noise2(z * 0.017, 3.3) + 6 * G(z, -20, 25); }
-function westDist(z) { return 26 + 8 * Math.sin(z * 0.027 + 2) + 5 * noise.noise2(z * 0.02, 9.1); }
+// (these depend on z alone, and the grids are sampled a row at a time: the last answer is kept)
+let eastZ = NaN, eastV = 0, westZ = NaN, westV = 0;
+function eastDist(z) { if (z !== eastZ) { eastZ = z; eastV = 33 + 9 * Math.sin(z * 0.031 + 1) + 7 * noise.noise2(z * 0.017, 3.3) + 6 * G(z, -20, 25); } return eastV; }
+function westDist(z) { if (z !== westZ) { westZ = z; westV = 26 + 8 * Math.sin(z * 0.027 + 2) + 5 * noise.noise2(z * 0.02, 9.1); } return westV; }
 
 // The mountain: a granite massif west of the meadow, its summit about 165 m above the creek. Forested lower
 // slopes steepen into broken rock and snowfields; high on the east face a glacier once scooped out a cirque,
@@ -169,20 +171,24 @@ function mountain(x, z) {
     m += (i === 0 ? 6 + 4 * t : 10 * (1 - t)) * Math.exp(-((d / 16) ** 2));
   }
   // ribs and gullies running down the fall line, broken crags up high
-  const rib = noise.ridged2(x * 0.012 + 2.3, z * 0.026, 2) - 0.45;
-  m += rib * 3 * S(15, 70, m) * (1 - S(120, 160, m) * 0.5);
+  // (each term below is skipped where its height weight is zero: it would add exactly nothing)
+  if (m > 15) m += (noise.ridged2(x * 0.012 + 2.3, z * 0.026, 2) - 0.45) * 3 * S(15, 70, m) * (1 - S(120, 160, m) * 0.5);
   // the headwall: buttresses and the gullies between them running straight down the face (the gullies
   // keep their snow longest)
-  const gul = noise.ridged2(x * 0.02 + 5.1, z * 0.055 + 1.7, 3) - 0.5;
-  m += Math.sign(gul) * Math.pow(Math.abs(gul) * 2, 1.4) * 8 * S(70, 115, m);
-  m += (noise.ridged2(x * 0.04 + 7, z * 0.04, 3) - 0.4) * 12 * S(84, 128, m);
-  m += (noise.ridged2(x * 0.11 + 2, z * 0.11 - 3, 2) - 0.45) * 4 * S(90, 125, m); // broken crags and ledges
-  m += noise.fbm2(x * 0.09, z * 0.09, 2) * 1.6 * S(8, 40, m);
+  if (m > 70) {
+    const gul = noise.ridged2(x * 0.02 + 5.1, z * 0.055 + 1.7, 3) - 0.5;
+    m += Math.sign(gul) * Math.pow(Math.abs(gul) * 2, 1.4) * 8 * S(70, 115, m);
+  }
+  if (m > 84) m += (noise.ridged2(x * 0.04 + 7, z * 0.04, 3) - 0.4) * 12 * S(84, 128, m);
+  if (m > 90) m += (noise.ridged2(x * 0.11 + 2, z * 0.11 - 3, 2) - 0.45) * 4 * S(90, 125, m); // broken crags and ledges
+  if (m > 8) m += noise.fbm2(x * 0.09, z * 0.09, 2) * 1.6 * S(8, 40, m);
   return m;
 }
 // the cirque: a bowl scooped into the face under a steep headwall, the tarn's basin in its floor, and a low
 // moraine damming it on the downhill side. It only ever cuts into the mountain, apart from the moraine.
 function cirque(x, z, h) {
+  // (noise2 stays inside -1..1, so beyond this the warped distance below is certainly past R + 12)
+  if (Math.abs(x - LAKE.x) > CIRQUE.R + 15 || Math.abs(z - LAKE.z) > (CIRQUE.R + 15) / 0.9 + 3) return h;
   const nx = noise.noise2(x * 0.06 + 1.7, z * 0.06), nz = noise.noise2(x * 0.06 - 4.1, z * 0.06 + 3.3);
   const d = Math.hypot(x - LAKE.x + nx * 2.2, (z - LAKE.z + nz * 2.2) * 0.9);
   const R = CIRQUE.R, L = LAKE.r;
@@ -210,6 +216,7 @@ export function stepOffset(lat) {
 // where the falls' bedrock band shows at the surface beside the creek (0..1): along the step, fading out
 // some 20-odd metres into each bank
 export function outcropBand(x, z, d = Math.abs(lateral(x, z)), hw = streamHalfW(z)) {
+  if (Math.abs(z - (WF_Z - 0.6)) > 6.5) return 0; // further off than the step's zig-zag and wobble can reach
   const bz = z + stepOffset(lateral(x, z)) - (WF_Z - 0.6) + noise.noise2(x * 0.08, 7.7) * 0.5;
   if (Math.abs(bz) > 3.5) return 0;
   return Math.exp(-((bz / 1.8) ** 2)) * (1 - S(16, 26, d + noise.noise2(x * 0.05, z * 0.05) * 5)) * S(hw * 1.15, hw * 1.7, d);
@@ -259,7 +266,6 @@ export function terrainBase(x, z, bio = _bio) {
 
   // outer vs inner bank of a bend
   const outer = clamp(-Math.sign(dx) * Math.sign(curv) * Math.min(1, Math.abs(curv) * 60), -1, 1);
-  const bankH = 0.55 + 0.45 * outer + 0.15 * noise.noise2(x * 0.05, z * 0.05);
   const bankW = 0.55 - 0.3 * outer; // inner bends: wide gravel bars
 
   let h;
@@ -267,7 +273,9 @@ export function terrainBase(x, z, bio = _bio) {
   // beside the falls the ledge stays a steep wall for a few metres (the sides of the plunge-pool alcove)
   const soft = Math.min(12, Math.max(0, d - hw * (1 + 0.7 * G(z, WF_Z, 6))) * 0.18);
   // in plan the step follows the joints of the bedrock out into the banks rather than a straight line
-  const floorLevel = soft > 0.01 ? rawLevel(z + stepOffset(dx) * G(z, WF_Z, 9), soft) : Wz;
+  // (away from the falls the step's offset is scaled to less than z's last bit: not worth sampling)
+  let floorLevel = Wz;
+  if (soft > 0.01) { const g = G(z, WF_Z, 9); floorLevel = rawLevel(g < 1e-18 ? z : z + stepOffset(dx) * g, soft); }
   if (u < 1) {
     const t = Math.max(0, u);
     const bed = Wz - D * (1 - Math.pow(t, 2.2));
@@ -275,11 +283,12 @@ export function terrainBase(x, z, bio = _bio) {
     const bump = noise.noise2(x * 0.9, z * 0.9) * 0.06 + noise.ridged2(x * 0.25, z * 0.25, 2) * 0.1;
     h = bed + bump * (1 - t * 0.5);
   } else {
+    const bankH = 0.55 + 0.45 * outer + 0.15 * noise.noise2(x * 0.05, z * 0.05);
     const bank = bankH * S(1, 1 + bankW + 0.5, u);
     const fl = Math.max(0, d - hw * (1.6 + bankW)) * 0.028;
     h = Wz + (floorLevel - Wz) * S(1, 3, u) + bank + fl;
     // meadow undulation
-    h += (noise.fbm2(x * 0.03, z * 0.03, 3) * 0.9 + noise.noise2(x * 0.12, z * 0.12) * 0.15) * S(hw * 2, hw * 5, d);
+    if (d > hw * 2) h += (noise.fbm2(x * 0.03, z * 0.03, 3) * 0.9 + noise.noise2(x * 0.12, z * 0.12) * 0.15) * S(hw * 2, hw * 5, d);
     // the bedrock band the falls drop over breaks the surface along the lip of the step, out into both
     // banks: low rounded knobs of ice-smoothed granite
     const ob = outcropBand(x, z, d, hw);
@@ -291,8 +300,9 @@ export function terrainBase(x, z, bio = _bio) {
   if (Math.abs(z) > BEND.z0) { const sm = s - bendSlope(z); kb = k / Math.sqrt(1 + sm * sm); }
 
   // East canyon walls (Utah sandstone, terraced)
+  // (the two noise terms add less than 17 m: further west than that, the wall cannot reach and they are skipped)
   let e = dxRaw - eastDist(z) * kb;
-  e += noise.fbm2(x * 0.018, z * 0.018, 4) * 14 + noise.noise2(x * 0.06, z * 0.06) * 3;
+  if (e > -30) e += noise.fbm2(x * 0.018, z * 0.018, 4) * 14 + noise.noise2(x * 0.06, z * 0.06) * 3;
   let canyon = 0;
   if (e > -12) {
     // on the outside of the down-valley bend the wall stands far higher, a sandstone fin across the view
@@ -311,7 +321,7 @@ export function terrainBase(x, z, bio = _bio) {
 
   // West forested hills (Colorado side)
   let wv = -dxRaw - westDist(z) * kb;
-  wv += noise.fbm2(x * 0.02 + 5, z * 0.02, 3) * 10;
+  if (wv > -26) wv += noise.fbm2(x * 0.02 + 5, z * 0.02, 3) * 10; // (adds less than 10 m, as above)
   let forest = 0;
   if (wv > -15) {
     const r = noise.ridged2(x * 0.012, z * 0.012, 4);
@@ -320,7 +330,7 @@ export function terrainBase(x, z, bio = _bio) {
     const mtn = mountain(x, z), mw = S(-25, 40, wv);
     h += hill * (1 - mw) + Math.max(mtn, hill * 0.6) * mw;
     // on the outside of the up-valley bend a granite buttress rises straight out of the hills
-    if (z < -BEND.z0) h += graniteButtress(x, z) * S(-8, 26, wv);
+    if (z < -BEND.z0 && wv > -8) h += graniteButtress(x, z) * S(-8, 26, wv);
     if (LAKE.y) h = cirque(x, z, h);
     forest = S(-14, 6, wv);
   }
@@ -331,8 +341,9 @@ export function terrainBase(x, z, bio = _bio) {
   bio.riparian = 1 - S(hw * 1.4, hw * 3.5, d);
   bio.bank = u;
   // the desert (east) side dries out once you leave the creek's reach: sand, sage, juniper
-  const ar = dx / hw + noise.fbm2(x * 0.035 + 3.1, z * 0.035, 2) * 1.6;
-  bio.arid = Math.max(canyon, S(1.5, 3.4, ar) * (1 - forest));
+  // (in full forest, or too near the creek for the noise to lift it past 1.5, the dryness term is zero)
+  const dryW = dx / hw;
+  bio.arid = forest === 1 || dryW <= -0.2 ? Math.max(canyon, 0) : Math.max(canyon, S(1.5, 3.4, dryW + noise.fbm2(x * 0.035 + 3.1, z * 0.035, 2) * 1.6) * (1 - forest));
   return h;
 }
 
@@ -374,12 +385,13 @@ export const TRAIL = [];   // { x, z, y (ground before benching), s (distance al
     for (let i = 0; i < n; i++) TRAIL[i].y = (U[i] + L[i]) / 2;
   }
 }
-// segment lookup grid
+// segment lookup grid (numeric cell keys: every terrain sample looks a cell up, too often for string keys)
 const TG = 8, trailGrid = new Map();
+const trailKey = (i, j) => i * 4096 + j;
 for (let i = 0; i < TRAIL.length - 1; i++) {
   const a = TRAIL[i], b = TRAIL[i + 1];
   for (const [x, z] of [[a.x, a.z], [b.x, b.z]]) for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
-    const k = `${Math.floor(x / TG) + gx},${Math.floor(z / TG) + gz}`;
+    const k = trailKey(Math.floor(x / TG) + gx, Math.floor(z / TG) + gz);
     let l = trailGrid.get(k); if (!l) trailGrid.set(k, l = []);
     if (l[l.length - 1] !== i) l.push(i);
   }
@@ -388,13 +400,15 @@ for (let i = 0; i < TRAIL.length - 1; i++) {
 const _tn = { d: Infinity, y: 0, s: 0, x: 0, z: 0 };
 export function trailNear(x, z, out = _tn) {
   out.d = Infinity;
-  const l = trailGrid.get(`${Math.floor(x / TG)},${Math.floor(z / TG)}`);
+  const l = trailGrid.get(trailKey(Math.floor(x / TG), Math.floor(z / TG)));
   if (!l) return out;
   for (const i of l) {
     const a = TRAIL[i], b = TRAIL[i + 1];
     const vx = b.x - a.x, vz = b.z - a.z, L2 = vx * vx + vz * vz || 1;
     const t = clamp(((x - a.x) * vx + (z - a.z) * vz) / L2, 0, 1);
-    const px = a.x + vx * t, pz = a.z + vz * t, d = Math.hypot(x - px, z - pz);
+    const px = a.x + vx * t, pz = a.z + vz * t, ex = x - px, ez = z - pz;
+    if (ex > out.d || -ex > out.d || ez > out.d || -ez > out.d) continue; // cannot be nearer: skip the hypot
+    const d = Math.hypot(ex, ez);
     if (d < out.d) { out.d = d; out.y = a.y + (b.y - a.y) * t; out.s = a.s + (b.s - a.s) * t; out.x = px; out.z = pz; }
   }
   return out;
@@ -474,8 +488,10 @@ export function terrainSample(x, z, bio = _bio) {
   if (dry <= 0) return h;
   // campsites: a level pad, its edge eased back into the slope
   for (const c of CAMPSITES) {
-    const d = Math.hypot(x - c.x, z - c.z), b = c.blend ?? 9;
-    if (d < c.r + b) h += (c.y - h) * (1 - S(c.r, c.r + b, d)) * dry;
+    const b = c.blend ?? 9, R = c.r + b, ex = x - c.x, ez = z - c.z;
+    if (ex >= R || -ex >= R || ez >= R || -ez >= R) continue;
+    const d = Math.hypot(ex, ez);
+    if (d < R) h += (c.y - h) * (1 - S(c.r, c.r + b, d)) * dry;
   }
   // the trail (on top of everything): benched level across the slope, its tread worn a few centimetres in
   const t = trailNear(x, z, _trn);
@@ -490,8 +506,9 @@ export function terrainHeightRaw(x, z) { return terrainSample(x, z); }
 
 // Far terrain adds big mountains and mesas beyond the play area.
 const noiseC = new Simplex(9001);
-export function farHeight(x, z) {
-  const h = terrainSample(x, z);
+// (`bio`, if given, receives the biome weights of the same sample: the far mesh needs both at every vertex)
+export function farHeight(x, z, bio) {
+  const h = terrainSample(x, z, bio);
   const r = Math.hypot(x, z);
   const m = S(175, 760, r);
   if (m <= 0) return h;
@@ -524,10 +541,9 @@ const GRID_STEP = (WORLD * 2) / GRID_N;
 export const heightGrid = new Float32Array((GRID_N + 1) * (GRID_N + 1));
 export const bioGrid = new Float32Array((GRID_N + 1) * (GRID_N + 1) * 4);
 let gridBuilt = false;
-export function buildGrid() {
-  if (gridBuilt) return;
+function gridRows(j0, j1) {
   const b = { canyon: 0, forest: 0, riparian: 0, bank: 0, arid: 0 };
-  for (let j = 0; j <= GRID_N; j++) {
+  for (let j = j0; j < j1; j++) {
     const z = -WORLD + j * GRID_STEP;
     for (let i = 0; i <= GRID_N; i++) {
       const x = -WORLD + i * GRID_STEP;
@@ -535,6 +551,18 @@ export function buildGrid() {
       heightGrid[k] = terrainSample(x, z, b);
       bioGrid[k * 4] = b.canyon; bioGrid[k * 4 + 1] = b.forest; bioGrid[k * 4 + 2] = b.riparian; bioGrid[k * 4 + 3] = b.arid;
     }
+  }
+}
+export function buildGrid() {
+  if (gridBuilt) return;
+  gridRows(0, GRID_N + 1);
+  gridBuilt = true;
+}
+// the same grid in slices, handing the main thread back between them (boot only)
+export async function buildGridAsync(breathe) {
+  for (let j = 0; j <= GRID_N && !gridBuilt; j += 50) {
+    gridRows(j, Math.min(j + 50, GRID_N + 1));
+    await breathe();
   }
   gridBuilt = true;
 }
