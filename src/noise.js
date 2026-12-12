@@ -21,6 +21,8 @@ export class RNG {
 }
 
 // ---- Simplex noise (2D / 3D), after Stefan Gustavson ----
+// the 2D skew and unskew factors (world generation samples noise2 millions of times at boot)
+const F2 = 0.5 * (Math.sqrt(3) - 1), G2 = (3 - Math.sqrt(3)) / 6;
 const grad3 = new Float32Array([1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, -1, 0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1]);
 
 export class Simplex {
@@ -33,7 +35,6 @@ export class Simplex {
     for (let i = 0; i < 512; i++) { this.perm[i] = p[i & 255]; this.permMod12[i] = this.perm[i] % 12; }
   }
   noise2(xin, yin) {
-    const F2 = 0.5 * (Math.sqrt(3) - 1), G2 = (3 - Math.sqrt(3)) / 6;
     const perm = this.perm, pm = this.permMod12;
     let n0 = 0, n1 = 0, n2 = 0;
     const s = (xin + yin) * F2; const i = Math.floor(xin + s), j = Math.floor(yin + s);

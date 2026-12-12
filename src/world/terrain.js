@@ -1,6 +1,6 @@
 // Terrain meshes (near detailed + far mountains) with a procedural material.
 import * as THREE from 'three';
-import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, farHeight, terrainSample, WF_Z, WF_LEN, TRAIL, UTAH_PATH, stepOffset, streamCenter, streamSlope } from './shape.js';
+import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, farHeight, WF_Z, WF_LEN, TRAIL, UTAH_PATH, stepOffset, streamCenter, streamSlope } from './shape.js';
 import { smoothstep } from '../noise.js';
 import { U, commonGLSL, contactGLSL, patchMaterial } from '../core/env.js';
 
@@ -435,9 +435,9 @@ function* terrainSteps(scene) {
   const sb = { canyon: 0, forest: 0, riparian: 0, bank: 0, arid: 0 };
   // the same biomes as the near land continue out into the haze, giving way to the broad
   // forest-west / plateau-east split far out
+  // (`sb` holds the biomes farHeight(x, z, sb) sampled for this same vertex)
   const farBio = (x, z, out, o) => {
     const west = Math.min(1, Math.max(0, (-(x + 0.35 * z) + 220) / 480));
-    terrainSample(x, z, sb);
     const f = smoothstep(260, 620, Math.hypot(x, z));
     out[o] = sb.canyon + (1 - west - sb.canyon) * f; out[o + 1] = sb.forest + (west - sb.forest) * f;
     out[o + 2] = sb.riparian * (1 - f); out[o + 3] = sb.arid + (1 - west - sb.arid) * f;
@@ -450,7 +450,7 @@ function* terrainSteps(scene) {
     for (let i = 0; i <= RA; i++) {
       const a = i / RA * Math.PI * 2;
       const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      let h = farHeight(x, z);
+      let h = farHeight(x, z, sb);
       // hidden under the near mesh (or the creek strip): sink it, but only a little right at the seam so no
       // triangle tilts into view
       const inside = Math.max(WORLD - Math.max(Math.abs(x), Math.abs(z)), insideStrip(x, z));
@@ -492,7 +492,7 @@ function* terrainSteps(scene) {
       const z = zs[j], c = streamCenter(z), kk = Math.sqrt(1 + streamSlope(z) ** 2);
       for (let i = 0; i < W; i++) {
         const lat = (i / C * 2 - 1) * STRIP.half, x = c + lat * kk, q = j * W + i;
-        sp[q * 3] = x; sp[q * 3 + 1] = farHeight(x, z); sp[q * 3 + 2] = z;
+        sp[q * 3] = x; sp[q * 3 + 1] = farHeight(x, z, sb); sp[q * 3 + 2] = z;
         farBio(x, z, sbio, q * 4);
       }
     }

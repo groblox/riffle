@@ -562,6 +562,9 @@ export class Water {
     r.setRenderTarget(null);
   }
 
+  // start linking the ripple simulation's shader ahead of the first frame (it is in no scene the boot compiles)
+  compile() { return this.renderer.compileAsync(this.simScene, this.simCam); }
+
   stepSim(dt) {
     const r = this.renderer;
     const m = this.simMat.uniforms;

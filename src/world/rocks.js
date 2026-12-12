@@ -439,27 +439,46 @@ const _wm = new THREE.Matrix4(), _wr = new THREE.Matrix4(), _wt = new THREE.Matr
 const CARRY_R = 0.62;
 const up = new THREE.Vector3(0, 1, 0);
 
+// shape variants, each at three levels of detail (same shape, different tessellation)
+const LODS = [5, 4, 3];
+function variantDefs() {
+  const defs = [];
+  for (let i = 0; i < 5; i++) defs.push({ style: 'block', seed: 100 + i });
+  for (let i = 0; i < 2; i++) defs.push({ style: 'slab', seed: 150 + i });
+  for (let i = 0; i < 5; i++) defs.push({ style: 'round', seed: 200 + i });
+  for (let i = 0; i < 2; i++) defs.push({ style: 'angular', seed: 250 + i });
+  for (let i = 0; i < 2; i++) defs.push({ style: 'flat', seed: 300 + i });
+  for (let i = 0; i < 2; i++) defs.push({ style: 'cobble', seed: 350 + i });
+  for (let i = 0; i < 4; i++) defs.push({ style: 'ledge', seed: 400 + i });
+  defs.push({ style: 'erratic', seed: 781, house: true }); // the erratic has a shape of its own
+  const houseVi = defs.length - 1;
+  const byStyle = {};
+  defs.forEach((d, i) => { if (!d.house) (byStyle[d.style] = byStyle[d.style] || []).push(i); });
+  return { defs, byStyle, houseVi };
+}
+const makeVariant = (d, vi, li) => ({ vi, li, style: d.style, geo: makeRockGeometry(d.seed, d.style, d.house ? [24, 12, 5][li] : LODS[li]) });
+
+// the variant meshes made ahead of new Rocks(), handing the main thread back every few (boot only)
+export async function makeRockVariants(breathe) {
+  const { defs } = variantDefs();
+  const variants = [];
+  let since = performance.now();
+  for (let vi = 0; vi < defs.length; vi++) {
+    for (let li = 0; li < LODS.length; li++) {
+      variants.push(makeVariant(defs[vi], vi, li));
+      if (performance.now() - since > 40) { await breathe(); since = performance.now(); }
+    }
+  }
+  return variants;
+}
+
 export class Rocks {
-  constructor(scene, rocks) {
+  constructor(scene, rocks, prebuilt = null) {
     this.scene = scene;
     this.rocks = rocks;
     this.material = makeRockMaterial();
-    // shape variants, each at three levels of detail (same shape, different tessellation)
-    const defs = [];
-    for (let i = 0; i < 5; i++) defs.push({ style: 'block', seed: 100 + i });
-    for (let i = 0; i < 2; i++) defs.push({ style: 'slab', seed: 150 + i });
-    for (let i = 0; i < 5; i++) defs.push({ style: 'round', seed: 200 + i });
-    for (let i = 0; i < 2; i++) defs.push({ style: 'angular', seed: 250 + i });
-    for (let i = 0; i < 2; i++) defs.push({ style: 'flat', seed: 300 + i });
-    for (let i = 0; i < 2; i++) defs.push({ style: 'cobble', seed: 350 + i });
-    for (let i = 0; i < 4; i++) defs.push({ style: 'ledge', seed: 400 + i });
-    defs.push({ style: 'erratic', seed: 781, house: true }); // the erratic has a shape of its own
-    const houseVi = defs.length - 1;
-    const byStyle = {};
-    defs.forEach((d, i) => { if (!d.house) (byStyle[d.style] = byStyle[d.style] || []).push(i); });
-    const LODS = [5, 4, 3];
-    const variants = [];
-    defs.forEach((d, vi) => LODS.forEach((det, li) => variants.push({ vi, li, style: d.style, geo: makeRockGeometry(d.seed, d.style, d.house ? [24, 12, 5][li] : det) })));
+    const { defs, byStyle, houseVi } = variantDefs();
+    const variants = prebuilt || defs.flatMap((d, vi) => LODS.map((det, li) => makeVariant(d, vi, li)));
     this.variants = variants;
     const lodOf = (rk) => (rk.r >= 1.3 || rk.sill ? 0 : rk.r >= 0.45 ? 1 : 2);
     // assign rocks to variants

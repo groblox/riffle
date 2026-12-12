@@ -3,9 +3,9 @@ import { U, initEnv } from './core/env.js';
 import { Controls } from './core/controls.js';
 import { Interaction } from './core/interact.js';
 import { Pipeline } from './gfx/pipeline.js';
-import { sharedTextures } from './gfx/textures.js';
+import { sharedTexturesAsync } from './gfx/textures.js';
 import { buildTerrainAsync } from './world/terrain.js';
-import { layoutRocks, Rocks } from './world/rocks.js';
+import { layoutRocks, makeRockVariants, Rocks } from './world/rocks.js';
 import { Sky } from './world/sky.js';
 import { Water } from './world/water.js';
 import { Waterfall } from './world/waterfall.js';
@@ -27,7 +27,7 @@ import { loadJSON, saveJSON, isPlainObject } from './core/storage.js';
 import { mountVersion } from './version.js';
 import * as shapeModule from './world/shape.js';
 import { smoothstep, clamp } from './noise.js';
-import { WF_Z, WF_LEN, VIEW, PZ1, buildGrid, getProfileTexture, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
+import { WF_Z, WF_LEN, VIEW, PZ1, buildGridAsync, getProfileTexture, streamCenter, waterLevel, groundAt, streamTurb, streamHalfW } from './world/shape.js';
 
 const params = new URLSearchParams(location.search);
 // a numeric URL param, or `dflt` when it is missing, empty or not a finite number; in range it is returned untouched
@@ -116,6 +116,24 @@ const SHADOW_EVERY = 3;
 // with the field guide open the scene behind the book is drawn every FOLIO_EVERY frames, without shadow or
 // reflection passes (TR-085)
 const FOLIO_EVERY = 3;
+
+// The sun's shadow pass draws its casters with depth materials of its own, which compile() never sees: left alone
+// they link one after another inside the first frame. Each caster wears its shadow material (set up the way three's
+// shadow map does it) just long enough to be compiled; the stand-ins are kept, so their programs are too.
+const SHADOW_SIDE = { [THREE.FrontSide]: THREE.BackSide, [THREE.BackSide]: THREE.FrontSide, [THREE.DoubleSide]: THREE.DoubleSide };
+const depthStandIns = new Map();
+function shadowMaterial(object, m) {
+  const side = m.shadowSide ?? SHADOW_SIDE[m.side];
+  const alphaTest = m.alphaToCoverage === true ? 0.5 : m.alphaTest;
+  let d = object.customDepthMaterial;
+  if (!d) {
+    const key = `${side}|${alphaTest}|${m.map ? 1 : 0}|${m.alphaMap ? 1 : 0}`;
+    d = depthStandIns.get(key);
+    if (!d) depthStandIns.set(key, (d = new THREE.MeshDepthMaterial()));
+  }
+  d.side = side; d.alphaTest = alphaTest; d.map = m.map; d.alphaMap = m.alphaMap;
+  return d;
+}
 
 const audio = new AudioEngine();
 const app = { scene, overlay, camera, renderer, canvas, audio, U, pointerInside: true };
@@ -258,32 +276,59 @@ async function boot() {
   // (initEnv's two builders, one at a time; both keep what they make, so initEnv just picks them up)
   getProfileTexture();
   await breathe();
-  sharedTextures();
-  await breathe();
+  await sharedTexturesAsync(breathe);
   initEnv();
   await breathe();
   ui.setProgress(0.15, 'Carving the canyon…');
   await tick();
   // (each step runs in the same order as ever, only with pauses between them: the seeded layouts are unchanged)
-  buildGrid();
-  await breathe();
+  await buildGridAsync(breathe);
   const rockData = layoutRocks();
   await breathe();
   await buildTerrainAsync(scene, breathe);
   ui.setProgress(0.35, 'Placing boulders…');
   await tick();
-  app.rocks = new Rocks(scene, rockData);
+  app.rocks = new Rocks(scene, rockData, await makeRockVariants(breathe));
   await breathe();
   app.sky = new Sky(scene);
-  ui.setProgress(0.45, 'Growing aspens and grass…');
-  await tick();
   // phones and tablets start on Low (High is tuned for a desktop graphics card)
   // (a ?q= link wins, then the player's own saved choice, then the device default)
   app.qualityManual = savedQuality !== null;
   const qIdx = Math.round(num('q', 0, QUALITY.length - 1, savedQuality ?? (ui.touch ? 0 : 1)));
   app.quality = QUALITY[qIdx];
+  // Shaders take the driver a second or more to link, on its own threads: each batch is started as soon as its
+  // materials exist and the boot carries on building meanwhile; it only waits for them at the end.
+  const linking = [];
+  const warn = (e) => console.warn('precompile', e);
+  // (the camp adds its firelight later, and the light count is part of every lit shader: stand one in until then, or
+  // everything compiled early would be for a light count that is never drawn)
+  const fireStandIn = new THREE.PointLight(0xffffff, 0);
+  const precompile = (s) => {
+    const standIn = s === scene && !app.camp;
+    if (standIn) scene.add(fireStandIn);
+    camera.updateMatrixWorld();
+    linking.push(renderer.compileAsync(s, camera).catch(warn));
+    if (standIn) scene.remove(fireStandIn);
+  };
+  const precompileShadows = () => {
+    const worn = [];
+    scene.traverse((o) => {
+      if (!o.isMesh || !o.castShadow) return;
+      const m = o.material;
+      worn.push([o, m]);
+      o.material = Array.isArray(m) ? m.map((x) => shadowMaterial(o, x)) : shadowMaterial(o, m);
+    });
+    precompile(scene);
+    for (const [o, m] of worn) o.material = m;
+  };
+  app.pipeline = new Pipeline(renderer);
+  linking.push(app.pipeline.compile(app.quality.ao).catch(warn));
+  precompile(scene); // the land, the boulders and the sky
+  ui.setProgress(0.45, 'Growing aspens and grass…');
+  await tick();
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
   app.veg = await new Vegetation(scene, rockData, 1, 1.6, { defer: true }).buildAsync(breathe);
+  precompile(scene); // the plants
   ui.setProgress(0.7, 'Filling the creek…');
   await tick();
   app.water = new Water(renderer, rockData);
@@ -301,22 +346,21 @@ async function boot() {
   app.leaves = new Leaves(scene, app.water);
   ui.setProgress(0.82, 'Waking the critters…');
   await tick();
-  // start the GPU compiling the land, plants and water now, while the critters are built (the driver links the
-  // programs on its own threads); the critters' own materials are compiled once they exist, below
-  camera.updateMatrixWorld();
-  const precompile = (s) => renderer.compileAsync(s, camera).catch((e) => console.warn('precompile', e));
-  const warming = precompile(scene).then(() => precompile(overlay));
+  precompile(scene); precompile(overlay); // the water, the falls, the tarn and the particles
+  linking.push(app.water.compile().catch(warn));
   await breathe();
   const ctx = { water: app.water, parts: app.parts, audio, onEvent: null };
   app.fish = new Fishes(scene, ctx, 30);
   app.butterflies = new Butterflies(scene, ctx, app.veg.flowers, 16);
   app.dragonflies = new Dragonflies(scene, ctx, 15);
+  precompile(scene); // fish and insects
   await breathe();
   app.ravens = new Ravens(scene, ctx, 2);
   app.hawks = new Ravens(scene, ctx, 2, HAWK);
   app.dippers = new Dippers(scene, ctx, rockData, 3);
   app.kingfishers = new Dippers(scene, ctx, rockData, 2, KINGFISHER);
   app.herons = [new Heron(scene, ctx, 2468, 66), new Heron(scene, ctx, 1357, -8)];
+  precompile(scene); // birds
   await breathe();
   app.chipmunks = new Chipmunks(scene, ctx, 8);
   app.squirrels = new Chipmunks(scene, ctx, 5, GROUND_SQUIRREL);
@@ -333,17 +377,21 @@ async function boot() {
     app.lizards, app.whiptails, app.snakes, app.frogs, app.toads, app.under];
   await breathe();
 
-  app.pipeline = new Pipeline(renderer);
   app.controls = new Controls(camera, canvas);
   const c0 = app.controls;
   app.interact = new Interaction(app);
   app.fishing = new Fishing(app);
   app.camp = new Camp(scene, app);
   app.camp.restore();
+  await breathe();
   app.fossils = new Fossils(scene, app);
   app.fossils.seed(app.rocks.rocks, (r) => app.rocks.canCarry(r));
   // the orbiting eye never dips inside a boulder (the erratic is big enough to swallow it)
   c0.solidAt = (x, z) => app.rocks.supportAt(x, z);
+  await breathe();
+  // what is left: the animals, the camp and the fossils (programs already linking are reused), then the shadows
+  precompile(scene); precompile(overlay);
+  precompileShadows();
   await breathe();
   audio.onHeard = (id) => ui.discover(id, 'heard');
 
@@ -474,10 +522,7 @@ async function boot() {
   if (!params.has('d')) { c.dist = c.distT = 46; }
   ui.setProgress(0.9, 'Tuning the light…');
   await tick();
-  await warming;
-  // what was added since (the critters, the camp, the fossils): programs already linked are reused
-  camera.updateMatrixWorld();
-  await precompile(scene);
+  await Promise.all(linking);
   // warm the PNG encoder off the critical path, so the first Save photo doesn't also pay for it (TR-086)
   const warmPng = () => { try { const w = document.createElement('canvas'); w.width = w.height = 2; w.getContext('2d'); w.toBlob(() => {}, 'image/png'); } catch { /* optional */ } };
   if (window.requestIdleCallback) requestIdleCallback(warmPng, { timeout: 4000 }); else setTimeout(warmPng, 1500);
