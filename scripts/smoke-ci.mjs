@@ -16,6 +16,7 @@ const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}/`;
 const OUT = path.resolve(root, process.env.SMOKE_OUT ?? 'smoke-artifacts');
 const BOOT_TIMEOUT = 150_000;
+const SHOT_TIMEOUT = 120_000;
 const WATCHDOG = 8 * 60_000;
 
 // warnings that mean something is really broken (driver performance chatter is left alone)
@@ -69,6 +70,14 @@ function instrument(storage) {
   };
 }
 
+// the frames are only queued when they count as drawn; reading one pixel back blocks until the GPU has finished them
+function drainGpu() {
+  const gl = window.__riffle?.renderer?.getContext();
+  if (!gl) return;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+}
+
 function checkPrograms() {
   const bad = [];
   let checked = 0, lost = false;
@@ -106,6 +115,9 @@ async function startPreview() {
 async function run(browser, { name, query, shot, storage, expectWarnings = [] }) {
   const started = Date.now();
   const failures = [], warnings = [];
+  const times = [];
+  let mark = Date.now();
+  const lap = (label) => { times.push(`${label} ${((Date.now() - mark) / 1000).toFixed(1)}`); mark = Date.now(); };
   const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
   try {
     // web fonts are optional to the app; stubbed so a slow or blocked font host can't fail the run
@@ -136,6 +148,10 @@ async function run(browser, { name, query, shot, storage, expectWarnings = [] })
       failures.push(`never reached 3 drawn frames: ${e.message.split('\n')[0]}`);
     }
 
+    lap('boot');
+    await page.evaluate(drainGpu);
+    lap('gpu');
+
     const info = await page.evaluate(() => {
       const gl = window.__riffle?.renderer?.getContext();
       const ext = gl?.getExtension('WEBGL_debug_renderer_info');
@@ -149,11 +165,17 @@ async function run(browser, { name, query, shot, storage, expectWarnings = [] })
       if (!warnings.some((w) => w.includes(`unreadable saved data in ${key} `))) failures.push(`expected a warning about the corrupt ${key}`);
     }
 
+    lap('checks');
     if (shot) {
       await page.waitForTimeout(2000); // let the intro finish fading (the last frame stays on the canvas)
-      await page.screenshot({ path: path.join(OUT, shot), timeout: 60_000 });
+      try {
+        await page.screenshot({ path: path.join(OUT, shot), timeout: SHOT_TIMEOUT });
+      } catch (e) {
+        failures.push(`screenshot failed: ${e.message.split('\n')[0]}`);
+      }
+      lap('shot');
     }
-    console.log(`${failures.length ? 'FAIL' : 'PASS'} ${name} ${query}: ${info.drawn} frames drawn, ${programs.checked} programs linked, ${warnings.length} warnings, ${((Date.now() - started) / 1000).toFixed(1)} s (${info.gpu})`);
+    console.log(`${failures.length ? 'FAIL' : 'PASS'} ${name} ${query}: ${info.drawn} frames drawn, ${programs.checked} programs linked, ${warnings.length} warnings, ${((Date.now() - started) / 1000).toFixed(1)} s [${times.join(', ')}] (${info.gpu})`);
     for (const f of failures) console.log(`  ${f}`);
   } finally {
     await context.close();
