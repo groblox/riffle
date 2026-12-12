@@ -35,6 +35,18 @@ On Windows you can just double-click **`Launch Riffle.bat`**. It installs depend
 
 `npm run build` writes a static site to `dist/` that you can host anywhere.
 
+## Checks
+
+GitHub Actions runs on every pull request and on pushes to `main`: it builds the site, then boots the build in headless Chromium on SwiftShader (software WebGL) at Low and High quality, and once more with every saved setting corrupted. Any console error, shader error or uncaught exception fails the run. The screenshots are attached to the run for 7 days.
+
+To run the same check locally (it takes about two minutes and uses port 5240):
+
+```bash
+npx playwright-core install --only-shell chromium   # once
+npm run build
+npm run smoke        # PNGs go to smoke-artifacts/
+```
+
 ## Controls
 
 **Getting around**
