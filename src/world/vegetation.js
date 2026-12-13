@@ -1180,14 +1180,20 @@ export class Vegetation {
   }
 
   buildRockIndex() {
+    // (numeric cell keys: the grass asks nine cells about each of several hundred thousand candidate spots)
     this.rockGrid = new Map();
+    this.pocketGrid = new Map(); // just the dry boulders that shelter small animals (see critterPocket)
     // a rock goes in every cell its footprint reaches (the erratic spans several), so a tree can't take root on it
     for (const r of this.rocks) {
       const e = Math.max(0, r.r - 4);
       for (let i = Math.floor((r.x - e) / 6); i <= Math.floor((r.x + e) / 6); i++) for (let j = Math.floor((r.z - e) / 6); j <= Math.floor((r.z + e) / 6); j++) {
-        const k = `${i},${j}`;
+        const k = i * 4096 + j;
         if (!this.rockGrid.has(k)) this.rockGrid.set(k, []);
         this.rockGrid.get(k).push(r);
+        if (!r.stream && r.r > 0.8) {
+          if (!this.pocketGrid.has(k)) this.pocketGrid.set(k, []);
+          this.pocketGrid.get(k).push(r);
+        }
       }
     }
   }
@@ -1195,7 +1201,7 @@ export class Vegetation {
   nearRock(x, z, pad = 0.3, k = 1) {
     const cx = Math.floor(x / 6), cz = Math.floor(z / 6);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      const l = this.rockGrid.get(`${cx + i},${cz + j}`);
+      const l = this.rockGrid.get((cx + i) * 4096 + (cz + j));
       if (!l) continue;
       for (const r of l) { const dx = x - r.x, dz = z - r.z; if (dx * dx + dz * dz < (r.r * k + pad) ** 2) return true; }
     }
@@ -1210,9 +1216,10 @@ export class Vegetation {
     let k = 0;
     const cx = Math.floor(x / 6), cz = Math.floor(z / 6);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      const l = this.rockGrid.get(`${cx + i},${cz + j}`);
+      const l = this.pocketGrid.get((cx + i) * 4096 + (cz + j));
       if (l) for (const r of l) {
-        if (r.stream || !(r.r > 0.8)) continue;
+        const reach = r.r + 1.4;
+        if (Math.abs(x - r.x) >= reach || Math.abs(z - r.z) >= reach) continue;
         const d = Math.hypot(x - r.x, z - r.z);
         k = Math.max(k, 1 - smoothstep(r.r + 0.2, r.r + 1.4, d));
       }
@@ -1549,15 +1556,17 @@ export class Vegetation {
     const total = Math.round(190000 * this.quality * this.grassDensity);
     const ext = BOUNDS + 18;
     let placed = 0;
+    // (filled in place for every candidate spot: none of the answers are kept)
+    const nrm = new THREE.Vector3(), bio = { canyon: 0, forest: 0, riparian: 0, arid: 0 };
     for (let i = 0; i < total * 3 && placed < total; i++) {
       if (i && i % 80000 === 0) yield;
       const x = rng.range(-ext, ext), z = rng.range(-ext, ext);
       const wl = waterLevel(z), g = groundAt(x, z);
       const above = g - wl;
       if (above < 0.04 || inLake(x, z, -0.15)) continue;
-      const n = normalAt(x, z);
+      const n = normalAt(x, z, nrm);
       if (n.y < 0.78) continue;
-      const b = bioAt(x, z);
+      const b = bioAt(x, z, bio);
       const u = Math.abs(lateral(x, z)) / streamHalfW(z);
       // density
       let d = 1.0;
@@ -1570,9 +1579,10 @@ export class Vegetation {
       d *= 1 - b.arid * 0.88;
       d *= 1 - smoothstep(70, 108, g) * 0.85 * b.forest;
       d *= smoothstep(1.02, 1.35, u);
-      d *= 1 - outcropBand(x, z) * 0.8; // bare bedrock along the falls' step
-      const patch = noise.fbm2(x * 0.05, z * 0.05, 2);
-      d *= smoothstep(-0.45, 0.15, patch);
+      if (d > 0) { // (already bare: nothing below can change that)
+        d *= 1 - outcropBand(x, z) * 0.8; // bare bedrock along the falls' step
+        d *= smoothstep(-0.45, 0.15, noise.fbm2(x * 0.05, z * 0.05, 2));
+      }
       if (rng.next() > d) continue;
       // the trail: a thinly grassed tread in the middle, grass closing in at the edges
       const td = trailNear(x, z).d;
@@ -1604,6 +1614,7 @@ export class Vegetation {
     }
     yield;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
     let built = 0;
     for (const c of chunks.values()) {
       if (++built % 48 === 0) yield;
@@ -1617,7 +1628,7 @@ export class Vegetation {
         const im = new THREE.InstancedMesh(geo, v < 3 ? meadowMat : dryMat, list.length);
         const tint = new Float32Array(list.length * 3);
         list.forEach((it, i) => {
-          q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng.range(0, 6.28));
+          q.setFromAxisAngle(yAxis, rng.range(0, 6.28));
           sc.set(it.s, it.s * rng.range(0.8, 1.2), it.s); p.set(it.x, it.y - 0.03, it.z);
           m4.compose(p, q, sc); im.setMatrixAt(i, m4);
           tint.set(it.tint, i * 3);
@@ -1634,7 +1645,7 @@ export class Vegetation {
         const im = new THREE.InstancedMesh(geo, reedMat, c.reeds.length);
         const tint = new Float32Array(c.reeds.length * 3);
         c.reeds.forEach((it, i) => {
-          q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng.range(0, 6.28));
+          q.setFromAxisAngle(yAxis, rng.range(0, 6.28));
           sc.set(it.s, it.s, it.s); p.set(it.x, it.y - 0.05, it.z);
           m4.compose(p, q, sc); im.setMatrixAt(i, m4); tint.set(it.tint, i * 3);
         });

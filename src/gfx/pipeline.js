@@ -285,6 +285,31 @@ export class Pipeline {
     this.w = 0; this.h = 0;
   }
 
+  // the AO materials for the current settings (kept while the sample count is, so its program is not relinked)
+  makeAO() {
+    if (!this.aoMat || this.aoMat.defines.SAMPLES !== this.ao.samples) {
+      if (this.aoMat) this.aoMat.dispose();
+      this.aoMat = fsMaterial(aoFrag, {
+        tDepth: { value: null }, uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
+        uRes: { value: new THREE.Vector2(1, 1) }, uRadius: { value: this.ao.radius }, uFrame: { value: 0 },
+      }, { defines: { SAMPLES: this.ao.samples } });
+    }
+    this.aoBlurMat = this.aoBlurMat || fsMaterial(aoBlurFrag, { tAO: { value: null }, uTexel: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2() } });
+  }
+
+  // start linking the post passes' shaders ahead of the first frame (left to it, each links in turn while the
+  // frame waits). `ao`: the quality preset's AO settings, or null.
+  compile(ao) {
+    const mats = [this.compositeMat, this.brightMat, this.downMat, this.upMat, this.shaftMaskMat, this.shaftBlurMat, this.finalMat];
+    if (ao) {
+      Object.assign(this.ao, ao);
+      this.makeAO();
+      mats.push(this.aoMat, this.aoBlurMat);
+    }
+    const all = mats.map((m) => { this.quad.material = m; return this.renderer.compileAsync(this.quadScene, this.quadCam); });
+    return Promise.all(all);
+  }
+
   setSize(w, h, msaa = 4) {
     // a resize event or preset click that changes nothing keeps the existing targets (reallocating every HDR, MSAA,
     // AO and bloom target, and relinking the AO shader, is a visible hitch for no gain)
@@ -307,12 +332,8 @@ export class Pipeline {
       const ao = { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
       this.rtAO = new THREE.WebGLRenderTarget(aw, ah, ao);
       this.rtAO2 = new THREE.WebGLRenderTarget(aw, ah, ao);
-      if (this.aoMat) this.aoMat.dispose();
-      this.aoMat = fsMaterial(aoFrag, {
-        tDepth: { value: null }, uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
-        uRes: { value: new THREE.Vector2(aw, ah) }, uRadius: { value: this.ao.radius }, uFrame: { value: 0 },
-      }, { defines: { SAMPLES: this.ao.samples } });
-      this.aoBlurMat = this.aoBlurMat || fsMaterial(aoBlurFrag, { tAO: { value: null }, uTexel: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2() } });
+      this.makeAO();
+      this.aoMat.uniforms.uRes.value.set(aw, ah); this.aoMat.uniforms.uRadius.value = this.ao.radius;
     }
     // bloom chain
     if (this.bloomDown) for (const rt of [...this.bloomDown, ...this.bloomUp]) rt.dispose();

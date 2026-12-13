@@ -334,11 +334,25 @@ function radialCavity(f, v, r0, a) {
   return (acc / 5 - r0) / (a * a); // > 0: hollow, < 0: ridge
 }
 
+// the welded unit sphere every rock is pushed out from: the same for every shape at a given detail, so it is
+// welded once and copied
+const spheres = new Map();
+function unitSphere(detail) {
+  let base = spheres.get(detail);
+  if (!base) {
+    const raw = new THREE.IcosahedronGeometry(1, detail);
+    raw.deleteAttribute('normal'); raw.deleteAttribute('uv');
+    spheres.set(detail, (base = mergeVertices(raw)));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setIndex(base.index.clone());
+  g.setAttribute('position', base.attributes.position.clone());
+  return g;
+}
+
 export function makeRockGeometry(seed, style, detail = 4) {
   const f = rockShape(seed, style);
-  let g = new THREE.IcosahedronGeometry(1, detail);
-  g.deleteAttribute('normal'); g.deleteAttribute('uv');
-  g = mergeVertices(g);
+  const g = unitSphere(detail);
   const pos = g.attributes.position;
   const N = pos.count;
   const v = new THREE.Vector3();
