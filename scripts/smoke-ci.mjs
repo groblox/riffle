@@ -1,0 +1,202 @@
+// CI smoke check: boot the production build (vite preview) in headless Chromium on SwiftShader and fail on any
+// console error, shader compile/link error or uncaught page error. Run `npm run build` first, then `npm run smoke`.
+//   SMOKE_PORT  preview port (default 5240)
+//   SMOKE_OUT   where the verification PNGs go (default smoke-artifacts/, git-ignored)
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.SMOKE_PORT ?? 5240);
+const HOST = '127.0.0.1';
+const BASE = `http://${HOST}:${PORT}/`;
+const OUT = path.resolve(root, process.env.SMOKE_OUT ?? 'smoke-artifacts');
+const BOOT_TIMEOUT = 150_000;
+const SHOT_TIMEOUT = 120_000;
+const WATCHDOG = 8 * 60_000;
+
+// warnings that mean something is really broken (driver performance chatter is left alone)
+const BAD_WARNING = /WebGL: INVALID|GL_INVALID|program not valid|shader error|THREE\.WebGL(Program|Shader)|^precompile|^patch: missing|context lost/i;
+
+// every localStorage key Riffle reads, each holding something unparseable or the wrong shape
+const CORRUPT = {
+  'riffle.quality': '{"q":99}',
+  'riffle.season': '{not json',
+  'riffle.weather': '"hail"',
+  'riffle.wind': '-4000',
+  'riffle.musicOn': '"yes"',
+  'riffle.muted': '[1,2',
+  'riffle.camp': '{"x":"a","z":null}',
+  'riffle.found': '{"not":"an array"}',
+  'riffle.foundMeta': '[]',
+  'riffle.bestCatch': 'undefined',
+  'riffle.fly': '{{{',
+  'riffle.catches': 'many',
+  'riffle.fossils': 'NaN?',
+  'riffle.fxLevel': 'loud',
+  'riffle.musicLevel': '{}',
+  'riffle.riverLevel': '',
+  'riffle.dockFolded': 'maybe',
+  'riffle.trayFolded': 'maybe',
+};
+
+const SCENARIOS = [
+  { name: 'low', query: '?play&q=0', shot: 'boot-q0.png' },
+  { name: 'high', query: '?play&q=1', shot: 'boot-q1.png' },
+  // (the warnings prove the bad values were really read; a failure here would otherwise pass unnoticed)
+  { name: 'corrupt-storage', query: '?play&q=0', storage: CORRUPT, expectWarnings: ['riffle.quality', 'riffle.season', 'riffle.camp'] },
+];
+
+// runs in the page before the app:
+// - remembers every program it links, so the link status can be checked afterwards (the production build turns
+//   three's own shader checks off)
+// - lets the render loop run for three frames and then stops it: a SwiftShader frame takes seconds (the cost is
+//   geometry, so a small viewport doesn't help), and the checks and screenshot would queue behind more of them.
+//   (frame() asks for the next frame before it draws, so the third one is the one that sees drawn == 2)
+function instrument(storage) {
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => (window.__riffle?.renderStats?.drawn >= 2 ? 0 : raf(cb));
+  if (storage) for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v);
+  const programs = (window.__smokePrograms = []);
+  const proto = WebGL2RenderingContext.prototype;
+  const link = proto.linkProgram;
+  proto.linkProgram = function (program) {
+    programs.push({ gl: this, program, shaders: this.getAttachedShaders(program) ?? [] });
+    return link.call(this, program);
+  };
+}
+
+// the frames are only queued when they count as drawn; reading one pixel back blocks until the GPU has finished them
+function drainGpu() {
+  const gl = window.__riffle?.renderer?.getContext();
+  if (!gl) return;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+}
+
+function checkPrograms() {
+  const bad = [];
+  let checked = 0, lost = false;
+  for (const { gl, program, shaders } of window.__smokePrograms) {
+    if (gl.isContextLost()) { lost = true; continue; }
+    if (!gl.isProgram(program)) continue; // disposed since
+    checked++;
+    if (gl.getProgramParameter(program, gl.LINK_STATUS)) continue;
+    const logs = shaders.filter((s) => gl.isShader(s) && !gl.getShaderParameter(s, gl.COMPILE_STATUS)).map((s) => gl.getShaderInfoLog(s));
+    bad.push([gl.getProgramInfoLog(program), ...logs].join('\n').slice(0, 2000));
+  }
+  return { bad, checked, lost };
+}
+
+const portFree = () => new Promise((resolve) => {
+  const s = createServer().once('error', () => resolve(false));
+  s.listen(PORT, HOST, () => s.close(() => resolve(true)));
+});
+
+async function startPreview() {
+  if (!existsSync(path.join(root, 'dist', 'index.html'))) throw new Error('dist/ is missing: run `npm run build` first');
+  if (!(await portFree())) throw new Error(`port ${PORT} is already in use`);
+  // what `npm run preview` runs, started directly so it can be stopped cleanly on every platform
+  const vite = path.join(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js');
+  const server = spawn(process.execPath, [vite, 'preview', '--port', String(PORT), '--strictPort', '--host', HOST], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
+  for (let i = 0; i < 100; i++) {
+    if (server.exitCode !== null) throw new Error(`vite preview exited with code ${server.exitCode}`);
+    try { if ((await fetch(BASE)).ok) return server; } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  server.kill();
+  throw new Error('vite preview did not answer in time');
+}
+
+async function run(browser, { name, query, shot, storage, expectWarnings = [] }) {
+  const started = Date.now();
+  const failures = [], warnings = [];
+  const times = [];
+  let mark = Date.now();
+  const lap = (label) => { times.push(`${label} ${((Date.now() - mark) / 1000).toFixed(1)}`); mark = Date.now(); };
+  const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
+  try {
+    // web fonts are optional to the app; stubbed so a slow or blocked font host can't fail the run
+    await context.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+    await context.addInitScript(instrument, storage ?? null);
+    const page = await context.newPage();
+    page.on('console', (m) => {
+      const text = m.text();
+      if (m.type() === 'error') failures.push(`console.error: ${text} ${m.location().url ?? ''}`);
+      else if (m.type() === 'warning') {
+        warnings.push(text);
+        if (BAD_WARNING.test(text)) failures.push(`console.warn: ${text}`);
+      }
+    });
+    page.on('pageerror', (e) => failures.push(`page error: ${e.stack ?? e.message}`));
+    page.on('crash', () => failures.push('page crashed'));
+
+    await page.goto(BASE + query, { waitUntil: 'domcontentloaded', timeout: BOOT_TIMEOUT });
+    try {
+      const outcome = await page.waitForFunction(() => {
+        const status = document.querySelector('.loader .status')?.textContent ?? '';
+        if (status.startsWith('Something went wrong')) return status;
+        return window.__riffle?.renderStats?.drawn >= 3 ? 'ok' : false;
+      }, null, { timeout: BOOT_TIMEOUT, polling: 250 });
+      const value = await outcome.jsonValue();
+      if (value !== 'ok') failures.push(value);
+    } catch (e) {
+      failures.push(`never reached 3 drawn frames: ${e.message.split('\n')[0]}`);
+    }
+
+    lap('boot');
+    await page.evaluate(drainGpu);
+    lap('gpu');
+
+    const info = await page.evaluate(() => {
+      const gl = window.__riffle?.renderer?.getContext();
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      return { drawn: window.__riffle?.renderStats?.drawn ?? 0, gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown' };
+    });
+    const programs = await page.evaluate(checkPrograms);
+    for (const log of programs.bad) failures.push(`shader error: ${log}`);
+    if (programs.lost) failures.push('WebGL context lost');
+    if (!programs.checked) failures.push('no WebGL programs were checked');
+    for (const key of expectWarnings) {
+      if (!warnings.some((w) => w.includes(`unreadable saved data in ${key} `))) failures.push(`expected a warning about the corrupt ${key}`);
+    }
+
+    lap('checks');
+    if (shot) {
+      await page.waitForTimeout(2000); // let the intro finish fading (the last frame stays on the canvas)
+      try {
+        await page.screenshot({ path: path.join(OUT, shot), timeout: SHOT_TIMEOUT });
+      } catch (e) {
+        failures.push(`screenshot failed: ${e.message.split('\n')[0]}`);
+      }
+      lap('shot');
+    }
+    console.log(`${failures.length ? 'FAIL' : 'PASS'} ${name} ${query}: ${info.drawn} frames drawn, ${programs.checked} programs linked, ${warnings.length} warnings, ${((Date.now() - started) / 1000).toFixed(1)} s [${times.join(', ')}] (${info.gpu})`);
+    for (const f of failures) console.log(`  ${f}`);
+  } finally {
+    await context.close();
+  }
+  return failures.length;
+}
+
+const started = Date.now();
+setTimeout(() => { console.error('smoke check timed out'); process.exit(1); }, WATCHDOG).unref();
+mkdirSync(OUT, { recursive: true });
+let server, browser, failed = 0;
+try {
+  server = await startPreview();
+  browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  for (const scenario of SCENARIOS) failed += await run(browser, scenario);
+} catch (e) {
+  console.error(e);
+  failed++;
+} finally {
+  await browser?.close();
+  server?.kill();
+}
+console.log(`smoke check ${failed ? 'FAILED' : 'passed'} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+process.exitCode = failed ? 1 : 0;
