@@ -120,6 +120,7 @@ uniform sampler2D uNoise;
 uniform vec4 uWind;
 uniform float uRain;
 uniform float uNight;
+uniform float uSeason;
 uniform float uSnow;
 uniform float uShadowSize;
 uniform vec4 uFirePos;
@@ -253,27 +254,26 @@ void main(){
   float gap = texture2D(tFlow, vec2((vSim.x - SIM_ORIGIN.x) / SIM_DOMAIN.x, (WFZ - 0.12 - SIM_ORIGIN.y) / SIM_DOMAIN.y)).b;
   gap = smoothstep(0.25, 0.75, gap);
   float chan = (1.0 - smoothstep(0.82, 1.0, u)) * (1.0 - gap);
-  float curtain = smoothstep(-0.02, 0.06, fz) * (1.0 - smoothstep(0.96, 1.08, fz)) * chan;
+  float curtain = smoothstep(0.0, 0.14, fz) * (1.0 - smoothstep(0.95, 1.08, fz)) * chan;
   float fallT = clamp(fz, 0.0, 1.0);
-  float brink = smoothstep(-3.2, -0.3, wp.z - WFZ) * (1.0 - smoothstep(0.05, 0.3, fz)) * chan;   // glassy tongue
+  float brink = smoothstep(-3.2, -0.3, wp.z - WFZ) * (1.0 - smoothstep(0.04, 0.28, fz)) * chan;   // glassy tongue
   // plunge zone: only where the chutes actually land
   float chuteCov = texture2D(tChuteCov, vec2((vSim.x - SIM_ORIGIN.x) / SIM_DOMAIN.x, 0.5)).r;
-  float foot = smoothstep(0.9, 1.05, fz) * (1.0 - smoothstep(1.0 + 0.5 / WFLEN, 1.0 + 2.4 / WFLEN, fz * (1.0 - chuteCov * 0.25))) * (1.0 - smoothstep(0.8, 1.0, u)) * chuteCov;
+  float foot = smoothstep(0.88, 1.05, fz) * (1.0 - smoothstep(1.0 + 0.55 / WFLEN, 1.0 + 2.6 / WFLEN, fz * (1.0 - chuteCov * 0.25))) * (1.0 - smoothstep(0.8, 1.0, u)) * chuteCov;
 
-  // plunge pool: the falls keep the whole pool stirred, strongest near the foot
+  // plunge pool: SWE-driven outflow jets & boiling agitation (no periodic concentric sine rings!)
   vec2 footP = vec2(profileA(WFZ + WFLEN).x, WFZ + WFLEN);
-  float poolD = length((q - footP) * vec2(0.8, 1.0));
-  float poolAg = smoothstep(WFZ - 0.3, WFZ + WFLEN, wp.z) * exp(-poolD / 14.0) * (1.0 - smoothstep(0.85, 1.05, u));
-  float amp = 0.1 + speed * 0.22 + turb * 0.5 + shallow * speed * 0.35 + uRain * 0.15 + poolAg * 0.35;
+  float poolD = length((q - footP) * vec2(0.82, 1.0));
+  float poolAg = smoothstep(WFZ - 0.2, WFZ + WFLEN + 0.15, wp.z) * exp(-poolD / 13.5) * (1.0 - smoothstep(0.85, 1.05, u));
+  float amp = 0.1 + speed * 0.22 + turb * 0.5 + shallow * speed * 0.35 + uRain * 0.15 + poolAg * 0.32;
   amp *= 1.0 - brink * 0.85;
   // slow swells and a wind ruffle: still water is never quite a mirror
   vec2 sw = dn(q * 0.07 + vec2(0.0, -uTime * 0.03)) * 0.6 + dn(q * 0.16 + vec2(uTime * 0.02, 0.0) + 0.37) * 0.4;
   float calm = 1.0 - smoothstep(0.3, 1.2, speed);
-  // rings of surge running out from where the falls land
-  vec2 rd = (q - footP) / max(poolD, 0.01);
-  float ring = sin(poolD * 6.5 - uTime * 5.0 + dn(q * 0.25).x * 2.0) * exp(-poolD / 4.5) * poolAg;
+  // organic multi-directional plunge chop driven by the local SWE current and turbulence
+  vec2 chop = (dn((q - o0 * 0.8) * 0.58 + 0.17) * (1.0 - wgt) + dn((q - o1 * 0.8) * 0.58 + 0.67) * wgt) * poolAg * (0.20 + 0.28 * clamp(sv.a, 0.0, 1.5));
   vec2 pert = dnm * amp + gl * (0.05 + speed * 0.06 + poolAg * 0.05) * (1.0 - brink * 0.8) + wr * (gust * 0.22 + 0.05) * calm
-            + sw * (0.1 + poolAg * 0.12) * calm + rd * ring * 0.09 - grad;
+            + sw * (0.1 + poolAg * 0.12) * calm + chop - grad * (1.0 + poolAg * 0.42);
   // brink: smooth stream-wise corrugations as the water accelerates over the sill
   vec2 bn = dn(vec2(vSim.x * 0.9, (wp.z - uTime * 1.6) * 0.22));
   pert += vec2(bn.x * 0.22, bn.y * 0.04) * brink;
@@ -281,8 +281,24 @@ void main(){
   vec2 cn = dn(vec2(vSim.x * 1.6, wp.y * 0.45 + uTime * 2.6)) * 0.6 + dn(vec2(vSim.x * 3.7 + 0.3, wp.y * 0.9 + uTime * 3.4)) * 0.4;
   pert = mix(pert, vec2(cn.x * 0.55, cn.y * 0.15), curtain);
   vec3 Ng = normalize(vGeoN);
+
+  // ---- winter shelf ice mask (evaluated early so ice calms surface normals & ripples underneath) ----
+  float rd0 = inSim > 0.5 ? rockDist(simUv) : 2.0;
+  float ice = 0.0, inIce = -1.0, iceN = 0.5;
+  if (uSnow > 0.01) {
+    iceN = texture2D(uNoise, q * 0.14 + 0.17).r * 0.62 + texture2D(uNoise, q * 0.41 + 0.53).g * 0.38;
+    float bankZone = smoothstep(0.46, 0.96, u + (iceN - 0.5) * 0.34) * (1.0 - smoothstep(0.08, 0.58, max(vdepth, 0.0)));
+    float rockZone = (1.0 - smoothstep(0.02, 0.22 + 0.28 * iceN, rd0)) * step(0.5, inSim) * (1.0 - smoothstep(0.32, 0.92, speed));
+    // fast center channel, turbulent riffles, glassy brink, and plunge boil stay open and dark
+    float quiet = (1.0 - smoothstep(0.34, 0.88, speed)) * (1.0 - smoothstep(0.20, 0.56, turb))
+                * (1.0 - clamp(foot * 1.6 + poolAg * 0.55, 0.0, 1.0)) * (1.0 - curtain) * (1.0 - brink);
+    float iceField = max(bankZone, rockZone * 0.92) * quiet;
+    inIce = iceField - (1.0 - uSnow * 0.86);
+    ice = smoothstep(-0.02, 0.09, inIce) * smoothstep(0.02, 0.20, uSnow);
+  }
+  pert *= 1.0 - ice * 0.90;
   vec3 N = normalize(Ng + vec3(pert.x, pert.y * curtain * 0.5, pert.y * (1.0 - curtain)));
-  vec3 Nsharp = normalize(Ng + vec3(pert.x + gl.x * 0.12 * (1.0 - curtain), 0.0, pert.y + gl.y * 0.12) * 1.1);
+  vec3 Nsharp = normalize(Ng + vec3(pert.x + gl.x * 0.12 * (1.0 - curtain) * (1.0 - ice), 0.0, pert.y + gl.y * 0.12 * (1.0 - ice)) * 1.1);
 
   vec3 V = normalize(cameraPosition - wp);
   float NdV = clamp(dot(N, V), 0.0, 1.0);
@@ -321,17 +337,31 @@ void main(){
   }
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
 
-  // absorption & in-scattering (clear mountain water: emerald in depth)
-  // mountain water: clear in the shallows, deep green in the pools; the falls churn the pool milky with bubbles
-  // depth below the surface matters, not just path length: deep pools go dark and murky green
+  // absorption & buoyant subsurface bubble plumes (seasonal optics: vibrant emerald summer -> crisp clear autumn -> cold deep teal winter)
   float bedDepth = max(vdepth, 0.0);
-  vec3 absorb = vec3(0.6, 0.215, 0.26) * (1.0 + poolAg * 0.8);
+  float summerK = 1.0 - clamp(uSeason, 0.0, 1.0);
+  // flow-advected buoyant underwater bubble plumes rising & spreading outward from active chute impacts
+  float plumeC1 = texture2D(uNoise, (q - o0 * 0.65) * 0.26 + vec2(0.13, -uTime * 0.04)).r;
+  float plumeC2 = texture2D(uNoise, (q - o1 * 0.65) * 0.26 + vec2(0.63, -uTime * 0.04)).r;
+  float plumeCloud = mix(plumeC1, plumeC2, wgt);
+  float plumeFine = texture2D(uNoise, (q - o0 * 0.4) * 0.72 + 0.41).g;
+  float plumeReach = smoothstep(WFZ + 0.15, WFZ + WFLEN + 0.4, wp.z) * exp(-poolD / 7.8) * (1.0 - smoothstep(0.85, 1.08, u));
+  float bubblePlume = clamp((plumeReach * (0.28 + 0.92 * clamp(sv.a, 0.0, 1.4)) * (0.45 + 0.75 * plumeCloud) + foot * 0.92) * smoothstep(0.06, 0.45, bedDepth), 0.0, 1.35);
+  bubblePlume *= 0.82 + 0.34 * plumeFine;
+
+  vec3 baseAbs = mix(vec3(0.54, 0.205, 0.25), vec3(0.60, 0.215, 0.26), summerK);
+  baseAbs = mix(baseAbs, vec3(0.72, 0.27, 0.23), uSnow);
+  vec3 absorb = baseAbs * (1.0 + poolAg * 0.55 + bubblePlume * 1.15);
   vec3 Tr = exp(-absorb * thick * 1.2 - vec3(0.45, 0.27, 0.3) * smoothstep(0.5, 2.5, bedDepth) * bedDepth * 0.5);
   vec3 lightIn = uSkyAmb * 0.9 + uSunColor * uSunIntensity * 0.12 * max(uSunDir.y, 0.0) * (0.4 + 0.6 * sunVis);
-  vec3 scatterCol = mix(vec3(0.02, 0.06, 0.055), vec3(0.12, 0.17, 0.18), poolAg * 0.7) * lightIn;
+  vec3 baseScatter = mix(vec3(0.02, 0.062, 0.056), vec3(0.015, 0.052, 0.064), uSnow);
+  vec3 plumeScatter = mix(vec3(0.14, 0.36, 0.37), vec3(0.16, 0.34, 0.42), uSnow) * (0.85 + 0.35 * sunVis);
+  vec3 scatterCol = mix(baseScatter, plumeScatter, clamp(bubblePlume * 0.78 + poolAg * 0.22, 0.0, 1.0)) * lightIn;
   vec3 body = refr * Tr + scatterCol * (1.0 - Tr);
-  // sunlit sediment glow in shallows
-  body += vec3(0.06, 0.05, 0.02) * shallow * uSunIntensity * sunVis * 0.05;
+  // buoyant milky-turquoise glow visible right under the clear upper layer around the plunge boil
+  body += plumeScatter * lightIn * clamp(bubblePlume, 0.0, 1.0) * (0.28 + 0.25 * (1.0 - Tr.g)) * smoothstep(0.08, 0.6, thick);
+  // sunlit sediment glow in shallows (warmer in summer/autumn, subtler in cold winter)
+  body += vec3(0.06, 0.05, 0.02) * shallow * uSunIntensity * sunVis * 0.05 * (1.0 - uSnow * 0.65);
 
   // ---- reflection ----
   vec4 rc = uReflMatrix * vec4(wp, 1.0);
@@ -392,18 +422,20 @@ void main(){
   col += vec3(0.1, 0.27, 0.22) * uSunColor * uSunIntensity * sss * sunVis * 0.06;
 
   // ---- foam ----
-  float foamAmt = (sv.a * 1.15 + turb * 0.4 * (1.0 - u * u)) * (1.0 - brink * 0.9) + foot * 0.45;
-  foamAmt += smoothstep(0.12, 0.0, vdepth) * smoothstep(0.4, 1.2, speed) * 0.6;
+  // SWE-advected foam + vorticity-curled eddy ribbons that genuinely drift past plunge boulders and the fallen log
+  float eddyFoam = smoothstep(1.3, 5.5, abs(sv.b)) * smoothstep(0.05, 0.35, sv.a) * 0.52;
+  float foamAmt = (sv.a * (0.86 + 0.22 * poolAg) + eddyFoam + turb * 0.38 * (1.0 - u * u)) * (1.0 - brink * 0.9) + foot * 0.34;
+  foamAmt += smoothstep(0.12, 0.0, vdepth) * smoothstep(0.4, 1.2, speed) * 0.58;
   // collars round the stones, heaviest on the face the current strikes
-  float rd0 = inSim > 0.5 ? rockDist(simUv) : 2.0;
   if (rd0 < 0.3) {
     vec2 away0 = vec2(rockDist(simUv + vec2(uSimTexel.x * 2.0, 0.0)) - rockDist(simUv - vec2(uSimTexel.x * 2.0, 0.0)),
                       rockDist(simUv + vec2(0.0, uSimTexel.y * 2.0)) - rockDist(simUv - vec2(0.0, uSimTexel.y * 2.0)));
     float face = max(-dot(normalize(away0 + 1e-5), vel / max(speed, 0.05)), 0.0);
     foamAmt += (1.0 - smoothstep(0.02, 0.1 + 0.2 * face, rd0)) * smoothstep(0.15, 1.2, speed) * (0.35 + face * 0.85);
   }
-  // rafts of foam drifting off the plunge pool
-  foamAmt += poolAg * smoothstep(0.42, 0.75, texture2D(uNoise, q * 0.21 + vec2(0.0, -uTime * 0.09)).r + texture2D(uNoise, q * 0.6 - vec2(0.0, uTime * 0.2)).g * 0.25) * 0.75;
+  // drifting foam rafts in the plunge pool, advected by the SWE current & broken up into lacy webs
+  float raftN = mix(texture2D(uNoise, (q - o0 * 0.85) * 0.26).r, texture2D(uNoise, (q - o1 * 0.85) * 0.26 + 0.5).r, wgt);
+  foamAmt += poolAg * smoothstep(0.08, 0.55, sv.a + foot * 0.45) * smoothstep(0.42, 0.78, raftN + plumeFine * 0.24) * 0.44;
   // whitewater lace: the edges between foam cells, smeared along the current into filaments, at two scales
   vec2 fo0 = (q - o0 * 1.05), fo1 = (q - o1 * 1.05);
   vec2 along = velW / max(length(velW), 1e-3) * (0.02 + min(speed, 2.2) * 0.055);
@@ -414,8 +446,8 @@ void main(){
     laceFine += 1.0 - mix(texture2D(tDetail, (fo0 - b * 0.5) * 1.45 + 0.2).a, texture2D(tDetail, (fo1 - b * 0.5) * 1.45 + 0.7).a, wgt);
   }
   float pat = laceBig * 0.2 + laceFine * 0.1333;
-  float th = 1.02 - clamp(foamAmt, 0.0, 1.7) * 0.34;
-  float foam = smoothstep(th, th + 0.16, pat);
+  float th = 1.02 - clamp(foamAmt, 0.0, 1.55) * 0.34;
+  float foam = smoothstep(th, th + 0.18, pat);
   // waterfall aeration: white ropes that thicken as the jet falls, glassy gaps between
   float s1 = texture2D(uNoise, vec2(vSim.x * 0.85, wp.y * 0.16 + uTime * 1.5)).b;
   float s2 = texture2D(uNoise, vec2(vSim.x * 2.2 + 0.31, wp.y * 0.33 + uTime * 2.3)).g;
@@ -424,20 +456,41 @@ void main(){
   float cov = mix(0.04, 0.78, pow(fallT, 1.3)) + smoothstep(0.6, 0.95, u) * 0.3;
   float aer = smoothstep(1.0 - cov, 1.0 - cov + 0.22, streak) * (0.75 + 0.25 * s3);
   foam = mix(foam, aer, curtain);
-  // dense churn: bubbly, broken texture rather than flat white
-  float churn = smoothstep(1.0, 2.6, foamAmt);
+  // dense churn: bubbly, lacy broken texture so turquoise bubble plumes peek through (never a flat white slab)
+  float churn = smoothstep(1.35, 3.0, foamAmt) * 0.78;
   float bub = texture2D(tDetail, fo0 * 2.6 + 0.3).a * 0.5 + texture2D(tDetail, fo1 * 3.4 + 0.8).a * 0.5;
-  foam = max(foam, churn * smoothstep(0.25, 0.65, bub + churn * 0.25) * (1.0 - curtain));
-  // boils at the foot: domes of upwelling white water
-  float boil = texture2D(tDetail, (q - vec2(0.0, uTime * 0.45)) * 0.8).a * 0.6 + texture2D(uNoise, q * 0.6 - vec2(0.0, uTime * 0.12)).r * 0.4;
+  foam = max(foam, churn * smoothstep(0.32, 0.72, bub + churn * 0.18) * (1.0 - curtain));
+  // boils at the foot: cellular domes of upwelling white water right where chutes land
+  float boil = texture2D(tDetail, (q - vec2(0.0, uTime * 0.45)) * 0.9).a * 0.62 + texture2D(uNoise, q * 0.65 - vec2(0.0, uTime * 0.14)).r * 0.38;
   float footK = foot * (1.0 - smoothstep(0.0, 1.0, (fz - 1.0) * WFLEN));
-  foam = max(foam, smoothstep(0.62 - footK * 0.45, 0.8 - footK * 0.3, boil) * foot * 0.9);
+  foam = max(foam, smoothstep(0.64 - footK * 0.38, 0.84 - footK * 0.26, boil) * foot * 0.86);
+  foam *= 1.0 - ice * 0.92;
   foam = clamp(foam, 0.0, 1.0);
-  vec3 foamLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(dot(N, L), 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
-  vec3 foamCol = vec3(0.92, 0.95, 0.96) * foamLight;
+  vec3 foamLight = uSunColor * uSunIntensity * (0.32 + 0.68 * max(dot(N, L), 0.0)) * sunVis * mix(0.30, 0.24, poolAg) + uSkyAmb * 1.02;
+  vec3 foamCol = vec3(0.91, 0.94, 0.96) * foamLight * (0.86 + 0.14 * pat);
   // bubbly sub-surface tint around foam
-  col = mix(col, col * 0.8 + foamLight * vec3(0.12, 0.2, 0.19), smoothstep(0.1, 0.7, foamAmt) * 0.35);
+  col = mix(col, col * 0.8 + foamLight * vec3(0.12, 0.2, 0.19), smoothstep(0.1, 0.7, foamAmt) * 0.35 * (1.0 - ice));
   col = mix(col, foamCol, foam * 0.92);
+
+  // ---- winter shelf ice along shallow margins & quiet rock collars (cohesive with alpine tarn ice) ----
+  if (ice > 0.002) {
+    vec3 iceLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(uSunDir.y, 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
+    // thin dark clear ice at the open-water rim -> frosted crystalline blue-white inward -> drifted snow at the bank
+    vec3 clearIce = body * 0.46 + vec3(0.015, 0.032, 0.04) * lightIn + refl * (0.06 + F * 0.62);
+    float frost = smoothstep(0.04, 0.34, inIce);
+    float n3 = texture2D(uNoise, q * 0.45 + 0.21).b;
+    float drift = smoothstep(0.28, 0.72, inIce * 1.15 + n3 * 0.55 - 0.18 + smoothstep(0.75, 1.0, u) * 0.35);
+    vec3 frostCol = vec3(0.62, 0.72, 0.79) * iceLight * 0.76 + refl * F * 0.24;
+    vec3 snowCol = mix(vec3(0.79, 0.83, 0.90), vec3(0.89, 0.91, 0.94), n3) * iceLight;
+    float crack = (1.0 - smoothstep(0.03, 0.09, texture2D(tDetail, q * 0.26 + 0.3).a)) * frost * (1.0 - drift);
+    vec3 iceCol = mix(clearIce, frostCol, frost * 0.86);
+    iceCol = mix(iceCol, clearIce * 0.88, crack * 0.52);
+    iceCol = mix(iceCol, snowCol, drift * 0.88);
+    // crisp pale slushy rim right along the open-water lip + sharp glassy sun glint
+    iceCol += iceLight * vec3(0.46, 0.52, 0.58) * exp(-pow((inIce - 0.045) / 0.042, 2.0)) * 0.34;
+    iceCol += uSunColor * uSunIntensity * pow(max(dot(Ng, H), 0.0), 820.0) * 4.5 * sunVis * (1.0 - frost * 0.8);
+    col = mix(col, iceCol, ice);
+  }
 
   // warm campfire reflection & glow on nearby water
   if (uFirePos.w > 0.01) {
@@ -460,7 +513,7 @@ void main(){
   alpha *= 1.0 - curtain;
   // no water sheet hanging beside the channel where the ribbon steps down
   alpha *= 1.0 - smoothstep(-0.15, 0.0, fz) * (1.0 - smoothstep(1.0, 1.4, fz)) * max(smoothstep(0.95, 1.1, u), gap);
-  alpha = max(alpha, foam * smoothstep(0.0, 0.02, vdepth) * (1.0 - curtain));
+  alpha = max(alpha, max(foam, ice * 0.92) * smoothstep(0.0, 0.025, vdepth) * (1.0 - curtain));
   if (alpha < 0.005) discard;
   gl_FragColor = vec4(col, alpha);
 }`;
@@ -530,7 +583,7 @@ export class Water {
       uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
       uResolution: { value: new THREE.Vector2(1, 1) }, uSimTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
       uTime: U.uTime, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity, uSkyAmb: U.uSkyAmb,
-      uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSnow: U.uSnow,
+      uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSeason: U.uSeason, uSnow: U.uSnow,
       uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
       uProfile: U.uProfile, tChuteCov: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
       uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
@@ -808,6 +861,16 @@ export class Water {
     this.bindState();
   }
 
+  bindShadow(sunLight) {
+    const u = this.uniforms;
+    const sm = sunLight.shadow.map;
+    if (sm && sm.depthTexture) {
+      u.tShadow.value = sm.depthTexture;
+      u.uShadowMatrix.value.copy(sunLight.shadow.matrix);
+      u.uShadowOn.value = 1;
+    } else u.uShadowOn.value = 0;
+  }
+
   bindFrame(pipeline, camera, sunLight) {
     const u = this.uniforms;
     u.tScene.value = pipeline.rtScene.texture;
@@ -817,11 +880,6 @@ export class Water {
     u.uProj.value.copy(camera.projectionMatrix);
     this.updateDetail(camera);
     u.uCamWorld.value.copy(camera.matrixWorld);
-    const sm = sunLight.shadow.map;
-    if (sm && sm.depthTexture) {
-      u.tShadow.value = sm.depthTexture;
-      u.uShadowMatrix.value.copy(sunLight.shadow.matrix);
-      u.uShadowOn.value = 1;
-    } else u.uShadowOn.value = 0;
+    this.bindShadow(sunLight);
   }
 }

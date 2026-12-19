@@ -107,7 +107,7 @@ npm run preview
 - **Grid:** channel space `(lat, z)`, 256 × 2752 cells of about 0.11 m, `lat` ±14 m across the meander, `z` ±150 m (`SIM`).
 - **What it solves:** the surface's height *above* `waterLevel(z)`, plus the velocity. The designed water level never changes, so fish, camera and wet rock still agree with it. The flow is driven toward the undisturbed stream profile (`flowTex`), and emergent rocks are walls.
 - **`bedTex` (RGBA float, read with `texelFetch` only):** bed elevation, rock-top elevation (-100 where none), signed distance to emergent boulders (±2 m), water depth over bed or rock. `water.refreshFlow(zA, zB)` rebuilds the affected rows and uploads just those.
-- **State:** an MRT ping-pong: face velocities, vorticity and foam in one target; height, divergence and speed in the other. Two passes a step at 60 Hz. The wave depth is capped at 0.45 m to stay inside the stability limit; keep that cap if you raise the step or shrink the cells.
+- **State:** an MRT ping-pong: face velocities, vorticity and foam in one target; height, divergence and speed in the other. Two passes a step at 60 Hz. Active waterfall chutes (`tChuteCov`) inject pulsating outflow jets, radial eddy shear, and plunge-pool foam directly into the solver, and `uSeason`/`uSnow` subtly shift discharge energy. The wave depth is capped at 0.45 m to stay inside the stability limit; keep that cap if you raise the step or shrink the cells.
 - **CPU side:** every few frames a window round the focus is read back asynchronously. `flowAt` (in `shape.js`) and `water.surfaceOffset` use it, and fall back to the analytic profile outside it.
 - **Caustics:** a second pass turns the surface's curvature into a map (`U.uCaustic`). Terrain and rocks scale *direct* light by it, so the sun's shadow map masks it.
 - **Note:** the mirror pass hides small objects, and it is often the pass that redraws the shadow map.
@@ -134,9 +134,10 @@ This is the single source of truth for the land, and everything else samples it.
 
 | Area | Files | Notes |
 |---|---|---|
-| Water | `world/water.js` | ribbon mesh in 8 m pieces (coarse, plus fine ones near the eye), planar reflection (`renderReflection(scene, cam, focusZ, planeY)`) with a screen-space fallback, shading and foam |
-| Creek solver | `world/hydro.js` | shallow-water (virtual pipes) solver with vorticity confinement, the bed / boulder-distance / rock-top field, caustic map, CPU readback behind `flowAt` (see *The creek solver* below) |
-| Waterfall | `world/waterfall.js` | jet mesh, spray, mist, plunge pool; the granite step itself comes from `shape.js` and `rocks.js` |
+| Water | `world/water.js` | ribbon mesh in 8 m pieces (coarse, plus fine ones near the eye), planar reflection (`renderReflection(scene, cam, focusZ, planeY)`) with a screen-space fallback, shading, buoyant plunge-pool bubble plumes, vorticity foam, and winter shelf ice |
+| Creek solver | `world/hydro.js` | shallow-water (virtual pipes) solver with vorticity confinement, plunge-pool chute jets, seasonal flow scaling, bed / boulder-distance / rock-top field, caustic map, CPU readback behind `flowAt` (see *The creek solver* below) |
+| Waterfall | `world/waterfall.js` | volumetric multi-layer chutes with smooth rolling crest, 3D surge displacement, rock-clinging trickle veils, rock-deflected secondary cascades, 4-tap PCF shadows, depth-checked refraction, and winter ledge icicles |
+| Particles | `fx/particles.js` | depth-softened, shadow-sampled, Henyey-Greenstein sun-backlit mist/spray (`Particles`) and instanced velocity-stretched rock-bouncing droplet arcs (`DropletStreaks`) |
 | Tarn | `world/lake.js` | its own mesh and shader, but shares the creek's uniforms (`tScene`, `tDepth`, the reflection) |
 | Terrain | `world/terrain.js` | terrain mesh and shading: rock strata, varnish, trail tread, snow, lake bed |
 | Rocks | `world/rockgen.js`, `world/rocks.js` | fractured-boulder generator; layout; carry, stack, throw and flip physics |

@@ -576,7 +576,10 @@ export class Interaction {
     // stones in the creek change how it flows
     if (from.stream || rk.stream) a.water.refreshFlow(from.z, rk.z);
     // a stone set on (or taken off) the lip re-splits the falls
-    if (Math.abs(from.z - WF_Z) < 2.5 || Math.abs(rk.z - WF_Z) < 2.5) a.falls.rebuild();
+    if (Math.abs(from.z - WF_Z) < 2.5 || Math.abs(rk.z - WF_Z) < 2.5) {
+      a.falls.rebuild();
+      if (a.streaks) a.streaks.refreshRocks();
+    }
     a.dippers.refreshPerches();
     a.kingfishers.refreshPerches();
   }

@@ -144,19 +144,28 @@ void rockSurface(){
   wet = max(wet, max(uWet * 0.7, vRockB.y * (0.75 + 0.25 * smoothstep(0.3, 0.7, t2.b))));
   // spray off the falls keeps the rocks around the plunge pool dark and glistening
   // (only the faces down in the spray, not the dry, lichened tops of the big lip boulders)
-  float spray = (1.0 - smoothstep(0.5, 2.0, length(vec2((p.x - profileA(WF_Z).x) * 0.7, p.z - WF_Z - 0.8)))) * (1.0 - smoothstep(0.2, 1.0, p.y - waterLevelAt(WF_Z + 1.5)));
-  wet = max(wet, spray * (0.5 + 0.3 * t2.b));
+  float sprayDist = length(vec2((p.x - profileA(WF_Z).x) * 0.68, p.z - WF_Z - 0.85));
+  float sprayZone = (1.0 - smoothstep(0.55, 2.5, sprayDist)) * (1.0 - smoothstep(0.25, 1.15, p.y - waterLevelAt(WF_Z + 1.5)));
+  // lively animated downward trickle sheen on steep splash-hit granite around the falls
+  float trickle = smoothstep(0.38, 0.82, texture2D(uNoise, vec2(p.x * 1.85 + p.z * 0.6, p.y * 0.55 + uTime * 1.15)).g);
+  float splashWet = sprayZone * (0.58 + 0.32 * t2.b + 0.18 * trickle * (1.0 - abs(up)));
+  wet = max(wet, splashWet);
   float under = nearStream * smoothstep(0.02, -0.1, above);
   col = mix(col, mix(col * 0.75, vec3(0.3, 0.25, 0.19), 0.45), soil * 0.55 * (1.0 - under));
   col = mix(col, col * vec3(0.5, 0.66, 0.42), under * 0.65 * smoothstep(0.35, 0.65, t2.g + (1.0 - ao) * 0.2));
   vec3 wetCol = col * 0.6;
   wetCol = max(mix(vec3(dot(wetCol, vec3(0.33))), wetCol, 1.2), vec3(0.0));
   col = mix(col, wetCol, wet);
+  // winter rim frost glaze on cold spray-hit waterfall boulders
+  float rimFrost = uSnow * sprayZone * smoothstep(0.08, 0.48, above) * smoothstep(0.45, 0.82, t2.b + (1.0 - abs(up)) * 0.25) * 0.55;
+  col = mix(col, vec3(0.84, 0.90, 0.96), rimFrost);
   // snow caps
   float snowW = snowCover(vWorldPos) * smoothstep(0.45, 0.8, n.y + (t2.r - 0.5) * 0.3) * step(0.0, above);
   col = mix(col, vec3(0.92, 0.94, 0.98), snowW);
   rAlbedo = max(col, vec3(0.0));
-  rRough = mix(mix(0.92, 0.8, kind) - edge * 0.1, 0.32, wet * (1.0 - moss));
+  float wetRough = mix(0.30, 0.14, clamp(splashWet * (0.65 + 0.35 * trickle), 0.0, 1.0));
+  rRough = mix(mix(0.92, 0.8, kind) - edge * 0.1, wetRough, wet * (1.0 - moss));
+  rRough = mix(rRough, 0.38, rimFrost);
   rRough = mix(rRough, 0.95, max(moss, snowW));
   rAO = ao * mix(1.0, 0.75, soil * (1.0 - under)) * (1.0 - crack * 0.4) * (0.72 + 0.28 * smoothstep(-0.6, 0.4, n.y));
 

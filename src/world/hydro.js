@@ -72,7 +72,10 @@ ${common}
 ${moverGLSL}
 uniform sampler2D tVel;
 uniform sampler2D tHgt;
+uniform sampler2D tChuteCov;
 uniform float uTime;
+uniform float uSeason;
+uniform float uSnow;
 out vec4 outColor;
 // face velocities live half a cell along from the texel centres: u on the lat face, w on the downstream face
 vec2 velAt(vec2 p){
@@ -98,11 +101,34 @@ float face(ivec2 c, int axis){
   vec2 va = velAt(back);
   float u = axis == 0 ? va.x : va.y;
   u -= G * DT * (eta(d) - eta(c)) / CELL;
+  // seasonal discharge: brisker summer snowmelt, crisp autumn baseflow, calmer cold winter
+  float seasonFlow = mix(1.06, 0.96, clamp(uSeason, 0.0, 1.0));
+  seasonFlow = mix(seasonFlow, 0.86, uSnow);
   // the slope pulls and the bed drags: between them the flow settles to the stream's own profile
-  vec2 U0 = texture(tFlow, p / N).rg;
+  vec2 U0 = texture(tFlow, p / N).rg * seasonFlow;
   float u0 = axis == 0 ? U0.x : U0.y;
   float H = min(waveDepth(c), waveDepth(d));
   u += (u0 - u) * DT * (0.9 + 1.2 * (1.0 - smoothstep(0.03, 0.12, H)));
+  // plunge-pool outflow jets driven by active waterfall chutes: surging downstream punch + radial fanning
+  // and turbulent shear so the pool spins up real eddies around the plunge boulders and fallen log
+  float pz = m.y - (WFZ + WFLEN);
+  if (pz > -0.25 && pz < 2.8) {
+    float cu = clamp(p.x / N.x, 0.0, 1.0);
+    float cov = texture(tChuteCov, vec2(cu, 0.5)).r;
+    if (cov > 0.02) {
+      float jet = smoothstep(-0.15, 0.35, pz) * (1.0 - smoothstep(0.9, 2.7, pz)) * cov * seasonFlow;
+      float surge = 0.65 + 0.35 * sin(uTime * 3.3 + m.x * 1.9 + pz * 0.9) * cos(uTime * 2.1 - m.x * 1.3);
+      if (axis == 1) {
+        u += DT * 4.2 * jet * surge;
+      } else {
+        float covL = texture(tChuteCov, vec2(clamp(cu - 3.0 / N.x, 0.0, 1.0), 0.5)).r;
+        float covR = texture(tChuteCov, vec2(clamp(cu + 3.0 / N.x, 0.0, 1.0), 0.5)).r;
+        float fan = (covL - covR) * 2.4;
+        float shear = sin(uTime * 2.9 + m.x * 2.5 + pz * 1.6) * 0.85;
+        u += DT * 2.6 * jet * (fan + shear);
+      }
+    }
+  }
   // vorticity confinement: give back the swirl the advection smears away
   float wc = curl(c), wd = curl(d);
   vec2 g = vec2(0.0);
@@ -133,7 +159,10 @@ ${moverGLSL}
 uniform sampler2D tNew;    // this step's face velocities
 uniform sampler2D tVel;    // last step's state (foam)
 uniform sampler2D tHgt;
+uniform sampler2D tChuteCov;
 uniform float uTime;
+uniform float uSeason;
+uniform float uSnow;
 uniform vec4 uDrops[24];
 uniform int uDropCount;
 uniform float uRain;
@@ -186,8 +215,26 @@ void main(){
             + smoothstep(1.0, 1.9, froude) * 0.45
             + (1.0 - smoothstep(0.03, 0.25, d)) * smoothstep(0.12, 1.0, speed) * 2.6
             + texture(tFlow, vUv).a * 0.55;
+
+  // SWE-driven plunge-pool agitation & foam aeration right where active chutes impact
+  float pz = m.y - (WFZ + WFLEN);
+  float inPool = smoothstep(-0.2, 0.4, pz) * (1.0 - smoothstep(12.0, 20.0, pz));
+  if (pz > -0.25 && pz < 2.4) {
+    float cov = texture(tChuteCov, vec2(vUv.x, 0.5)).r;
+    if (cov > 0.02) {
+      float plunge = smoothstep(-0.15, 0.25, pz) * (1.0 - smoothstep(0.75, 2.1, pz)) * cov;
+      float seasonEnergy = mix(1.08, 0.92, clamp(uSeason * 0.5, 0.0, 1.0));
+      float chop = sin(uTime * 6.1 + m.x * 3.5 + pz * 4.2) * cos(uTime * 4.3 - m.x * 2.7 + pz * 2.9)
+                 + 0.5 * sin(uTime * 9.7 - m.x * 5.8 + pz * 3.1);
+      e += plunge * chop * 0.042 * DT * 18.0 * seasonEnergy;
+      src += plunge * (1.35 + 1.05 * flick) * seasonEnergy;
+    }
+  }
+
   foam += src * DT * (0.4 + 1.2 * flick);
-  foam *= exp(-DT * (0.85 + 1.2 * smoothstep(0.6, 0.05, speed)));
+  // keep plunge-pool foam rafts alive longer so they genuinely drift & swirl around the boulders and fallen log
+  float poolDecay = mix(1.0, 0.68, inPool);
+  foam *= exp(-DT * (0.85 + 1.2 * smoothstep(0.6, 0.05, speed)) * poolDecay);
 
   for (int i = 0; i < 24; i++) {
     if (i >= uDropCount) break;
@@ -460,11 +507,14 @@ export class Hydro {
     const drops = Array.from({ length: 24 }, () => new THREE.Vector4());
     const movers = Array.from({ length: 4 }, () => new THREE.Vector4()), moverVel = Array.from({ length: 4 }, () => new THREE.Vector4());
     const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: fsVert, fragmentShader, uniforms, depthTest: false, depthWrite: false });
-    const fields = { tBed: { value: this.bedTex }, tFlow: { value: this.flowTex } };
+    const dummyCov = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    dummyCov.needsUpdate = true;
+    this.chuteCovUniform = { value: dummyCov };
+    const fields = { tBed: { value: this.bedTex }, tFlow: { value: this.flowTex }, tChuteCov: this.chuteCovUniform };
     const mv = { uMovers: { value: movers }, uMoverVel: { value: moverVel } };
-    this.velMat = mat(velFrag, { ...fields, ...mv, tVel: { value: null }, tHgt: { value: null }, uTime: U.uTime });
+    this.velMat = mat(velFrag, { ...fields, ...mv, tVel: { value: null }, tHgt: { value: null }, uTime: U.uTime, uSeason: U.uSeason, uSnow: U.uSnow });
     this.hgtMat = mat(heightFrag, {
-      ...fields, ...mv, tNew: { value: this.velRT.texture }, tVel: { value: null }, tHgt: { value: null }, uTime: U.uTime,
+      ...fields, ...mv, tNew: { value: this.velRT.texture }, tVel: { value: null }, tHgt: { value: null }, uTime: U.uTime, uSeason: U.uSeason, uSnow: U.uSnow,
       uDrops: { value: drops }, uDropCount: { value: 0 }, uRain: { value: 0 }, uSeed: { value: 0 },
     });
     this.initMat = mat(initFrag, { ...fields });
@@ -475,6 +525,10 @@ export class Hydro {
     this.scene = new THREE.Scene();
     this.scene.add(this.quad);
     this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  }
+
+  setChuteCov(tex) {
+    this.chuteCovUniform.value = tex;
   }
 
   // start linking the pass shaders ahead of the first frame (they are in no scene the boot compiles)
