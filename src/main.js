@@ -11,7 +11,7 @@ import { Water } from './world/water.js';
 import { Waterfall } from './world/waterfall.js';
 import { Lake } from './world/lake.js';
 import { Vegetation } from './world/vegetation.js';
-import { Particles } from './fx/particles.js';
+import { Particles, DropletStreaks } from './fx/particles.js';
 import { Leaves } from './fx/leaves.js';
 import { Fishes } from './critters/fish.js';
 import { Butterflies, Dragonflies } from './critters/bugs.js';
@@ -83,9 +83,9 @@ const breathe = () => (globalThis.scheduler && scheduler.yield ? scheduler.yield
 // if it runs badly on first load we fall back to Low (see the frame-rate check in frame()). High's sun shadow is
 // 4096 (about 5 ms of GPU cheaper than 8192 in the spruce); Ultra keeps 8192.
 const QUALITY = [
-  { name: 'Low', dpr: 0.75, msaa: 2, shadow: 2048, shadowR: 1.5, grass: 0.3, grassFar: 100, refl: 0.35, ao: null },
-  { name: 'High', dpr: 1.0, msaa: 4, shadow: 4096, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 } },
-  { name: 'Ultra', dpr: 1.5, msaa: 4, shadow: 8192, shadowR: 3, grass: 1.0, grassFar: 200, refl: 1.0, ao: { scale: 1.0, samples: 24 } },
+  { name: 'Low', dpr: 0.75, msaa: 2, shadow: 2048, shadowR: 1.5, grass: 0.3, grassFar: 100, refl: 0.35, ao: null, waveDist: 16, ssr: { steps: 12, dist: 18 }, causticEvery: 2 },
+  { name: 'High', dpr: 1.0, msaa: 4, shadow: 4096, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 }, waveDist: 30, ssr: { steps: 28, dist: 45 }, causticEvery: 1 },
+  { name: 'Ultra', dpr: 1.5, msaa: 4, shadow: 8192, shadowR: 3, grass: 1.0, grassFar: 200, refl: 1.0, ao: { scale: 1.0, samples: 24 }, waveDist: 45, ssr: { steps: 44, dist: 75 }, causticEvery: 1 },
 ];
 
 // a quality preset the player picked by hand is remembered, and then the first-run frame-rate check leaves it alone
@@ -337,10 +337,14 @@ async function boot() {
   app.falls = new Waterfall(app.water, rockData);
   overlay.add(app.falls.mesh);
   app.lake = new Lake(overlay, app.water.uniforms);
-  app.parts = new Particles(5000, false, true); app.parts.water = app.water;
+  app.parts = new Particles(5000, false, true, { shadow: true, softDepth: true }); app.parts.water = app.water;
+  app.parts.bindWaterUniforms(app.water.uniforms);
+  app.streaks = new DropletStreaks(750); app.streaks.water = app.water; app.streaks.setRocks(rockData);
+  app.streaks.bindWaterUniforms(app.water.uniforms);
   app.sparks = new Particles(2500, true, false);
-  overlay.add(app.parts.points, app.sparks.points);
+  overlay.add(app.parts.points, app.streaks.mesh, app.sparks.points);
   // silt stirred off the creek bed lives in the main scene so the water refracts and tints it
+  // (opaque pass renders into rtScene, so do not sample rtScene.depthTexture or shadow depth here)
   app.silt = new Particles(600, false, true);
   scene.add(app.silt.points);
   app.leaves = new Leaves(scene, app.water);
@@ -452,6 +456,7 @@ async function boot() {
     app.sky.setShadowQuality(app.quality.shadow, app.quality.shadowR);
     U.uShadowSize.value = app.quality.shadow;
     app.water.reflScale = app.quality.refl;
+    app.water.setQuality(app.quality);
     const ao = app.quality.ao;
     app.pipeline.ao.on = !!ao;
     if (ao) Object.assign(app.pipeline.ao, ao);
@@ -539,35 +544,76 @@ async function boot() {
   const acc = { mist: 0, fly: 0, rain: 0, leaf: 0, midge: 0 };
   function ambientFx(dt) {
     const f = c.smoothTarget;
-    // waterfall: churning white water and spray where the chutes punch into the pool, drops tearing
-    // off the edges of the jets, and mist drifting downstream
+    // waterfall: churning aerated mist, velocity-stretched ballistic spray & rock-deflected droplets,
+    // and drifting valley-breeze mist plumes
     const wfz = WF_Z + WF_LEN + 0.25, wfx = streamCenter(wfz);
     if (Math.hypot(f.x - wfx, f.z - wfz) < 110 && app.falls.chutes.length) {
       const fp = acc.fp || (acc.fp = {});
       const W = app.falls.totalW;
-      acc.mist += dt * (18 + W * 14);
+      const qScale = app.quality === QUALITY[0] ? 0.65 : (app.quality === QUALITY[2] ? 1.15 : 1.0);
+      const seasonE = U.uSeason.value < 1 ? (1.06 - 0.10 * U.uSeason.value) : (0.96 - 0.18 * U.uSnow.value);
+      const mistTint = U.uSnow.value > 0.2 ? [0.90, 0.95, 1.0] : [0.94, 0.97, 0.99];
+      acc.mist += dt * (18 + W * 13) * qScale * seasonE;
       while (acc.mist > 1) {
         acc.mist -= 1;
         app.falls.footPoint(fp);
-        // boiling white churn right at the impact
-        app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.25, y: fp.y + 0.02, z: fp.z + Math.random() * 0.35, vx: (Math.random() - 0.5) * 0.5, vy: 0.25 + Math.random() * 0.5, vz: 0.15 + Math.random() * 0.5, life: 0.7 + Math.random() * 0.5, size: 0.14, size1: 0.45, color: [0.95, 0.97, 1, 0.14], gravity: 0.8, drag: 1.6, shape: 3 });
-        // spray thrown up and out
+        // boiling aerated churn right at the plunge impact (depth-softened & shadowed)
+        app.parts.spawn({
+          x: fp.x + (Math.random() - 0.5) * 0.3, y: fp.y + 0.04, z: fp.z + Math.random() * 0.42,
+          vx: (Math.random() - 0.5) * 0.6, vy: 0.35 + Math.random() * 0.55, vz: 0.25 + Math.random() * 0.65,
+          life: 0.75 + Math.random() * 0.5, size: 0.22, size1: 0.68,
+          color: [...mistTint, 0.11], gravity: 0.65, drag: 1.5, shape: 3, fadeIn: 0.14, wind: 0.2,
+        });
+        // velocity-stretched ballistic spray erupting from the plunge foot
         for (let k = 0; k < 2; k++) {
           app.falls.footPoint(fp);
-          app.parts.spawn({ x: fp.x, y: fp.y + 0.04, z: fp.z - 0.05 + Math.random() * 0.4, vx: (Math.random() - 0.5) * 1.4, vy: 1.0 + Math.random() * 2.0, vz: 0.1 + Math.random() * 1.6, life: 1.1, size: 0.016 + Math.random() * 0.016, color: [0.9, 0.96, 1, 0.8], drag: 0.35, shape: 4, water: 'die' });
+          app.streaks.spawn({
+            x: fp.x + (Math.random() - 0.5) * 0.16, y: fp.y + 0.05, z: fp.z - 0.05 + Math.random() * 0.38,
+            vx: (Math.random() - 0.5) * 1.5, vy: 1.2 + Math.random() * 2.2, vz: 0.25 + Math.random() * 1.7,
+            life: 0.95 + Math.random() * 0.35, radius: 0.011 + Math.random() * 0.012, stretch: 0.028,
+            color: [0.92, 0.97, 1.0, 0.78], drag: 0.28, ripple: true,
+          });
         }
-        // mist rolling downstream off the pool
-        if (Math.random() < 0.35) {
+        // lively bouncing spray fans off mid-drop & foot boulders struck by falling jets
+        if (Math.random() < 0.75) {
+          const h = app.falls.hitPoint(fp);
+          if (h) {
+            app.streaks.spawn({
+              x: h.x, y: h.y, z: h.z, vx: h.vx, vy: h.vy, vz: h.vz,
+              life: 0.85, radius: 0.012 + Math.random() * 0.011, stretch: 0.026,
+              color: [0.94, 0.98, 1.0, 0.82], drag: 0.26, ripple: true,
+            });
+            if (Math.random() < 0.38) {
+              app.parts.spawn({
+                x: h.x, y: h.y + 0.06, z: h.z + 0.08,
+                vx: h.vx * 0.25, vy: 0.25 + Math.random() * 0.35, vz: 0.2 + Math.random() * 0.45,
+                life: 1.1 + Math.random() * 0.5, size: 0.22, size1: 0.72,
+                color: [...mistTint, 0.075], gravity: 0.15, drag: 1.4, shape: 3, fadeIn: 0.2, wind: 0.3,
+              });
+            }
+          }
+        }
+        // drifting valley-breeze mist plumes catching backlit sun across the plunge pool
+        if (Math.random() < 0.55) {
           app.falls.footPoint(fp);
-          app.parts.spawn({ x: fp.x + (Math.random() - 0.5) * 0.6, y: fp.y + 0.15 + Math.random() * 0.3, z: fp.z + 0.3 + Math.random() * 0.6, vx: (Math.random() - 0.5) * 0.25, vy: 0.12 + Math.random() * 0.2, vz: 0.35 + Math.random() * 0.4, life: 3.5, size: 0.5, size1: 1.8, color: [0.92, 0.96, 1, 0.026], gravity: -0.02, drag: 0.6, shape: 3 });
+          app.parts.spawn({
+            x: fp.x + (Math.random() - 0.5) * 0.9, y: fp.y + 0.22 + Math.random() * 0.48, z: fp.z + 0.3 + Math.random() * 0.85,
+            vx: (Math.random() - 0.5) * 0.34, vy: 0.18 + Math.random() * 0.26, vz: 0.4 + Math.random() * 0.52,
+            life: 3.6 + Math.random() * 1.5, size: 0.65, size1: 2.35,
+            color: [...mistTint, 0.044], gravity: -0.03, drag: 0.52, shape: 3, fadeIn: 0.6, wander: 0.24, wind: 0.48,
+          });
         }
-        // drops tearing off the sides of the jets
-        if (Math.random() < 0.6) {
+        // drops tearing off the sides of the falling jets
+        if (Math.random() < 0.65) {
           const d = app.falls.edgeDrop(fp);
-          if (d) app.parts.spawn({ x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, life: 0.9, size: 0.014 + Math.random() * 0.014, color: [0.88, 0.95, 1, 0.85], drag: 0.15, shape: 4, water: 'ripple' });
+          if (d) app.streaks.spawn({
+            x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz,
+            life: 0.85, radius: 0.011 + Math.random() * 0.010, stretch: 0.024,
+            color: [0.90, 0.96, 1.0, 0.84], drag: 0.15, ripple: true,
+          });
         }
       }
-      if (Math.random() < dt * 22) { app.falls.footPoint(fp); app.water.disturb(fp.x, fp.z + Math.random() * 0.5, 0.3, 0.025 + fp.w * 0.012); }
+      if (Math.random() < dt * 18 * seasonE) { app.falls.footPoint(fp); app.water.disturb(fp.x, fp.z + Math.random() * 0.55, 0.32, 0.022 + fp.w * 0.01); }
     }
     // fireflies at night, midges by day near water
     const night = U.uNight.value;
@@ -635,7 +681,7 @@ async function boot() {
   const onThunder = () => { flash = 1; ui.flash(0.8); };
   const audioState = { camPos: camera.position, right, focus: c.smoothTarget, zoom: 0, wind: 0, gust: 0, rain: 0, night: 0, season: 0, turb: 0, onThunder };
   const sunUv = { x: 0, y: 0, vis: 0 };
-  const renderHooks = { sunUv };
+  const renderHooks = { sunUv, beforeOverlay: () => app.water.bindShadow(app.sky.sun) };
   function frame(now) {
     requestAnimationFrame(frame);
     const wall = Math.max((now - last) / 1000, 0);
@@ -685,7 +731,8 @@ async function boot() {
       ui.setClock(app.sky.time, U.uSeason.value);
 
       app.interact.update(dt);
-      app.water.update(dt);
+      app.water.update(dt, c.smoothTarget, app.rocks.bodies);
+      app.falls.update();
       app.rocks.update(dt);
       camera.getWorldDirection(camFwd);
       app.veg.update(dt, camera.position, camFwd);
@@ -712,6 +759,7 @@ async function boot() {
       const sl = U.uSunIntensity.value * 0.18 + 0.05;
       light.set(U.uSkyAmb.value.r * 1.4 + sl * U.uSunColor.value.r, U.uSkyAmb.value.g * 1.4 + sl * U.uSunColor.value.g, U.uSkyAmb.value.b * 1.4 + sl * U.uSunColor.value.b);
       app.parts.update(dt, camera, app.height);
+      app.streaks.update(dt);
       app.silt.uniforms.uLight.value.copy(light);
       app.silt.update(dt, camera, app.height);
       app.sparks.update(dt, camera, app.height);

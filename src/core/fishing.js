@@ -456,7 +456,8 @@ export class Fishing {
     const dx = fly.x - g.x, dz = fly.z - g.z, D = Math.hypot(dx, dz);
     if (D > this.lineLen) { fly.x = g.x + dx / D * this.lineLen; fly.z = g.z + dz / D * this.lineLen; this.drag = Math.min(1, this.drag + dt * 2); }
     else this.drag = Math.max(0, this.drag - dt);
-    fly.y = dry ? wl + 0.012 + Math.sin(now * 5) * 0.004 : wl - 0.28;
+    const ride = a.water.surfaceOffset(fly.x, fly.z);   // over the pillows and troughs
+    fly.y = dry ? wl + ride + 0.012 + Math.sin(now * 5) * 0.004 : wl - 0.28;
     this.driftText = this.drag > 0.3 ? (a.controls.touch ? 'It’s dragging: tap to mend the line' : 'It’s dragging: click to mend the line') : dry ? 'Let it drift… watch the fly' : 'Let it drift… watch the indicator';
     if (!wet(fly.x, fly.z, 0.03) || this.t > 22) { this.end(this.t > 22 ? 'Nothing this drift. Cast again' : 'The fly caught on the bank. Cast again'); return; }
     if (!this.fish) {
@@ -626,7 +627,7 @@ export class Fishing {
     this.flyM.position.set(fly.x, fly.y, fly.z);
     if (this.indM.visible) {
       // the strike indicator rides the surface over the nymph and dips when a fish takes it
-      this.indM.position.set(fly.x, level(fly.x, fly.z) + 0.03 - (this.state === 'take' ? 0.07 : 0) + Math.sin(this.now() * 4) * 0.005, fly.z);
+      this.indM.position.set(fly.x, level(fly.x, fly.z) + this.app.water.surfaceOffset(fly.x, fly.z) + 0.03 - (this.state === 'take' ? 0.07 : 0) + Math.sin(this.now() * 4) * 0.005, fly.z);
     }
   }
 

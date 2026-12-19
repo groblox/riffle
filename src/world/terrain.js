@@ -355,10 +355,8 @@ function makeTerrainMaterial(far = false) {
         vec3 nW = normalize(vWorldNormal - vec3(tGrad.x, 0.0, tGrad.y));
         normal = normalize(mat3(viewMatrix) * nW);
         normal = bumpNormal(-vViewPosition, normal, tBump, ${far ? '0.03 * (1.0 - smoothstep(150.0, 400.0, length(vViewPosition)))' : '0.03'});`,
-      aomap_fragment: `reflectedLight.indirectDiffuse *= 1.0 - tOcc * 0.75; reflectedLight.directDiffuse *= 1.0 - tOcc * 0.3;`,
-      emissivemap_fragment: `$
-        float cst = caustics(vWorldPos);
-        totalEmissiveRadiance += tAlbedo * uSunColor * cst * uSunIntensity * 0.22;`,
+      // (the caustics scale the direct light after the sun's shadow has been taken: none shows in a shaded stretch)
+      aomap_fragment: `reflectedLight.indirectDiffuse *= 1.0 - tOcc * 0.75; reflectedLight.directDiffuse *= (1.0 - tOcc * 0.3) * (1.0 + caustics(vWorldPos));`,
     },
   }, far ? 'terrain-far' : 'terrain-near');
   return mat;

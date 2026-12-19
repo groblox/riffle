@@ -115,8 +115,14 @@ export function lateral(x, z) {
   return (x - streamCenter(z)) / Math.sqrt(1 + s * s);
 }
 
-// Flow velocity at a point (m/s) in xz. Fast in the middle, slow at edges.
+// the creek's solved current (hydro.js registers itself), rocks' wakes and eddies included
+let flowSampler = null;
+export function setFlowSampler(fn) { flowSampler = fn; }
+
+// Flow velocity at a point (m/s) in xz: the solved current where there is one, else fast in the middle and slow at
+// the edges.
 export function flowAt(x, z, out = { x: 0, z: 0 }) {
+  if (flowSampler && flowSampler(x, z, out)) return out;
   const s = streamSlope(z); const inv = 1 / Math.sqrt(1 + s * s);
   const u = Math.abs(lateral(x, z)) / streamHalfW(z);
   const sp = streamSpeed(z) * Math.max(0, 1 - u * u) * 1.15;
