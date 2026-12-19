@@ -111,11 +111,12 @@ The panel in the lower right sets the time of day, weather (clear, cloudy, rain)
 
 ## What's in it
 
-**The creek.** The water surface runs on a GPU ripple and foam simulation, carried along by a flow field built from potential flow around every rock that breaks the surface. Foam streams off the boulders, ripples drift with the current, and stones you set in the creek pick up their own wakes. The shading has:
+**The creek.** The water runs on a shallow-water simulation over the real bed and boulders. It piles up against the upstream face of a stone, draws down behind it and sheds swirls, and leaves and flies follow that current. Set a stone in the creek, or lift one out, and the flow changes around it. The shading has:
 
-- planar reflections
+- planar reflections, with screen-space ones where the sloping creek leaves the mirror behind
+- lacy whitewater drawn out along the current
 - refraction with emerald depth absorption
-- caustics on the streambed
+- caustics on the streambed, worked out from the moving surface and absent in shade
 - sun glints that respect shadows
 - wind cat's-paws on the surface
 

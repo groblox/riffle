@@ -1,18 +1,16 @@
-// Stream water: ribbon mesh following the channel, a GPU ripple + foam simulation advected
-// by a precomputed flow field (potential flow around rocks), planar reflections,
-// depth-aware refraction / absorption, sun glints with shadows, flow-mapped detail and waterfall.
+// Stream water: a ribbon mesh following the channel, lifted and dropped by the shallow-water solver (hydro.js), with
+// planar reflections backed by screen-space ones, depth-aware refraction / absorption, sun glints with shadows,
+// flow-mapped detail, stretched foam lace and the waterfall's plunge.
 import * as THREE from 'three';
 import {
-  PZ0, PZ1, WF_Z, WF_LEN, WF_DROP, streamCenter, streamHalfW, streamSlope, waterLevel, streamSpeed, groundAt, streamTurb, profileGLSL, waterExt,
+  WF_Z, WF_LEN, streamCenter, streamSlope, waterLevel, profileGLSL, waterExt,
 } from './shape.js';
 import { U, fogGLSL } from '../core/env.js';
 import { sharedTextures } from '../gfx/textures.js';
-import { rockWaterRadius } from './rocks.js';
+import { Hydro, SIM } from './hydro.js';
 import { clamp, smoothstep } from '../noise.js';
 
-export const SIM = { latMin: -14, latMax: 14, z0: -150, z1: 150, W: 256, H: 2752 };
-SIM.dLat = SIM.latMax - SIM.latMin; SIM.dZ = SIM.z1 - SIM.z0;
-SIM.cell = SIM.dLat / SIM.W;
+export { SIM };
 
 // The shared ripple normal map wraps cleanly across (u) but not along (v): its noise octaves are stretched 4:6, 9:12,
 // 18:24 and 40:48 against one shared period, so every tile ends in a faint straight seam that shows across the creek
@@ -46,61 +44,10 @@ const REFL_SMALL = 0.3;
 // how far the mirror looks: past this the far mountains are mostly haze, and the sky (drawn at the far plane) shows
 const REFL_FAR = 3000;
 
-const fsVert = /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
-
-const simFrag = /* glsl */`
-uniform sampler2D tState;
-uniform sampler2D tFlow;
-uniform vec2 uTexel;
-uniform float uDt;
-uniform vec2 uDomain;
-uniform vec2 uOrigin;
-uniform vec4 uDrops[24];
-uniform int uDropCount;
-uniform float uRain;
-uniform float uSeed;
-uniform float uC2;
-uniform float uTime;
-varying vec2 vUv;
-float hash(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-void main(){
-  vec4 fl = texture2D(tFlow, vUv);
-  vec2 vel = fl.rg;
-  vec2 back = vUv - vel * uDt / uDomain;
-  vec4 c = texture2D(tState, back);
-  vec4 l = texture2D(tState, back - vec2(uTexel.x, 0.0));
-  vec4 r = texture2D(tState, back + vec2(uTexel.x, 0.0));
-  vec4 d = texture2D(tState, back - vec2(0.0, uTexel.y));
-  vec4 u = texture2D(tState, back + vec2(0.0, uTexel.y));
-  float h = c.r, hp = c.g;
-  float lap = l.r + r.r + d.r + u.r - 4.0 * h;
-  float hn = h + (h - hp) * 0.992 + uC2 * lap;
-  hn *= 0.9985;
-  float mask = fl.b;
-  hn *= 1.0 - mask;
-  // foam: advected, diffused slightly, sourced by obstacles/turbulence, decays
-  float f = mix(c.b, (l.b + r.b + d.b + u.b) * 0.25, 0.06);
-  float flick = hash(floor(vUv / uTexel * 0.5) + floor(uTime * 6.0));
-  f += fl.a * uDt * (0.5 + 1.2 * flick);
-  f *= exp(-uDt * (0.5 + 1.4 * smoothstep(0.7, 0.05, length(vel))));
-  f *= 1.0 - mask * 0.5;
-  vec2 pm = uOrigin + vUv * uDomain;
-  for (int i = 0; i < 24; i++) {
-    if (i >= uDropCount) break;
-    vec4 dr = uDrops[i];
-    float dist = length(pm - dr.xy);
-    if (dist < dr.z) {
-      float k = cos(dist / dr.z * 1.5707963);
-      hn -= dr.w * k * k;
-      f += abs(dr.w) * k * 4.0 * step(0.0, dr.w);
-    }
-  }
-  if (uRain > 0.0) {
-    float rr = hash(floor(vUv / uTexel) + uSeed * 17.0);
-    if (rr > 1.0 - uRain * 0.0009) hn -= 0.03;
-  }
-  gl_FragColor = vec4(clamp(hn, -1.0, 1.0), h, clamp(f, 0.0, 3.0), 1.0);
-}`;
+const simConsts = /* glsl */`
+const vec2 SIM_ORIGIN = vec2(${SIM.latMin.toFixed(1)}, ${SIM.z0.toFixed(1)});
+const vec2 SIM_DOMAIN = vec2(${SIM.dLat.toFixed(1)}, ${SIM.dZ.toFixed(1)});
+`;
 
 const waterVert = /* glsl */`
 attribute vec2 aSim;
@@ -111,14 +58,29 @@ varying vec3 vWorldPos;
 varying vec2 vSim;
 varying float vSteep;
 varying vec3 vGeoN;
+varying float vBaseY;
 uniform float uTime;
+uniform sampler2D tHgt;
+uniform vec2 uSimTexel;
+uniform float uWaveDist;
+${simConsts}
 void main(){
-  vec3 p = position;
   vSteep = aSteep;
   vFall = aFall;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vBaseY = w.y;
   // waterfall sheet shimmer
-  p.y += sin(uTime * 13.0 + p.x * 3.0 + p.y * 5.0) * 0.015 * aSteep;
-  vec4 w = modelMatrix * vec4(p, 1.0);
+  w.y += sin(uTime * 13.0 + w.x * 3.0 + w.y * 5.0) * 0.015 * aSteep;
+  // the solved surface: pillows against the stones, troughs behind them, wakes (near the eye, where the mesh is fine
+  // enough to carry them)
+  vec2 suv = (aSim - SIM_ORIGIN) / SIM_DOMAIN;
+  float near = 1.0 - smoothstep(uWaveDist * 0.7, uWaveDist, distance(cameraPosition.xz, w.xz));
+  if (near > 0.0 && suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0) {
+    vec2 o = uSimTexel * 0.7;
+    float e = textureLod(tHgt, suv + o, 0.0).r + textureLod(tHgt, suv - o, 0.0).r
+            + textureLod(tHgt, suv + vec2(o.x, -o.y), 0.0).r + textureLod(tHgt, suv - vec2(o.x, -o.y), 0.0).r;
+    w.y += e * 0.25 * 1.1 * near * (1.0 - aSteep);
+  }
   vWorldPos = w.xyz;
   vSim = aSim;
   vGeoN = normalize(normal);
@@ -126,7 +88,9 @@ void main(){
 }`;
 
 const waterFrag = /* glsl */`
-uniform sampler2D tSim;
+uniform sampler2D tHgt;
+uniform sampler2D tVel;
+uniform sampler2D tBed;
 uniform sampler2D tFlow;
 uniform sampler2D tDetail;
 uniform sampler2D tScene;
@@ -140,6 +104,9 @@ uniform float uReflY;
 uniform float uReflOn;
 uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
+uniform mat4 uProj;
+uniform int uSsrSteps;
+uniform float uSsrDist;
 uniform vec2 uResolution;
 uniform vec2 uSimTexel;
 uniform float uTime;
@@ -164,9 +131,9 @@ varying vec2 vSim;
 varying float vSteep;
 varying float vFall;
 varying vec3 vGeoN;
+varying float vBaseY;
 
-const vec2 SIM_ORIGIN = vec2(${SIM.latMin.toFixed(1)}, ${SIM.z0.toFixed(1)});
-const vec2 SIM_DOMAIN = vec2(${SIM.dLat.toFixed(1)}, ${SIM.dZ.toFixed(1)});
+${simConsts}
 const float CELL = ${SIM.cell.toFixed(5)};
 const float WFZ = ${WF_Z.toFixed(3)};
 const float WFLEN = ${WF_LEN.toFixed(3)};
@@ -184,24 +151,74 @@ vec3 skyCol(vec3 R){
   return c;
 }
 vec2 dn(vec2 p){ return texture2D(tDetail, p).rg * 2.0 - 1.0; }
+// signed distance to the nearest emergent boulder (the float field is fetched and blended by hand)
+float rockDist(vec2 uv){
+  vec2 p = clamp(uv, 0.0, 1.0) * vec2(${SIM.W.toFixed(1)}, ${SIM.H.toFixed(1)}) - 0.5;
+  ivec2 i = clamp(ivec2(floor(p)), ivec2(0), ivec2(${SIM.W - 2}, ${SIM.H - 2}));
+  vec2 f = clamp(p - vec2(i), 0.0, 1.0);
+  float a = texelFetch(tBed, i, 0).b, b = texelFetch(tBed, i + ivec2(1, 0), 0).b;
+  float c = texelFetch(tBed, i + ivec2(0, 1), 0).b, d = texelFetch(tBed, i + ivec2(1, 1), 0).b;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+// ---- screen-space reflection, where the single mirror plane can't serve ----
+// (march the reflected ray through the opaque scene's depth; steps lengthen with distance)
+float eyeDepth(float d){ return uProj[3][2] / (d * 2.0 - 1.0 + uProj[2][2]); }
+vec2 toUv(vec3 p){ vec4 c = uProj * vec4(p, 1.0); return c.xy / c.w * 0.5 + 0.5; }
+float onScreen(vec2 uv){
+  vec2 e = smoothstep(vec2(0.0), vec2(0.07, 0.1), uv) * smoothstep(vec2(0.0), vec2(0.07, 0.1), 1.0 - uv);
+  return e.x * e.y;
+}
+vec4 ssr(vec3 o, vec3 d, float jitter){
+  float tPrev = 0.02;
+  for (int i = 1; i <= 48; i++) {
+    if (i > uSsrSteps) break;
+    float s = (float(i) - jitter) / float(uSsrSteps);
+    float t = 0.03 + uSsrDist * s * s;
+    vec3 p = o + d * t;
+    if (p.z > -0.2) break;
+    vec2 uv = toUv(p);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) break;
+    float z = textureLod(tDepth, uv, 0.0).r;
+    if (z < 1.0) {
+      float diff = -p.z - eyeDepth(z);
+      // behind the surface, but not so far behind that the ray simply passed by something in front
+      if (diff > 0.02 && diff < 0.35 + (t - tPrev) * 1.3) {
+        float lo = tPrev, hi = t;
+        for (int k = 0; k < 5; k++) {
+          float mid = 0.5 * (lo + hi);
+          vec3 q = o + d * mid;
+          if (-q.z > eyeDepth(textureLod(tDepth, toUv(q), 0.0).r)) hi = mid; else lo = mid;
+        }
+        vec2 hit = toUv(o + d * hi);
+        return vec4(textureLod(tScene, hit, 0.0).rgb, onScreen(hit));
+      }
+    }
+    tPrev = t;
+  }
+  return vec4(0.0);
+}
 
 void main(){
   vec3 wp = vWorldPos;
   vec2 simUv = (vSim - SIM_ORIGIN) / SIM_DOMAIN;
   float inSim = step(0.0, simUv.x) * step(simUv.x, 1.0) * step(0.0, simUv.y) * step(simUv.y, 1.0);
-  vec4 st = texture2D(tSim, simUv) * inSim;
-  float hl = texture2D(tSim, simUv - vec2(uSimTexel.x, 0.0)).r;
-  float hr = texture2D(tSim, simUv + vec2(uSimTexel.x, 0.0)).r;
-  float hd = texture2D(tSim, simUv - vec2(0.0, uSimTexel.y)).r;
-  float hu = texture2D(tSim, simUv + vec2(0.0, uSimTexel.y)).r;
+  vec4 sv = texture2D(tVel, simUv) * inSim;   // vl, vz, vorticity, foam
+  float hl = texture2D(tHgt, simUv - vec2(uSimTexel.x, 0.0)).r;
+  float hr = texture2D(tHgt, simUv + vec2(uSimTexel.x, 0.0)).r;
+  float hd = texture2D(tHgt, simUv - vec2(0.0, uSimTexel.y)).r;
+  float hu = texture2D(tHgt, simUv + vec2(0.0, uSimTexel.y)).r;
   vec2 grad = vec2(hr - hl, hu - hd) / (2.0 * CELL) * inSim;
+  grad /= 1.0 + length(grad) * 0.6;
 
   vec4 pa = profileA(wp.z);
   vec4 pb = profileB(wp.z);
   float u = abs(vSim.x) / max(pa.z, 0.1);
   vec4 fl = texture2D(tFlow, simUv);
-  vec2 vel = mix(vec2(0.0, pa.w * max(0.0, 1.0 - u * u)), fl.rg, inSim);
+  // the solved current, steadied a little toward the stream's own profile so the flow-mapped detail doesn't twitch
+  vec2 vel = mix(vec2(0.0, pa.w * max(0.0, 1.0 - u * u)), mix(fl.rg, sv.rg, 0.75), inSim);
   float speed = length(vel);
+  // (channel axes -> world xz)
+  vec2 velW = vec2(vel.y * pb.x + vel.x, vel.y - vel.x * pb.x) / sqrt(1.0 + pb.x * pb.x);
   float turb = pb.z;
 
   // ---- screen-space scene info ----
@@ -217,7 +234,7 @@ void main(){
   float T = 1.4;
   float ph0 = fract(uTime / T), ph1 = fract(uTime / T + 0.5);
   float wgt = abs(ph0 - 0.5) * 2.0;
-  vec2 fv = vec2(vel.x, vel.y);
+  vec2 fv = velW;
   vec2 o0 = fv * ph0 * T, o1 = fv * ph1 * T;
   vec2 q = wp.xz;
   vec2 n0 = dn((q - o0) * 0.32) * 0.6 + dn((q - o0) * 0.83 + 0.21) * 0.4;
@@ -256,7 +273,7 @@ void main(){
   vec2 rd = (q - footP) / max(poolD, 0.01);
   float ring = sin(poolD * 6.5 - uTime * 5.0 + dn(q * 0.25).x * 2.0) * exp(-poolD / 4.5) * poolAg;
   vec2 pert = dnm * amp + gl * (0.05 + speed * 0.06 + poolAg * 0.05) * (1.0 - brink * 0.8) + wr * (gust * 0.22 + 0.05) * calm
-            + sw * (0.1 + poolAg * 0.12) * calm + rd * ring * 0.09 - grad * 0.85;
+            + sw * (0.1 + poolAg * 0.12) * calm + rd * ring * 0.09 - grad;
   // brink: smooth stream-wise corrugations as the water accelerates over the sill
   vec2 bn = dn(vec2(vSim.x * 0.9, (wp.z - uTime * 1.6) * 0.22));
   pert += vec2(bn.x * 0.22, bn.y * 0.04) * brink;
@@ -330,10 +347,27 @@ void main(){
   vec3 R = reflect(-V, N);
   R.y = abs(R.y);
   vec3 sky = skyCol(R);
-  float planeOk = (1.0 - smoothstep(0.25, 0.9, abs(wp.y - uReflY))) * uReflOn * (1.0 - vSteep) * (1.0 - curtain);
-  refl = mix(sky, refl, planeOk);
+  float planeOk = (1.0 - smoothstep(0.2, 0.7, abs(vBaseY - uReflY))) * uReflOn * (1.0 - vSteep) * (1.0 - curtain);
+  vec3 away = sky;
+  if (planeOk < 0.98 && uSsrSteps > 0 && vSteep < 0.9) {
+    // the mirror can't serve this stretch of the sloping creek: trace the ray on screen instead. A calmer normal than
+    // the glints use, or the hits turn to noise
+    vec3 Rs = reflect(-V, normalize(mix(Ng, N, 0.55)));
+    Rs.y = max(abs(Rs.y), 0.02);
+    vec3 vo = (viewMatrix * vec4(wp, 1.0)).xyz, vd = mat3(viewMatrix) * normalize(Rs);
+    // past the last hit, the sky as drawn (clouds and all) where that direction is on screen
+    vec4 far = uProj * vec4(vd, 0.0);
+    if (far.w > 0.0) {
+      vec2 fuv = far.xy / far.w * 0.5 + 0.5;
+      float k = onScreen(fuv);
+      if (k > 0.0) away = mix(away, textureLod(tScene, fuv, 0.0).rgb, k * step(1.0, textureLod(tDepth, fuv, 0.0).r));
+    }
+    vec4 hit = ssr(vo, vd, fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 0.9);
+    away = mix(away, hit.rgb, hit.a);
+  }
+  refl = mix(away, refl, planeOk);
   // haze distant reflections
-  refl = mix(refl, sky, (1.0 - smoothstep(0.0, 0.3, R.y)) * 0.25);
+  refl = mix(refl, sky, (1.0 - smoothstep(0.0, 0.3, R.y)) * 0.25 * planeOk);
 
   // micro-roughness dims the mirror a little where the surface is broken up
   F *= 1.0 - clamp(rough - 0.3, 0.0, 1.0) * 0.35;
@@ -358,16 +392,30 @@ void main(){
   col += vec3(0.1, 0.27, 0.22) * uSunColor * uSunIntensity * sss * sunVis * 0.06;
 
   // ---- foam ----
-  float foamAmt = (st.b + turb * 0.45 * (1.0 - u * u)) * (1.0 - brink * 0.9) + foot * 0.45;
+  float foamAmt = (sv.a * 1.15 + turb * 0.4 * (1.0 - u * u)) * (1.0 - brink * 0.9) + foot * 0.45;
   foamAmt += smoothstep(0.12, 0.0, vdepth) * smoothstep(0.4, 1.2, speed) * 0.6;
+  // collars round the stones, heaviest on the face the current strikes
+  float rd0 = inSim > 0.5 ? rockDist(simUv) : 2.0;
+  if (rd0 < 0.3) {
+    vec2 away0 = vec2(rockDist(simUv + vec2(uSimTexel.x * 2.0, 0.0)) - rockDist(simUv - vec2(uSimTexel.x * 2.0, 0.0)),
+                      rockDist(simUv + vec2(0.0, uSimTexel.y * 2.0)) - rockDist(simUv - vec2(0.0, uSimTexel.y * 2.0)));
+    float face = max(-dot(normalize(away0 + 1e-5), vel / max(speed, 0.05)), 0.0);
+    foamAmt += (1.0 - smoothstep(0.02, 0.1 + 0.2 * face, rd0)) * smoothstep(0.15, 1.2, speed) * (0.35 + face * 0.85);
+  }
   // rafts of foam drifting off the plunge pool
   foamAmt += poolAg * smoothstep(0.42, 0.75, texture2D(uNoise, q * 0.21 + vec2(0.0, -uTime * 0.09)).r + texture2D(uNoise, q * 0.6 - vec2(0.0, uTime * 0.2)).g * 0.25) * 0.75;
+  // whitewater lace: the edges between foam cells, smeared along the current into filaments, at two scales
   vec2 fo0 = (q - o0 * 1.05), fo1 = (q - o1 * 1.05);
-  float fp = mix(texture2D(tDetail, fo0 * 0.45).a, texture2D(tDetail, fo1 * 0.45 + 0.5).a, wgt);
-  float fp2 = mix(texture2D(tDetail, fo0 * 1.35 + 0.2).a, texture2D(tDetail, fo1 * 1.35 + 0.7).a, wgt);
-  float pat = fp * 0.6 + fp2 * 0.4;
-  float th = 1.0 - clamp(foamAmt, 0.0, 1.6) * 0.55;
-  float foam = smoothstep(th, th + 0.2, pat);
+  vec2 along = velW / max(length(velW), 1e-3) * (0.02 + min(speed, 2.2) * 0.055);
+  float laceBig = 0.0, laceFine = 0.0;
+  for (int k = 0; k < 3; k++) {
+    vec2 b = along * float(k);
+    laceBig += 1.0 - mix(texture2D(tDetail, (fo0 - b) * 0.47).a, texture2D(tDetail, (fo1 - b) * 0.47 + 0.5).a, wgt);
+    laceFine += 1.0 - mix(texture2D(tDetail, (fo0 - b * 0.5) * 1.45 + 0.2).a, texture2D(tDetail, (fo1 - b * 0.5) * 1.45 + 0.7).a, wgt);
+  }
+  float pat = laceBig * 0.2 + laceFine * 0.1333;
+  float th = 1.02 - clamp(foamAmt, 0.0, 1.7) * 0.34;
+  float foam = smoothstep(th, th + 0.16, pat);
   // waterfall aeration: white ropes that thicken as the jet falls, glassy gaps between
   float s1 = texture2D(uNoise, vec2(vSim.x * 0.85, wp.y * 0.16 + uTime * 1.5)).b;
   float s2 = texture2D(uNoise, vec2(vSim.x * 2.2 + 0.31, wp.y * 0.33 + uTime * 2.3)).g;
@@ -421,193 +469,46 @@ export class Water {
   constructor(renderer, rocks) {
     this.renderer = renderer;
     this.rocks = rocks;
-    this.drops = [];
-    this.time = 0;
-    this.simAcc = 0;
-    this.buildFlow();
-    this.buildSim();
+    const tex = sharedTextures();
+    this.detailTex = seamlessRipples(tex.waterNormal);
+    this.hydro = new Hydro(renderer, rocks, this.detailTex);
     this.buildMesh();
     this.buildReflection();
-    // after a lost GPU context three re-creates every buffer and texture, but the ripple/foam state comes back empty
+    // after a lost GPU context three re-creates every buffer and texture, but the solver's state comes back empty
     // and would take seconds to build up again (far longer at a low frame rate): re-seed it at once (TR-095)
     renderer.domElement.addEventListener('webglcontextrestored', () => this.onContextRestored());
   }
 
-  // ---------- flow field ----------
-  buildFlow() {
-    const FW = this.FW = 128, FH = this.FH = 1376;
-    this.flowHalf = new Uint16Array(FW * FH * 4);
-    this.flowTex = new THREE.DataTexture(this.flowHalf, FW, FH, THREE.RGBAFormat, THREE.HalfFloatType);
-    this.flowTex.magFilter = THREE.LinearFilter; this.flowTex.minFilter = THREE.LinearFilter;
-    this.flowTex.wrapS = this.flowTex.wrapT = THREE.ClampToEdgeWrapping;
-    // the undisturbed stream per cell (speed, dry mask, riffle foam) depends only on the terrain, which never changes:
-    // solved once here, so re-solving around a moved stone only has to add the obstacles back in
-    this.flowU0 = new Float32Array(FW * FH);
-    this.flowFoam0 = new Float32Array(FW * FH);
-    this.flowDry = new Uint8Array(FW * FH);
-    for (let j = 0; j < FH; j++) {
-      const z = SIM.z0 + (j + 0.5) / FH * SIM.dZ;
-      const hw = streamHalfW(z), spd0 = streamSpeed(z), wl = waterLevel(z), c = streamCenter(z), k = Math.sqrt(1 + streamSlope(z) ** 2);
-      const turb = streamTurb(z);
-      for (let i = 0; i < FW; i++) {
-        const lat = SIM.latMin + (i + 0.5) / FW * SIM.dLat;
-        const u = Math.abs(lat) / hw;
-        const depth = wl - groundAt(c + lat * k, z);
-        const U0 = spd0 * Math.max(0, 1 - u * u) * 1.15 * smoothstep(0.0, 0.25, depth);
-        let foam = turb * 0.55 * Math.max(0, 1 - u * u);
-        if (depth > 0 && depth < 0.16) foam += smoothstep(0.4, 1.2, U0) * 0.5;
-        const n = j * FW + i;
-        this.flowU0[n] = U0; this.flowFoam0[n] = foam; this.flowDry[n] = depth < 0.0 ? 1 : 0;
-      }
-    }
-    this.computeFlowRows(0, FH);
+  get flowTex() { return this.hydro.flowTex; }
+
+  // rocks have been moved between zA and zB: their footprints, distance field and the walls of the solver
+  refreshFlow(zA, zB) { this.hydro.refresh(zA, zB); }
+
+  // start linking the solver's shaders ahead of the first frame (they are in no scene the boot compiles)
+  compile() { return this.hydro.compile(); }
+
+  setQuality(q) {
+    this.uniforms.uWaveDist.value = q.waveDist;
+    this.uniforms.uSsrSteps.value = q.ssr.steps;
+    this.uniforms.uSsrDist.value = q.ssr.dist;
+    this.hydro.causticEvery = q.causticEvery;
   }
 
-  // re-solve the flow where rocks have been moved (an obstacle reaches ~12 m up and down stream)
-  refreshFlow(zA, zB) {
-    const j0 = Math.floor((Math.min(zA, zB) - 12 - SIM.z0) / SIM.dZ * this.FH);
-    const j1 = Math.ceil((Math.max(zA, zB) + 12 - SIM.z0) / SIM.dZ * this.FH);
-    this.computeFlowRows(clamp(j0, 0, this.FH), clamp(j1, 0, this.FH));
-  }
-
-  computeFlowRows(j0, j1) {
-    const FW = this.FW, FH = this.FH, out = this.flowHalf, toHalf = THREE.DataUtils.toHalfFloat;
-    // emergent / shallow rocks in the stream as obstacles, each with how far up and down stream it reaches: an
-    // emergent rock bends the flow out to 6 radii, a shallow one only foams the water within 0.8 m
-    const obs = [];
-    let reach = 0;
-    for (const rk of this.rocks) {
-      if (!rk.stream || rk.moving) continue;
-      const R = rockWaterRadius(rk);
-      const sub = R < 0 ? -R : 0;
-      const ro = R > 0 ? 6 * R : sub < 0.35 ? 0.8 : 0;
-      if (ro <= 0) continue;
-      const k = Math.sqrt(1 + streamSlope(rk.z) ** 2);
-      const lat = (rk.x - streamCenter(rk.z)) / k;
-      obs.push({ lat, z: rk.z, R, sub, ro });
-      reach = Math.max(reach, ro);
-    }
-    const buckets = new Map();
-    for (const o of obs) { const b = Math.floor(o.z / 4); if (!buckets.has(b)) buckets.set(b, []); buckets.get(b).push(o); }
-    const U0s = this.flowU0, foam0 = this.flowFoam0, dry = this.flowDry;
-    const near = [];
-    for (let j = j0; j < j1; j++) {
-      const z = SIM.z0 + (j + 0.5) / FH * SIM.dZ;
-      // only the obstacles whose reach covers this row: every rock the flow could feel, and nothing more
-      // (a fixed window of buckets used to cut big rocks' influence off along straight lines across the creek)
-      near.length = 0;
-      for (let b = Math.floor((z - reach) / 4); b <= Math.floor((z + reach) / 4); b++) {
-        const list = buckets.get(b);
-        if (list) for (const o of list) if (Math.abs(z - o.z) < o.ro) near.push(o);
-      }
-      for (let i = 0; i < FW; i++) {
-        const lat = SIM.latMin + (i + 0.5) / FW * SIM.dLat;
-        const n = j * FW + i;
-        const U0 = U0s[n];
-        let vz = U0, vl = 0, mask = dry[n], foam = foam0[n];
-        for (const o of near) {
-          const a = z - o.z, bb = lat - o.lat;
-          const r2 = a * a + bb * bb;
-          if (o.R > 0) {
-            const R = o.R, R2 = R * R;
-            if (r2 < R2) { mask = 1; vz = 0; vl = 0; continue; }
-            if (r2 > R2 * 36) continue;
-            const r4 = r2 * r2;
-            vz += U0 * (-R2 * (a * a - bb * bb) / r4);
-            vl += U0 * (-R2 * 2 * a * bb / r4);
-            const r = Math.sqrt(r2);
-            if (a > 0) {
-              const wake = Math.exp(-a / (5 * R)) * Math.exp(-((bb / (R * 1.1)) ** 2));
-              vz *= 1 - 0.65 * wake;
-              vl += Math.sin(a * 2.2 / R) * wake * U0 * 0.25; // eddies
-            }
-            foam += smoothstep(R + 0.45, R, r) * Math.min(U0, 2) * (a < 0 ? 1.6 : 0.9);
-          } else if (o.sub < 0.35) {
-            const R = 0.8; const r = Math.sqrt(r2);
-            foam += smoothstep(R, 0.2, r) * Math.min(U0, 2) * (0.35 - o.sub) * 1.5;
-          }
-        }
-        const o = n * 4;
-        out[o] = toHalf(vl); out[o + 1] = toHalf(vz); out[o + 2] = toHalf(mask); out[o + 3] = toHalf(foam);
-      }
-    }
-    this.flowTex.needsUpdate = true;
-  }
-
-  // ---------- simulation ----------
-  buildSim() {
-    const opt = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping };
-    this.simA = new THREE.WebGLRenderTarget(SIM.W, SIM.H, opt);
-    this.simB = new THREE.WebGLRenderTarget(SIM.W, SIM.H, opt);
-    const drops = Array.from({ length: 24 }, () => new THREE.Vector4());
-    this.simMat = new THREE.ShaderMaterial({
-      vertexShader: fsVert, fragmentShader: simFrag,
-      uniforms: {
-        tState: { value: null }, tFlow: { value: this.flowTex }, uTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
-        uDt: { value: 1 / 60 }, uDomain: { value: new THREE.Vector2(SIM.dLat, SIM.dZ) }, uOrigin: { value: new THREE.Vector2(SIM.latMin, SIM.z0) },
-        uDrops: { value: drops }, uDropCount: { value: 0 }, uRain: { value: 0 }, uSeed: { value: 0 },
-        uC2: { value: Math.pow(1.5 * (1 / 60) / SIM.cell, 2) }, uTime: U.uTime,
-      },
-      depthTest: false, depthWrite: false,
-    });
-    this.simScene = new THREE.Scene();
-    this.simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.simMat);
-    this.simQuad.frustumCulled = false;
-    this.simScene.add(this.simQuad);
-    this.simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    // clear
-    const r = this.renderer;
-    r.setRenderTarget(this.simA); r.setClearColor(0x000000, 0); r.clear();
-    r.setRenderTarget(this.simB); r.clear();
-    r.setRenderTarget(null);
-  }
-
-  // start linking the ripple simulation's shader ahead of the first frame (it is in no scene the boot compiles)
-  compile() { return this.renderer.compileAsync(this.simScene, this.simCam); }
-
-  stepSim(dt) {
-    const r = this.renderer;
-    const m = this.simMat.uniforms;
-    const n = Math.min(this.drops.length, 24);
-    for (let i = 0; i < n; i++) m.uDrops.value[i].copy(this.drops[i]);
-    m.uDropCount.value = n;
-    this.drops.splice(0, n);
-    m.tState.value = this.simA.texture;
-    m.uDt.value = dt;
-    m.uRain.value = U.uRain.value;
-    m.uSeed.value = Math.random() * 1000;
-    r.setRenderTarget(this.simB);
-    r.render(this.simScene, this.simCam);
-    const t = this.simA; this.simA = this.simB; this.simB = t;
-  }
-
-  // The GPU context came back (TR-095): three has re-created the sim targets, but empty, so the foam that builds up
-  // over seconds below the falls and through the riffles would be missing - for a long while at a low frame rate,
-  // where the sim only gets a few steps a frame. Clear both targets cleanly, re-upload the data textures and run the
-  // sim on by three seconds at once, so the white water is back in the first frame drawn.
+  // The GPU context came back (TR-095): three has re-created the solver's targets, but empty, so the wakes and the
+  // foam below the falls would be missing - for a long while at a low frame rate. Re-upload the data textures, start
+  // from the undisturbed stream and run on by three seconds at once.
   onContextRestored() {
-    const r = this.renderer;
-    this.flowTex.needsUpdate = true;
-    this.uniforms.tDetail.value.needsUpdate = true;
-    r.setRenderTarget(this.simA); r.setClearColor(0x000000, 0); r.clear();
-    r.setRenderTarget(this.simB); r.clear();
-    const pending = this.drops;
-    this.drops = [];
-    for (let i = 0; i < 180; i++) this.stepSim(1 / 60);
-    this.drops = pending;
-    r.setRenderTarget(null);
-    this.simAcc = 0;
-    this.uniforms.tSim.value = this.simA.texture;
+    this.detailTex.needsUpdate = true;
+    this.hydro.contextRestored();
+    this.bindState();
     this._reflFresh = false; // the mirror's target is empty too: draw it again before it is reused
   }
 
   // world-space disturbance. strength ~ metres of depression (0.02 small, 0.2 big splash)
-  disturb(x, z, radius = 0.4, strength = 0.06) {
-    const k = Math.sqrt(1 + streamSlope(z) ** 2);
-    const lat = (x - streamCenter(z)) / k;
-    if (this.drops.length > 60) return;
-    this.drops.push(new THREE.Vector4(lat, z, radius, strength));
-  }
+  disturb(x, z, radius = 0.4, strength = 0.06) { this.hydro.disturb(x, z, radius, strength); }
+
+  // how far the solved surface stands above the creek's level here (m)
+  surfaceOffset(x, z) { return this.hydro.height(x, z); }
 
   // ---------- mesh ----------
   buildMesh() {
@@ -620,11 +521,64 @@ export class Water {
       const nearFall = Math.abs(z - (WF_Z + 0.6)) < 2.5;
       z += nearFall ? 0.08 : (Math.abs(z) < 160 ? 0.4 : Math.abs(z) < 240 ? 1.2 : 3);
     }
-    const cols = 34;
-    const pos = [], sim = [], steep = [], nor = [];
-    const fall = [];
+    this.uniforms = {
+      tHgt: { value: null }, tVel: { value: null }, tBed: { value: this.hydro.bedTex }, tFlow: { value: this.flowTex }, tDetail: { value: this.detailTex },
+      uWaveDist: { value: 30 }, uProj: { value: new THREE.Matrix4() }, uSsrSteps: { value: 24 }, uSsrDist: { value: 40 },
+      tScene: { value: null }, tDepth: { value: null }, tRefl: { value: null },
+      tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
+      uReflMatrix: { value: new THREE.Matrix4() }, uReflY: { value: 0 }, uReflOn: { value: 1 },
+      uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+      uResolution: { value: new THREE.Vector2(1, 1) }, uSimTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
+      uTime: U.uTime, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity, uSkyAmb: U.uSkyAmb,
+      uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSnow: U.uSnow,
+      uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
+      uProfile: U.uProfile, tChuteCov: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
+      uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
+    };
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: waterVert, fragmentShader: waterFrag, uniforms: this.uniforms,
+      transparent: true, depthWrite: true, side: THREE.DoubleSide,
+    });
+    // the ribbon in 8 m pieces: a coarse sheet for the distance, and near the eye (inside the solver's grid) a fine
+    // one that can carry the solved surface; fine pieces are built the first time they are needed
+    this.mesh = new THREE.Group();
+    this.chunks = [];
+    this.fineStep = 0.12;
+    let from = 0;
+    for (let j = 1; j < zs.length; j++) {
+      if (j < zs.length - 1 && zs[j] - zs[from] < 8) continue;
+      const rows = zs.slice(from, j + 1);
+      from = j;
+      const z0 = rows[0], z1 = rows[rows.length - 1];
+      const chunk = { z0, z1, coarse: this.ribbon(rows, 34), fine: null, inSim: z0 >= SIM.z0 && z1 <= SIM.z1 };
+      this.chunks.push(chunk);
+      this.mesh.add(chunk.coarse);
+    }
+    // bounds of the ribbon in 8 m pieces, each with the span of water levels it holds, so the mirror can tell whether
+    // any water that would show it is on screen
+    this.creekBounds = [];
+    const pts = [];
+    for (let z0 = zs[0]; z0 < zs[zs.length - 1]; z0 += 8) {
+      pts.length = 0;
+      let lo = Infinity, hi = -Infinity;
+      for (let zz = z0; zz <= z0 + 8.001; zz += 1) {
+        const c = streamCenter(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2), ext = waterExt(zz) * k, wl = waterLevel(zz);
+        lo = Math.min(lo, wl); hi = Math.max(hi, wl);
+        pts.push(new THREE.Vector3(c - ext, wl, zz), new THREE.Vector3(c + ext, wl, zz));
+      }
+      const sphere = new THREE.Sphere().setFromPoints(pts);
+      sphere.radius += 0.6;
+      this.creekBounds.push({ sphere, lo, hi });
+    }
+  }
+
+  // one piece of the ribbon over the given rows, `cols` quads across, its origin at its own middle
+  ribbon(zs, cols) {
+    const pos = [], sim = [], steep = [], nor = [], fall = [];
     // the brink isn't a ruler line: shift the fall profile per lateral position
     const wob = (lat) => 0.14 * Math.sin(lat * 2.1 + 0.7) + 0.07 * Math.sin(lat * 4.7 + 1.9) + 0.03 * Math.sin(lat * 9.3);
+    const mz = (zs[0] + zs[zs.length - 1]) / 2, mx = streamCenter(mz), my = waterLevel(mz);
+    const n = new THREE.Vector3();
     for (const zz of zs) {
       const c = streamCenter(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2);
       const ext = waterExt(zz);
@@ -633,10 +587,9 @@ export class Water {
         const t = i / cols * 2 - 1;
         const lat = Math.sign(t) * Math.pow(Math.abs(t), 1.15) * ext;
         const ze = zz - wob(lat) * nearF;
-        const wl = waterLevel(ze);
         const dl = (waterLevel(ze + 0.05) - waterLevel(ze - 0.05)) / 0.1;
-        const n = new THREE.Vector3(0, 1, -dl).normalize();
-        pos.push(c + lat * k, wl, zz);
+        n.set(0, 1, -dl).normalize();
+        pos.push(c + lat * k - mx, waterLevel(ze) - my, zz - mz);
         sim.push(lat, zz);
         steep.push(smoothstep(0.35, 1.2, Math.abs(dl)));
         nor.push(n.x, n.y, n.z);
@@ -657,42 +610,32 @@ export class Water {
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     geo.setIndex(idx);
     geo.computeBoundingSphere();
-    const tex = sharedTextures();
-    this.uniforms = {
-      tSim: { value: this.simA.texture }, tFlow: { value: this.flowTex }, tDetail: { value: seamlessRipples(tex.waterNormal) },
-      tScene: { value: null }, tDepth: { value: null }, tRefl: { value: null },
-      tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
-      uReflMatrix: { value: new THREE.Matrix4() }, uReflY: { value: 0 }, uReflOn: { value: 1 },
-      uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
-      uResolution: { value: new THREE.Vector2(1, 1) }, uSimTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
-      uTime: U.uTime, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity, uSkyAmb: U.uSkyAmb,
-      uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSnow: U.uSnow,
-      uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
-      uProfile: U.uProfile, tChuteCov: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
-      uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
-    };
-    this.material = new THREE.ShaderMaterial({
-      vertexShader: waterVert, fragmentShader: waterFrag, uniforms: this.uniforms,
-      transparent: true, depthWrite: true, side: THREE.DoubleSide,
-    });
-    this.mesh = new THREE.Mesh(geo, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 1;
-    // bounds of the ribbon in 8 m pieces, each with the span of water levels it holds, so the mirror can tell whether
-    // any water that would show it is on screen
-    this.creekBounds = [];
-    const pts = [];
-    for (let z0 = zs[0]; z0 < zs[zs.length - 1]; z0 += 8) {
-      pts.length = 0;
-      let lo = Infinity, hi = -Infinity;
-      for (let zz = z0; zz <= z0 + 8.001; zz += 1) {
-        const c = streamCenter(zz), k = Math.sqrt(1 + streamSlope(zz) ** 2), ext = waterExt(zz) * k, wl = waterLevel(zz);
-        lo = Math.min(lo, wl); hi = Math.max(hi, wl);
-        pts.push(new THREE.Vector3(c - ext, wl, zz), new THREE.Vector3(c + ext, wl, zz));
+    geo.boundingSphere.radius += 0.3;
+    const mesh = new THREE.Mesh(geo, this.material);
+    mesh.position.set(mx, my, mz);
+    mesh.renderOrder = 1;
+    mesh.updateMatrixWorld();
+    return mesh;
+  }
+
+  // the fine pieces near the eye, the coarse ones beyond (the solved surface has faded out before the switch)
+  updateDetail(camera) {
+    const reach = this.uniforms.uWaveDist.value;
+    for (const ch of this.chunks) {
+      let fine = false;
+      if (ch.inSim) {
+        const s = ch.coarse.geometry.boundingSphere, p = ch.coarse.position;
+        fine = Math.hypot(camera.position.x - p.x - s.center.x, camera.position.z - p.z - s.center.z) - s.radius < reach;
       }
-      const sphere = new THREE.Sphere().setFromPoints(pts);
-      sphere.radius += 0.6;
-      this.creekBounds.push({ sphere, lo, hi });
+      if (fine && !ch.fine) {
+        const rows = [];
+        for (let z = ch.z0; z < ch.z1 - 0.03;) { rows.push(z); z += Math.abs(z - (WF_Z + 0.6)) < 2.5 ? 0.08 : this.fineStep; }
+        rows.push(ch.z1);
+        ch.fine = this.ribbon(rows, 150);
+        this.mesh.add(ch.fine);
+      }
+      ch.coarse.visible = !fine;
+      if (ch.fine) ch.fine.visible = fine;
     }
   }
 
@@ -855,13 +798,14 @@ export class Water {
     return true;
   }
 
-  update(dt) {
-    this.simAcc += dt;
-    const step = 1 / 60;
-    let n = 0;
-    while (this.simAcc >= step && n < 3) { this.stepSim(step); this.simAcc -= step; n++; }
-    if (this.simAcc > step * 3) this.simAcc = 0;
-    this.uniforms.tSim.value = this.simA.texture;
+  bindState() {
+    this.uniforms.tVel.value = this.hydro.stateA.textures[0];
+    this.uniforms.tHgt.value = this.hydro.stateA.textures[1];
+  }
+
+  update(dt, focus, bodies) {
+    this.hydro.update(dt, focus ? focus.z : 0, bodies);
+    this.bindState();
   }
 
   bindFrame(pipeline, camera, sunLight) {
@@ -870,6 +814,8 @@ export class Water {
     u.tDepth.value = pipeline.rtScene.depthTexture;
     u.tRefl.value = this.reflRT.texture;
     u.uInvProj.value.copy(camera.projectionMatrixInverse);
+    u.uProj.value.copy(camera.projectionMatrix);
+    this.updateDetail(camera);
     u.uCamWorld.value.copy(camera.matrixWorld);
     const sm = sunLight.shadow.map;
     if (sm && sm.depthTexture) {

@@ -510,6 +510,8 @@ export class Interaction {
     const a = this.app;
     rk.lifted = true;
     this.scareAll(rk.cx, rk.cz, 2.5);
+    // the creek closes over where it lay at once (the stone in hand pushes the water about by itself)
+    if (rk.stream) a.water.refreshFlow(rk.z, rk.z);
     for (const r of a.rocks.rocks) if (r.restOn === rk && !r.moving) { r.restOn = null; a.rocks.begin(r, 'fly'); }
   }
 

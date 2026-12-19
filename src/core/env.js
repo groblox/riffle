@@ -29,6 +29,8 @@ export const U = {
   uPushers: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, -1000, 0, 0)) },
   uCamPos: { value: new THREE.Vector3() },
   uContact: { value: null }, // ground occlusion around the feet of rocks (world xz map)
+  uCaustic: { value: null },  // the creek's caustic map (hydro.js), channel space
+  uCausticWin: { value: new THREE.Vector4() }, // its window: z start, 1/length, strength
   uLake: { value: new THREE.Vector4(LAKE.x, LAKE.z, LAKE.y, LAKE.r) }, // the tarn: centre xz, water level, radius
   uShadowSize: { value: 8192 },
   uFirePos: { value: new THREE.Vector4(0, -1000, 0, 0) }, // campfire world xyz + active intensity
@@ -58,6 +60,8 @@ uniform vec4 uPushers[8];
 uniform vec4 uLake;
 uniform float uShadowSize;
 uniform vec4 uFirePos;
+uniform sampler2D uCaustic;
+uniform vec4 uCausticWin;
 ${profileGLSL}
 
 // winter snow only settles high up: the canyon rims, the ridgetops and the peaks, never the valley or the lower slopes
@@ -133,33 +137,24 @@ vec2 pushField(vec3 wp){
   return o;
 }
 
-float causticPattern(vec2 uv, float t){
-  vec2 p = mod(uv*6.28318, 6.28318) - 250.0;
-  vec2 i = p; float c = 1.0; float inten = 0.005;
-  for (int n = 0; n < 4; n++) {
-    float tt = t * (1.0 - (3.5 / float(n+1)));
-    i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-    c += 1.0/length(vec2(p.x / (sin(i.x+tt)/inten), p.y / (cos(i.y+tt)/inten)));
-  }
-  c /= 4.0;
-  c = 1.17 - pow(c, 1.4);
-  return clamp(pow(abs(c), 7.0), 0.0, 3.0);
-}
-// Caustics for a submerged world point; returns light multiplier (0..)
+// Caustics for a submerged world point: the change in sunlight there, to scale the direct (shadowed) light by
+// (0 = as if the water were flat). The map is solved from the creek's surface each frame (hydro.js) over a window
+// about the camera's focus, in channel space: x across the meandering creek, y downstream.
 float caustics(vec3 wp){
-  float wl = waterLevelAt(wp.z);
-  float depth = wl - wp.y;
+  if (uCausticWin.z <= 0.0) return 0.0;
+  float depth = waterLevelAt(wp.z) - wp.y;
   if (depth <= 0.0) return 0.0;
-  vec4 pa = profileA(wp.z);
-  float lat = abs(wp.x - pa.x) / max(pa.z, 0.1);
-  if (lat > 1.6) return 0.0;
-  // project along sun so caustics shift with sun angle
-  vec2 uv = wp.xz + uSunDir.xz / max(uSunDir.y, 0.2) * depth;
-  float flow = pa.w;
-  vec2 fl = vec2(0.0, uTime*flow*0.25);
-  float c = causticPattern(uv*0.32 - fl*0.32, uTime*0.55) * 0.65 + causticPattern(uv*0.53 + vec2(0.3,0.7) - fl*0.53, uTime*0.7 + 3.0) * 0.45;
-  float fade = smoothstep(0.0, 0.12, depth) * exp(-depth*0.55);
-  return c * fade * (1.0 - smoothstep(1.2, 1.6, lat));
+  // back up along the sun's ray to where the light entered the water
+  vec2 q = wp.xz + uSunDir.xz / max(uSunDir.y, 0.25) * depth * 0.75;
+  vec4 pa = profileA(q.y);
+  float lat = (q.x - pa.x) / sqrt(1.0 + profileB(q.y).x * profileB(q.y).x);
+  vec2 uv = vec2((lat + 14.0) / 28.0, (q.y - uCausticWin.x) * uCausticWin.y);
+  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || abs(lat) > pa.z * 1.6) return 0.0;
+  vec2 I = textureLod(uCaustic, uv, 0.0).rg;
+  float c = mix(I.x, I.y, smoothstep(0.15, 0.8, depth)) - 1.0;
+  c = c > 0.0 ? c * 1.3 : c * 0.55;
+  float fade = smoothstep(0.0, 0.1, depth) * exp(-depth * 0.5) * (1.0 - smoothstep(0.4, 0.5, abs(uv.y - 0.5)));
+  return c * fade * uCausticWin.z * smoothstep(0.02, 0.2, uSunDir.y);
 }
 `;
 

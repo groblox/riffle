@@ -83,9 +83,9 @@ const breathe = () => (globalThis.scheduler && scheduler.yield ? scheduler.yield
 // if it runs badly on first load we fall back to Low (see the frame-rate check in frame()). High's sun shadow is
 // 4096 (about 5 ms of GPU cheaper than 8192 in the spruce); Ultra keeps 8192.
 const QUALITY = [
-  { name: 'Low', dpr: 0.75, msaa: 2, shadow: 2048, shadowR: 1.5, grass: 0.3, grassFar: 100, refl: 0.35, ao: null },
-  { name: 'High', dpr: 1.0, msaa: 4, shadow: 4096, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 } },
-  { name: 'Ultra', dpr: 1.5, msaa: 4, shadow: 8192, shadowR: 3, grass: 1.0, grassFar: 200, refl: 1.0, ao: { scale: 1.0, samples: 24 } },
+  { name: 'Low', dpr: 0.75, msaa: 2, shadow: 2048, shadowR: 1.5, grass: 0.3, grassFar: 100, refl: 0.35, ao: null, waveDist: 16, ssr: { steps: 12, dist: 18 }, causticEvery: 2 },
+  { name: 'High', dpr: 1.0, msaa: 4, shadow: 4096, shadowR: 2.5, grass: 1.0, grassFar: 165, refl: 1.0, ao: { scale: 1.0, samples: 16 }, waveDist: 30, ssr: { steps: 28, dist: 45 }, causticEvery: 1 },
+  { name: 'Ultra', dpr: 1.5, msaa: 4, shadow: 8192, shadowR: 3, grass: 1.0, grassFar: 200, refl: 1.0, ao: { scale: 1.0, samples: 24 }, waveDist: 45, ssr: { steps: 44, dist: 75 }, causticEvery: 1 },
 ];
 
 // a quality preset the player picked by hand is remembered, and then the first-run frame-rate check leaves it alone
@@ -452,6 +452,7 @@ async function boot() {
     app.sky.setShadowQuality(app.quality.shadow, app.quality.shadowR);
     U.uShadowSize.value = app.quality.shadow;
     app.water.reflScale = app.quality.refl;
+    app.water.setQuality(app.quality);
     const ao = app.quality.ao;
     app.pipeline.ao.on = !!ao;
     if (ao) Object.assign(app.pipeline.ao, ao);
@@ -685,7 +686,7 @@ async function boot() {
       ui.setClock(app.sky.time, U.uSeason.value);
 
       app.interact.update(dt);
-      app.water.update(dt);
+      app.water.update(dt, c.smoothTarget, app.rocks.bodies);
       app.rocks.update(dt);
       camera.getWorldDirection(camFwd);
       app.veg.update(dt, camera.position, camFwd);

@@ -120,7 +120,7 @@ export class Leaves {
         const sp = Math.hypot(L.vx, L.vz);
         L.ry += (Math.sin(t * 0.5 + L.seed) * 0.6 + sp * 0.4) * dt;
         const wl = waterLevel(L.z);
-        L.y = wl + 0.012 + Math.sin(t * 2 + L.seed) * 0.004;
+        L.y = wl + this.water.surfaceOffset(L.x, L.z) + 0.012 + Math.sin(t * 2 + L.seed) * 0.004;
         if (!isWater(L.x, L.z, 0.0)) { // pushed ashore: nudge back to centre
           L.vx *= -0.3; L.vz *= 0.5;
           const g = groundAt(L.x, L.z);

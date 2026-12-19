@@ -222,9 +222,7 @@ export function makeRockMaterial() {
       map_fragment: `rockSurface(); diffuseColor.rgb *= rAlbedo;`,
       roughnessmap_fragment: `float roughnessFactor = rRough;`,
       normal_fragment_maps: `normal = normalize(mat3(viewMatrix) * rNormalW);`,
-      aomap_fragment: `reflectedLight.indirectDiffuse *= rAO; reflectedLight.indirectSpecular *= mix(rAO, 1.0, 0.3);`,
-      emissivemap_fragment: `$
-        totalEmissiveRadiance += rAlbedo * uSunColor * caustics(vWorldPos) * uSunIntensity * 0.22;`,
+      aomap_fragment: `reflectedLight.indirectDiffuse *= rAO; reflectedLight.indirectSpecular *= mix(rAO, 1.0, 0.3); reflectedLight.directDiffuse *= 1.0 + caustics(vWorldPos);`,
     },
   }, 'rock');
   return mat;
