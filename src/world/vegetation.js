@@ -679,7 +679,8 @@ function buildEphedra(seed) {
   return merge(parts);
 }
 // ferns: fronds arching out of damp rock and drooping (optionally with a few red flowers)
-function buildFernClump(seed, flowers) {
+// (exported for the winding check in tests/)
+export function buildFernClump(seed, flowers) {
   const rng = new RNG(seed);
   const pos = [], nor = [], col = [];
   const quad = (a, b, c, d, n, cl) => { for (const v of [a, b, c, a, c, d]) { pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); col.push(...cl); } };
@@ -701,7 +702,10 @@ function buildFernClump(seed, flowers) {
         const c = q.clone().addScaledVector(dir, w * 0.6), d = q.clone().addScaledVector(dir, -w * 0.4);
         a.y += 0.004; c.y -= w * 0.6; d.y -= w * 0.6;
         const g = green.map((v) => v * rng.range(0.85, 1.2));
-        quad(a, b, c, d, new THREE.Vector3(0, 1, 0), g);
+        // the two halves mirror each other, so flip the winding on one to keep both front faces up (otherwise
+        // DoubleSide flips the normal on that half and it shades black)
+        const up = new THREE.Vector3(0, 1, 0);
+        if (sg > 0) quad(a, b, c, d, up, g); else quad(b, a, d, c, up, g);
       }
     }
   }
@@ -711,7 +715,7 @@ function buildFernClump(seed, flowers) {
       const s = 0.022;
       const red = [0.62, 0.05, 0.03];
       quad(p.clone().add(new THREE.Vector3(-s, 0, 0)), p.clone().add(new THREE.Vector3(s, 0, 0)), p.clone().add(new THREE.Vector3(s, s * 1.6, 0.01)), p.clone().add(new THREE.Vector3(-s, s * 1.6, 0.01)), new THREE.Vector3(0, 0, 1), red);
-      quad(p.clone().add(new THREE.Vector3(0, 0, -s)), p.clone().add(new THREE.Vector3(0, 0, s)), p.clone().add(new THREE.Vector3(0.01, s * 1.6, s)), p.clone().add(new THREE.Vector3(0.01, s * 1.6, -s)), new THREE.Vector3(1, 0, 0), red);
+      quad(p.clone().add(new THREE.Vector3(0, 0, s)), p.clone().add(new THREE.Vector3(0, 0, -s)), p.clone().add(new THREE.Vector3(0.01, s * 1.6, -s)), p.clone().add(new THREE.Vector3(0.01, s * 1.6, s)), new THREE.Vector3(1, 0, 0), red);
     }
   }
   const g = new THREE.BufferGeometry();

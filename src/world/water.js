@@ -295,6 +295,9 @@ void main(){
     float iceField = max(bankZone, rockZone * 0.92) * quiet;
     inIce = iceField - (1.0 - uSnow * 0.86);
     ice = smoothstep(-0.02, 0.09, inIce) * smoothstep(0.02, 0.20, uSnow);
+    // a ragged shore edge: the floodplain lies flush with the water, so the sheet would otherwise end along the
+    // ruler-straight edges of terrain triangles
+    ice *= smoothstep(0.0, 0.14, vdepth - texture2D(uNoise, q * 0.9 + 0.31).r * 0.18);
   }
   pert *= 1.0 - ice * 0.90;
   vec3 N = normalize(Ng + vec3(pert.x, pert.y * curtain * 0.5, pert.y * (1.0 - curtain)));
@@ -403,7 +406,7 @@ void main(){
   F *= 1.0 - clamp(rough - 0.3, 0.0, 1.0) * 0.35;
   vec3 col = mix(body, refl, F);
   // brink: polished lip catches the sky in a bright rolling line
-  float rim = exp(-pow((fz - 0.04) / 0.07, 2.0)) * chan;
+  float rim = exp(-pow(abs(fz - 0.04) / 0.07, 2.0)) * chan;
   col += sky * 0.35 * rim;
   // thin falling sheet: light passes through as green-gold
   vec3 thinLight = uSkyAmb * 0.8 + uSunColor * uSunIntensity * 0.1 * max(dot(-V, uSunDir) * 0.5 + 0.5, 0.2);
@@ -487,7 +490,7 @@ void main(){
     iceCol = mix(iceCol, clearIce * 0.88, crack * 0.52);
     iceCol = mix(iceCol, snowCol, drift * 0.88);
     // crisp pale slushy rim right along the open-water lip + sharp glassy sun glint
-    iceCol += iceLight * vec3(0.46, 0.52, 0.58) * exp(-pow((inIce - 0.045) / 0.042, 2.0)) * 0.34;
+    iceCol += iceLight * vec3(0.46, 0.52, 0.58) * exp(-pow(abs(inIce - 0.045) / 0.042, 2.0)) * 0.34;
     iceCol += uSunColor * uSunIntensity * pow(max(dot(Ng, H), 0.0), 820.0) * 4.5 * sunVis * (1.0 - frost * 0.8);
     col = mix(col, iceCol, ice);
   }

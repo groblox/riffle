@@ -235,7 +235,7 @@ void main(){
   glass += uSunColor * uSunIntensity * (pow(max(dot(N, H), 0.0), 340.0) * 3.4 + pow(max(dot(N, H), 0.0), 55.0) * 0.18) * sunVis * (0.35 + F);
 
   // glassy rolling lip catches a smooth convex sky sheen where the creek bends over the granite
-  float lipRim = exp(-pow((s - 0.05 - (pulse - 0.5) * 0.07) / 0.11, 2.0)) * (1.0 - white * 0.8) * (1.0 - isCore) * (1.0 - isVeil);
+  float lipRim = exp(-pow(abs(s - 0.05 - (pulse - 0.5) * 0.07) / 0.11, 2.0)) * (1.0 - white * 0.8) * (1.0 - isCore) * (1.0 - isVeil);
   glass += skyCol(normalize(vec3(0.0, 0.72, 0.68))) * 0.28 * lipRim;
 
   // ---- aerated whitewater: directional lit ropes + backlit translucency + depth shading ----

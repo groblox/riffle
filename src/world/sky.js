@@ -61,7 +61,7 @@ void main(){
     float tw = 0.78 + 0.22 * sin(uTime * (2.0 + s * 9.0) + s * 40.0);
     vec3 starCol = mix(vec3(0.8, 0.85, 1.0), vec3(1.0, 0.85, 0.7), hash13(cell + 7.0));
     vec3 mwN = normalize(vec3(0.35, 0.25, 0.9));
-    float band = exp(-pow(dot(dir, mwN) * 4.2, 2.0));
+    float band = exp(-pow(abs(dot(dir, mwN)) * 4.2, 2.0));
     vec2 mwuv = vec2(atan(dir.x, dir.z), dir.y) * 0.6;
     float mw = band * (texture2D(uNoise, mwuv * 0.8).r * 0.6 + texture2D(uNoise, mwuv * 2.5).g * 0.4);
     float dust = smoothstep(0.45, 0.75, texture2D(uNoise, mwuv * 1.7 + 0.3).r) * band;

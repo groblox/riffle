@@ -203,7 +203,7 @@ vec2 fishCellSpot(vec2 p, float prob) {
           // thin pale cream keel along the very underside of the brook trout's orange belly
           col = mix(col, vec3(0.88, 0.84, 0.72), smoothstep(-0.72, -0.94, n.y) * smoothstep(-0.28, 0.25, o.z));
         }
-        col = mix(col, stripe, exp(-pow(up * 3.3, 2.0)) * stripeW * smoothstep(0.14, 0.35, t) * smoothstep(0.92, 0.78, t));
+        col = mix(col, stripe, exp(-pow(abs(up * 3.3), 2.0)) * stripeW * smoothstep(0.14, 0.35, t) * smoothstep(0.92, 0.78, t));
 
         // species field marks on the body
         vec3 spotCol = vec3(0.035, 0.028, 0.02);
@@ -267,7 +267,7 @@ vec2 fishCellSpot(vec2 p, float prob) {
           col *= 1.0 - scEdge * 0.17 * scZone;
           col += vec3(0.065, 0.07, 0.075) * scSheen * scZone * (1.0 - smoothstep(0.25, 0.75, n.y));
           // subtle underslung mouth crease under the pointed snout
-          float mLine = exp(-pow((o.z - 0.456) / 0.010, 2.0)) * smoothstep(-0.35, -0.78, n.y) * smoothstep(0.016, 0.004, abs(o.x));
+          float mLine = exp(-pow(abs(o.z - 0.456) / 0.010, 2.0)) * smoothstep(-0.35, -0.78, n.y) * smoothstep(0.016, 0.004, abs(o.x));
           col *= 1.0 - mLine * 0.22;
         }
 
@@ -285,14 +285,14 @@ vec2 fishCellSpot(vec2 p, float prob) {
         float gillZ = mix(0.352, 0.372, isWF);
         float gillCurve = o.z - gillZ + 2.4 * o.y * o.y;
         float gillMask = smoothstep(0.012, 0.028, abs(o.x)) * smoothstep(0.55, 0.12, abs(n.y));
-        float gillShadow = exp(-pow((gillCurve + 0.008) / 0.018, 2.0)) * smoothstep(0.014, -0.004, gillCurve) * gillMask;
-        float gillRim = exp(-pow((gillCurve - 0.006) / 0.014, 2.0)) * gillMask;
+        float gillShadow = exp(-pow(abs(gillCurve + 0.008) / 0.018, 2.0)) * smoothstep(0.014, -0.004, gillCurve) * gillMask;
+        float gillRim = exp(-pow(abs(gillCurve - 0.006) / 0.014, 2.0)) * gillMask;
         col *= 1.0 - gillShadow * 0.20;
         col += col * gillRim * 0.06;
 
         // rosy cheek blush on rainbow trout
         if (uSpecies < 0.5) {
-          float cheek = smoothstep(0.33, 0.375, o.z) * smoothstep(0.425, 0.38, o.z) * exp(-pow((o.y + 0.006) * 26.0, 2.0)) * gillMask;
+          float cheek = smoothstep(0.33, 0.375, o.z) * smoothstep(0.425, 0.38, o.z) * exp(-pow(abs(o.y + 0.006) * 26.0, 2.0)) * gillMask;
           col = mix(col, vec3(0.76, 0.34, 0.38), cheek * 0.52);
         }
 

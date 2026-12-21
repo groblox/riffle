@@ -195,7 +195,7 @@ void main(){
     iceCol = mix(iceCol, clearIce * 0.9, crack * 0.55);
     iceCol = mix(iceCol, snowCol, drift);
     // a pale slushy lip along the open edge, and a hard glint off the glassy ice
-    iceCol += iceLight * vec3(0.45, 0.5, 0.54) * exp(-pow((inIce - 0.1) / 0.09, 2.0)) * 0.3;
+    iceCol += iceLight * vec3(0.45, 0.5, 0.54) * exp(-pow(abs(inIce - 0.1) / 0.09, 2.0)) * 0.3;
     iceCol += uSunColor * uSunIntensity * pow(max(H.y, 0.0), 900.0) * 5.0 * sunVis * (1.0 - frost);
     col = mix(col, iceCol, ice);
   }

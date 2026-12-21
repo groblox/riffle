@@ -1,5 +1,7 @@
 // CI smoke check: boot the production build (vite preview) in headless Chromium on SwiftShader and fail on any
-// console error, shader compile/link error or uncaught page error. Run `npm run build` first, then `npm run smoke`.
+// console error, WebGL error, shader compile/link error or uncaught page error. The low-quality boot then plays on:
+// winter, a creek stone dragged onto the waterfall's lip and dropped, then a narrow phone screen.
+// Run `npm run build` first, then `npm run smoke`.
 //   SMOKE_PORT  preview port (default 5240)
 //   SMOKE_OUT   where the verification PNGs go (default smoke-artifacts/, git-ignored)
 import { spawn } from 'node:child_process';
@@ -45,7 +47,7 @@ const CORRUPT = {
 };
 
 const SCENARIOS = [
-  { name: 'low', query: '?play&q=0', shot: 'boot-q0.png' },
+  { name: 'low', query: '?play&q=0', shot: 'boot-q0.png', play: true },
   { name: 'high', query: '?play&q=1', shot: 'boot-q1.png' },
   // (the warnings prove the bad values were really read; a failure here would otherwise pass unnoticed)
   { name: 'corrupt-storage', query: '?play&q=0', storage: CORRUPT, expectWarnings: ['riffle.quality', 'riffle.season', 'riffle.camp'] },
@@ -54,12 +56,25 @@ const SCENARIOS = [
 // runs in the page before the app:
 // - remembers every program it links, so the link status can be checked afterwards (the production build turns
 //   three's own shader checks off)
-// - lets the render loop run for three frames and then stops it: a SwiftShader frame takes seconds (the cost is
+// - lets the render loop run for three frames and then holds it: a SwiftShader frame takes seconds (the cost is
 //   geometry, so a small viewport doesn't help), and the checks and screenshot would queue behind more of them.
 //   (frame() asks for the next frame before it draws, so the third one is the one that sees drawn == 2)
+//   __smokeDraw(n) lets the held loop draw n more.
 function instrument(storage) {
   const raf = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (cb) => (window.__riffle?.renderStats?.drawn >= 2 ? 0 : raf(cb));
+  let limit = 2;
+  const held = [];
+  window.requestAnimationFrame = (cb) => {
+    if (!(window.__riffle?.renderStats?.drawn >= limit)) return raf(cb);
+    held.push(cb);
+    return 0;
+  };
+  window.__smokeDraw = (n) => {
+    const target = window.__riffle.renderStats.drawn + n;
+    limit = target - 1;
+    for (const cb of held.splice(0)) raf(cb);
+    return target;
+  };
   if (storage) for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v);
   const programs = (window.__smokePrograms = []);
   const proto = WebGL2RenderingContext.prototype;
@@ -92,6 +107,75 @@ function checkPrograms() {
   return { bad, checked, lost };
 }
 
+// Winter, and the creek stone nearest the falls dragged onto the lip and dropped. The game is stepped by hand
+// (no frames are drawn here), so it costs a few solver passes rather than dozens of SwiftShader frames.
+function dragStoneOverLip() {
+  const r = window.__riffle, { rocks, water, falls, interact, controls, shape } = r, z = shape.WF_Z, dt = 1 / 30;
+  r.seasonTarget = r.U.uSeason.value = 2; // (the snow and icicles follow on the next frame drawn)
+  const rk = rocks.rocks.filter((k) => k.stream && rocks.canCarry(k)).sort((a, b) => Math.abs(a.z - z) - Math.abs(b.z - z))[0];
+  if (!rk) return { error: 'no creek stone to lift' };
+  const before = falls.chuteMesh.geometry.uuid;
+  const solve = () => water.update(dt, controls.smoothTarget, rocks.bodies);
+  let wakes = 0;
+  interact.lifted(rk);
+  rocks.grab(rk);
+  for (let i = 0; i < 60; i++) { rocks.holdAt(rk, shape.streamCenter(z) + 0.2, z - 0.2); rocks.update(dt); }
+  solve();
+  rocks.release(rk);
+  for (let i = 0; i < 900 && rk.moving; i++) {
+    rocks.update(dt);
+    water.hydro.setMovers(rocks.bodies, dt); // falling into the creek, it pushes the water about
+    wakes = Math.max(wakes, water.hydro.movers.size);
+  }
+  solve();
+  return { moved: !rk.moving, wakes, rebuilt: falls.chuteMesh.geometry.uuid !== before, chutes: falls.chutes.length };
+}
+
+// half-float texels whose exponent is all ones are NaN or infinity: either means the creek solver has blown up
+function badSolverTexels() {
+  const { renderer, water } = window.__riffle, rt = water.hydro.stateA;
+  let bad = 0;
+  for (let i = 0; i < rt.textures.length; i++) {
+    const texels = new Uint16Array(rt.width * rt.height * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, rt.width, rt.height, texels, undefined, i);
+    for (const v of texels) if ((v & 0x7c00) === 0x7c00) bad++;
+  }
+  return bad;
+}
+
+// what of the interface hangs off the side of a narrow screen
+function offScreen() {
+  const out = [];
+  for (const sel of ['.hud .brand', '.hud .clock', '.dock', '.guide-btn']) {
+    const b = document.querySelector(sel)?.getBoundingClientRect();
+    if (!b || !b.width) out.push(`${sel} is missing`);
+    else if (b.left < -1 || b.right > window.innerWidth + 1) out.push(`${sel} spans ${Math.round(b.left)}..${Math.round(b.right)} of ${window.innerWidth}`);
+  }
+  if (document.documentElement.scrollWidth > window.innerWidth) out.push(`page scrolls sideways (${document.documentElement.scrollWidth} px)`);
+  const c = document.querySelector('canvas#c');
+  if (Math.abs(c.width / c.height - window.innerWidth / window.innerHeight) > 0.02) out.push(`canvas ${c.width}x${c.height} is stretched`);
+  return out;
+}
+
+async function play(page, failures) {
+  const stone = await page.evaluate(dragStoneOverLip);
+  if (stone.error) failures.push(stone.error);
+  else {
+    if (!stone.moved) failures.push('the dropped stone never came to rest');
+    if (!stone.wakes) failures.push('the carried stone made no wake');
+    if (!stone.rebuilt) failures.push('dropping a stone at the lip did not rebuild the falls');
+    if (!stone.chutes) failures.push('the falls ran dry');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const target = await page.evaluate(() => window.__smokeDraw(2));
+  await page.waitForFunction((n) => window.__riffle.renderStats.drawn >= n, target, { timeout: BOOT_TIMEOUT, polling: 250 });
+  await page.evaluate(drainGpu);
+  if (!(await page.evaluate(() => window.__riffle.falls.iceMesh.visible))) failures.push('no icicles in winter');
+  const bad = await page.evaluate(badSolverTexels);
+  if (bad) failures.push(`${bad} NaN/infinite values in the creek solver`);
+  failures.push(...await page.evaluate(offScreen));
+}
+
 const portFree = () => new Promise((resolve) => {
   const s = createServer().once('error', () => resolve(false));
   s.listen(PORT, HOST, () => s.close(() => resolve(true)));
@@ -112,7 +196,7 @@ async function startPreview() {
   throw new Error('vite preview did not answer in time');
 }
 
-async function run(browser, { name, query, shot, storage, expectWarnings = [] }) {
+async function run(browser, { name, query, shot, storage, expectWarnings = [], play: playOn }) {
   const started = Date.now();
   const failures = [], warnings = [];
   const times = [];
@@ -157,15 +241,9 @@ async function run(browser, { name, query, shot, storage, expectWarnings = [] })
       const ext = gl?.getExtension('WEBGL_debug_renderer_info');
       return { drawn: window.__riffle?.renderStats?.drawn ?? 0, gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown' };
     });
-    const programs = await page.evaluate(checkPrograms);
-    for (const log of programs.bad) failures.push(`shader error: ${log}`);
-    if (programs.lost) failures.push('WebGL context lost');
-    if (!programs.checked) failures.push('no WebGL programs were checked');
     for (const key of expectWarnings) {
       if (!warnings.some((w) => w.includes(`unreadable saved data in ${key} `))) failures.push(`expected a warning about the corrupt ${key}`);
     }
-
-    lap('checks');
     if (shot) {
       await page.waitForTimeout(2000); // let the intro finish fading (the last frame stays on the canvas)
       try {
@@ -175,6 +253,24 @@ async function run(browser, { name, query, shot, storage, expectWarnings = [] })
       }
       lap('shot');
     }
+    if (playOn && !failures.length) {
+      try {
+        await play(page, failures);
+        await page.screenshot({ path: path.join(OUT, 'phone-winter.png'), timeout: SHOT_TIMEOUT });
+      } catch (e) {
+        failures.push(`play-through failed: ${e.message.split('\n')[0]}`);
+      }
+      lap('play');
+    }
+
+    // after any playing on, so what it linked and any WebGL error it left are counted too
+    const programs = await page.evaluate(checkPrograms);
+    for (const log of programs.bad) failures.push(`shader error: ${log}`);
+    if (programs.lost) failures.push('WebGL context lost');
+    if (!programs.checked) failures.push('no WebGL programs were checked');
+    const glError = await page.evaluate(() => window.__riffle?.renderer?.getContext().getError() ?? 0);
+    if (glError) failures.push(`gl.getError() returned 0x${glError.toString(16)}`);
+    lap('checks');
     console.log(`${failures.length ? 'FAIL' : 'PASS'} ${name} ${query}: ${info.drawn} frames drawn, ${programs.checked} programs linked, ${warnings.length} warnings, ${((Date.now() - started) / 1000).toFixed(1)} s [${times.join(', ')}] (${info.gpu})`);
     for (const f of failures) console.log(`  ${f}`);
   } finally {

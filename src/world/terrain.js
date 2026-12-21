@@ -211,7 +211,7 @@ void terrainSurface(){
   // ...and the same bedrock band running out across the floodplain into both banks: bare slabs where the
   // knobs break the turf, darker and wet only close to the water
   float bz = p.z + stepOff - (${WF_Z.toFixed(2)} - 0.6) + (texture2D(uNoise, vec2(p.x * 0.013, 0.37)).r - 0.5) * 1.0;
-  float band = exp(-pow(bz / 1.8, 2.0)) * (1.0 - smoothstep(16.0, 26.0, abs(lat) + (n1.g - 0.5) * 10.0)) * smoothstep(1.15, 1.7, u) * (1.0 - uFar);
+  float band = exp(-pow(abs(bz) / 1.8, 2.0)) * (1.0 - smoothstep(16.0, 26.0, abs(lat) + (n1.g - 0.5) * 10.0)) * smoothstep(1.15, 1.7, u) * (1.0 - uFar);
   float outc = band * smoothstep(0.28, 0.5, band * 0.55 + slope * 0.9 + (tn.r - 0.5) * 0.5 + (n2.b - 0.5) * 0.3);
   vec3 slabCol = mix(fallsG, fallsG * vec3(0.66, 0.68, 0.66), 1.0 - smoothstep(0.2, 1.2, above));
   col = mix(col, slabCol * (1.0 - joint * 0.5), outc * (1.0 - fallFace));
@@ -286,7 +286,7 @@ void terrainSurface(){
         + clump * forestMask * 2.0 + tn3.g * 0.35 * snowW * (1.0 - uFar) + stone * 1.4 * screeW * (1.0 - rockW) * (1.0 - snowW) * (1.0 - uFar);
   tRough = mix(mix(0.95, 0.85, rockW), 0.38, wet * (1.0 - snowW));
   tRough = mix(tRough, 0.7, snowW * (1.0 - uFar));
-  tRough = mix(tRough, 0.3, fallFace);
+  tRough = mix(tRough, 0.5, fallFace); // any glossier and the derivative bump sparkles into speckle at night
   tWet = wet;
 }
 `;

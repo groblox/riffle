@@ -68,7 +68,7 @@ function rawDepth(z) {
     - 0.35 * G(z, 31, 4) - 0.3 * G(z, 98, 4) + 0.6 * G(z, -100, 10)
     - 0.6 * G(z, 12, 6) - 0.42 * G(z, 48, 9) - 0.55 * G(z, -72, 10)
     // the crest above the falls is a shallow, bouldery shelf (pocket water); it only drops away under the jets
-    - 0.8 * S(WF_Z + 0.2, WF_Z - 0.6, z) * G(z, WF_Z - 1.5, 2.5);
+    - 0.55 * S(WF_Z + 0.2, WF_Z - 0.6, z) * G(z, WF_Z - 1.5, 2.5);
 }
 function rawTurb(z) {
   return 0.8 * G(z, WF_Z + 1.1, 1.6) + 0.55 * G(z, 31, 4) + 0.5 * G(z, 98, 3.5) + 0.25 * G(z, WF_Z - 6, 6)

@@ -296,7 +296,7 @@ No automated tests exist. Every change so far has been checked visually with the
 - Critters: to pose them, wrap `heron.update` / `dragonflies.update` in a freeze flag and step the original by hand (e.g. 1/30 s × N).
 - Spruce variants: move instance `t.index` of each distinct `t.leafIM` (and the trunk instance that shares its `aShake`) into a row to compare them.
 
-`npm run build` is the only automated check. Run it before pushing, then delete `dist/`.
+Automated checks (also CI, `.github/workflows/ci.yml`): `npm test` (plain Node, `tests/`), then `npm run build` and `npm run smoke`. Run them before pushing.
 
 ---
 
