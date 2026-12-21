@@ -26,6 +26,15 @@ test('the stream profile stays finite and the water never climbs downstream', ()
   assert.ok(Math.abs(drop - WF_DROP) < 0.2, `the falls drop ${drop.toFixed(2)} m, expected about ${WF_DROP}`);
 });
 
+test('the creek never runs dry on the shelf above the falls', () => {
+  // (a dry bar there left the falls with nothing feeding them and grounded every leaf boat short of the lip)
+  for (let z = WF_Z - 6; z <= WF_Z - 0.5; z += 0.25) {
+    let deepest = -Infinity;
+    for (let lat = -streamHalfW(z); lat <= streamHalfW(z); lat += 0.1) deepest = Math.max(deepest, waterLevel(z) - groundAt(streamCenter(z) + lat, z));
+    assert.ok(deepest > 0.1, `only ${deepest.toFixed(2)} m of water anywhere across z = ${z}`);
+  }
+});
+
 const chutesWith = (rocks) => Waterfall.prototype.findChutes.call({ rocks });
 const openWidth = ({ chutes }) => chutes.reduce((sum, c) => sum + c.w, 0);
 // a stone poking `proud` metres out of the water, `lat` metres off the centreline
