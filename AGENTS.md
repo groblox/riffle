@@ -14,10 +14,11 @@ Interactive procedural 3D nature toy where Colorado aspen country meets Utah san
 ## Commands
 - `npm run dev` — Vite on `http://localhost:5199` (env `RIFFLE_ALLOWED_HOSTS`).
 - `npm run build` / `npm run preview` — build `dist/` / preview on `:5199`.
+- `npm test` — Node unit tests for creek, waterfall and fern logic (`tests/`).
 - CI smoke check (`.github/workflows/ci.yml`, Node `22`):
   - `npx playwright-core install --only-shell chromium` (once)
   - `npm run build`
-  - `npm run smoke` (PNGs to `smoke-artifacts/`; fails on any console/shader/page error)
+  - `npm run smoke` (PNGs to `smoke-artifacts/`; fails on any console/WebGL/shader/page error; also plays a winter stone drag at the falls and a 390 px screen)
 
 ## Important Rules & Gotchas
 - **Public repo hygiene:** Scrub personal paths, LAN IPs, Tailscale hostnames, and local artifacts (`smoke-artifacts/`, untracked docs) before committing.

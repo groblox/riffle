@@ -41,8 +41,11 @@ const canvas = document.getElementById('c');
 let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+  // the scene, the creek solver and the reflections all draw into half-float targets: without them the canyon
+  // would just be black, so say so instead
+  if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) throw new Error('no half-float render targets');
 } catch (e) {
-  document.getElementById('ui').innerHTML = '<div style="position:fixed;inset:0;display:grid;place-items:center;font-family:Inter,sans-serif;color:#f6efe4;text-align:center;padding:24px">Riffle needs WebGL 2 with hardware acceleration.<br><span style="opacity:.6;font-size:13px">Try a recent Chrome, Edge or Firefox with graphics acceleration enabled.</span></div>';
+  document.getElementById('ui').innerHTML = '<div style="position:fixed;inset:0;display:grid;place-items:center;font-family:Inter,sans-serif;color:#f6efe4;text-align:center;padding:24px">Riffle needs WebGL 2 with hardware acceleration.<br><span style="opacity:.6;font-size:13px">Try a recent Chrome, Edge, Firefox or Safari with graphics acceleration enabled.</span></div>';
   throw e;
 }
 renderer.shadowMap.enabled = true;
