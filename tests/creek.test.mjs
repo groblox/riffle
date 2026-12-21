@@ -1,7 +1,9 @@
 // Fast checks of the pure creek, waterfall and fern logic, run in plain Node (no browser, no GPU): `npm test`
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import * as shape from '../src/world/shape.js';
 import { Hydro, SIM } from '../src/world/hydro.js';
 import { Waterfall } from '../src/world/waterfall.js';
@@ -101,9 +103,10 @@ test('every fern leaflet and flower faces the way its normal points', () => {
 
 // pow(x, y) is undefined in GLSL for a negative x, even squared: some GPUs return NaN, which bloom then smears
 test('shader Gaussian falloffs never raise a negative number to a power', () => {
-  const root = new URL('../src/', import.meta.url);
-  for (const file of readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js'))) {
-    const source = readFileSync(new URL(file.replaceAll('\\', '/'), root), 'utf8');
+  // (plain file paths, not URLs: a '#' in a file name would cut a URL short. Sync-conflict copies aren't ours to check)
+  const root = fileURLToPath(new URL('../src/', import.meta.url));
+  for (const file of readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js') && !/edit conflict/i.test(f))) {
+    const source = readFileSync(path.join(root, file), 'utf8');
     const bad = source.split('\n').filter((line) => /exp\(-pow\((?!abs\(|max\()/.test(line));
     assert.deepEqual(bad.map((l) => l.trim()), [], file);
   }

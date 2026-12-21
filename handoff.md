@@ -61,7 +61,7 @@ npm run preview
 ```
 
 - **Windows:** `Launch Riffle.bat` checks for Node, installs dependencies on the first run, reuses a server that's already running, and opens the browser.
-- **Network:** the owner's LAN address has been `http://192.168.1.202:5199/`.
+- **Network:** other devices on the same network can use the "Network" address Vite prints at startup.
 - **Debug URL parameters** (parsed in `main.js` / `controls.js`):
 
   | Parameter | Effect |
@@ -185,7 +185,7 @@ All of these go through `core/storage.js` (`loadJSON` / `saveJSON` / `removeKey`
   - **Mute** sets `master` to 0.
   - `skipTrack()` jumps to the next piece now (the skip button in the Music row).
 - **Samples:** `public/audio/sfx/*.mp3` are decoded at start (the `files` map in `loadSamples()`). `onsets()` finds individual hits inside the rock recordings, and `knock()` plays a single onset pitched by the stone's size (large stones drop to 0.4×; only `large-rocks-1` is used).
-- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), frog, whistle, wren, chickadee, woodpecker. The raven, great horned owl, coyote and red-tailed hawk are the owner's own recordings (`G:\PD\My files\_temp\sounds`, phone videos), cut and loudness-normalised to about −14 LUFS. Synthesized only: the kingfisher's `rattle`, the `toad` and the `elk` bugle. `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: `G:\Music\Sounds of Nature` (frogs, owl, wolves, cardinal whistles, woodpecker-like drum), `D:\sfx` (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
+- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), frog, whistle, wren, chickadee, woodpecker. The raven, great horned owl, coyote and red-tailed hawk are the owner's own recordings (phone videos), cut and loudness-normalised to about −14 LUFS. Synthesized only: the kingfisher's `rattle`, the `toad` and the `elk` bugle. `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: the owner's local nature-sound collection (frogs, owl, wolves, cardinal whistles, woodpecker-like drum) and sound-effects folder (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
 - **Creek bed:** two recorded creek takes play as an equal-power crossfade loop (`updateBed`), under the synthesized bubble model.
 - **Music:**
   - Tracks stream through an `HTMLAudioElement` into `createMediaElementSource`. The list is `tracks` in `setupMusic()`.
@@ -326,7 +326,7 @@ These are inferred from many rounds of feedback.
   - **Do not deploy the site publicly (Netlify, GitHub Pages, …) without the owner's explicit go-ahead.** If a deploy happens, consider replacing the music with licensed or CC0 tracks first. Swapping music means dropping files into `public/audio/music/` and editing `tracks` in `audio.js`.
 - **Sound-effect recordings** in `public/audio/sfx/` came from the owner's own sfx folder, and their source and licence aren't recorded. Ask before any public deploy.
 - **No license:** the repo has none, so it is all-rights-reserved by default. Adding one (e.g. MIT for the code only) is the owner's call.
-- **Commit identity:** commits are authored as Ben Heine <rbheine@gmail.com>, set repo-locally. The GitHub account is `groblox`, and the `gh` CLI is installed on the owner's Windows PC.
+- **Commit identity:** commits are authored as Ben Heine, with the name and email set repo-locally. The GitHub account is `groblox`, and the `gh` CLI is installed on the owner's Windows PC.
 
 ---
 
