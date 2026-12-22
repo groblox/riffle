@@ -3,12 +3,15 @@
 // skipping stones, planting flowers, floating leaves, whistling.
 import * as THREE from 'three';
 import { U } from './env.js';
-import { groundAt, waterLevel, isWater, bioAt, normalAt, flowAt, WF_Z, LAKE } from '../world/shape.js';
+import { groundAt, waterLevel, isWater, bioAt, normalAt, flowAt, streamTurb, WF_Z, LAKE } from '../world/shape.js';
 import { splashFx, dustFx } from '../fx/particles.js';
+import { waterRing } from '../fx/tackle.js';
 import { rockTopAt } from '../world/rocks.js';
 import { TREE_IDS, FLOWER_IDS } from '../ui/guide.js';
 import { flowerWilt } from '../critters/bugs.js';
 import { clamp } from '../noise.js';
+import { windPower, flatThrow, lob, touchWater, skipWords, G } from './skipping.js';
+import { creekLog, logBest } from './creeklog.js';
 
 const TREE_LABEL = { aspen: 'Quaking Aspen', spruce: 'Engelmann Spruce', juniper: 'Utah Juniper', sage: 'Big Sagebrush', rabbit: 'Rubber Rabbitbrush', willow: 'Willow & Red-osier Dogwood', oak: 'Gambel Oak' };
 const FLOWER_LABEL = ['Colorado Blue Columbine', 'Indian Paintbrush', 'Purple Aster', 'Blanketflower'];
@@ -29,8 +32,19 @@ export class Interaction {
     this.dragAcc = 0;
     this.stones = [];
     this.lastHoverT = 0;
-    this.stoneGeo = new THREE.SphereGeometry(1, 10, 8).scale(1, 0.4, 0.85);
-    this.stoneMat = new THREE.MeshStandardMaterial({ color: 0x7b746c, roughness: 0.6 });
+    this.windup = null;     // { t, key } while a skipping stone is wound up (F held, or a finger with the stone tool)
+    this.skipLog = null;    // the last throw: { skips, dist }
+    // skipping stones: a few flat pebbles, used over and over
+    const pebble = new THREE.SphereGeometry(1, 14, 9), pp = pebble.attributes.position;
+    for (let i = 0; i < pp.count; i++) { const x = pp.getX(i), y = pp.getY(i), z = pp.getZ(i); pp.setXYZ(i, x * (1 + 0.1 * Math.sin(Math.atan2(z, x) * 2 + 0.6)), Math.sign(y) * Math.abs(y) ** 0.8 * 0.3, z * 0.84); }
+    pebble.computeVertexNormals();
+    this.pebbles = [0x77706a, 0x8a6f5c, 0x5f6468, 0x948a7a, 0x6b5f58].map((color) => {
+      const m = new THREE.Mesh(pebble, new THREE.MeshStandardMaterial({ color, roughness: 0.45 }));
+      m.castShadow = true; m.visible = false;
+      app.scene.add(m);
+      return m;
+    });
+    this.nextPebble = 0;
     // soft cursor ring that hugs the ground / water
     const ringGeo = new THREE.RingGeometry(0.82, 1.0, 48).rotateX(-Math.PI / 2);
     this.ringMat = new THREE.MeshBasicMaterial({ color: 0xfff1dc, transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending });
@@ -41,7 +55,7 @@ export class Interaction {
     const c = app.controls;
     c.on('click', (e) => { this.ringPulse = 1; this.click(e); });
     c.on('down', () => { this.dragging = true; this.pressDown(); });
-    c.on('up', () => { this.dragging = false; this.pressUp(); });
+    c.on('up', (e) => { this.dragging = false; this.pressUp(e); });
     this.press = null;      // stone under the pointer when the button went down
     this.carrying = null;   // stone being carried
     app.rocks.onImpact = (rk, x, y, z, speed, water, what) => this.rockImpact(rk, x, y, z, speed, water, what);
@@ -62,16 +76,15 @@ export class Interaction {
     // the pickables that never move (trees, shrubs, flowers, stones) are gathered once, and again only when one of
     // those sets changes; animals, the camp and fossils are asked at each pick, as they move and come and go
     this.still = []; this.stillKey = '';
-    // the tarn has no ripple simulation of its own: a few pooled rings stand in for a splash, a skip, a rise
+    // rings drawn on the water: they stand in for a splash on the tarn, which has no ripple simulation of its own, and
+    // sharpen the ones worth noticing on the creek (a skip, a rise)
     this.rings = [];
-    const rg = new THREE.RingGeometry(0.86, 1, 40).rotateX(-Math.PI / 2);
-    for (let i = 0; i < 10; i++) {
-      const m = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: 0xe4f6ff, transparent: true, opacity: 0, depthWrite: false }));
-      m.visible = false; m.frustumCulled = false; m.renderOrder = 4;
+    for (let i = 0; i < 24; i++) {
+      const m = waterRing();
       app.overlay.add(m);
-      this.rings.push({ m, t: 1, life: 1, r: 1, a: 0 });
+      this.rings.push({ m, t: 1, life: 1, r: 1, a: 0, tarn: true });
     }
-    this.tarnBoats = [];       // leaf boats on the tarn (the leaf system floats them on the creek only)
+    this._rf = { x: 0, z: 0 };
   }
 
   // ---- water anywhere: the creek, or the alpine tarn ----
@@ -87,16 +100,17 @@ export class Interaction {
     if (this.nearTarn(x, z)) this.ripple(x, z, radius, strength);
     else this.app.water.disturb(x, z, radius, strength);
   }
-  ripple(x, z, radius = 0.4, strength = 0.06) {
+  ripple(x, z, radius = 0.4, strength = 0.06, y = LAKE.y) {
     let R = null;   // a free ring, or else the one nearest its end
     for (const q of this.rings) {
       if (!q.m.visible) { R = q; break; }
       if (!R || q.t / q.life > R.t / R.life) R = q;
     }
     R.t = 0; R.life = 1.1 + Math.min(1.4, strength * 14); R.r = radius; R.a = clamp(0.25 + strength * 5, 0.25, 0.75);
-    R.m.position.set(x, LAKE.y + 0.02, z);
+    R.tarn = y === LAKE.y; R.y = y;
+    R.m.position.set(x, y + (R.tarn ? 0.02 : 0.03 + this.app.water.surfaceOffset(x, z)), z);
     R.m.scale.setScalar(radius * 0.5);
-    R.m.material.opacity = R.a;
+    R.m.material.uniforms.uA.value = R.a;
     R.m.visible = true;
   }
   updateRings(dt) {
@@ -106,32 +120,29 @@ export class Interaction {
       const k = R.t / R.life;
       if (k >= 1) { R.m.visible = false; continue; }
       R.m.scale.setScalar(R.r * (0.5 + k * 3.2));
-      R.m.material.opacity = R.a * (1 - k) * (1 - k);
+      R.m.material.uniforms.uA.value = R.a * (1 - k) * (1 - k);
+      if (R.tarn) continue;
+      // on the creek a ring goes along with the current, on whatever the surface is doing
+      const p = R.m.position, f = flowAt(p.x, p.z, this._rf);
+      p.x += f.x * dt * 0.85; p.z += f.z * dt * 0.85;
+      if (Math.abs(p.z - WF_Z) < 1.5) { R.m.visible = false; continue; }
+      p.y = waterLevel(p.z) + 0.03 + this.app.water.surfaceOffset(p.x, p.z);
     }
   }
-  // leaf boats on the tarn: the wind nudges them about its still surface, and they keep off the shore
-  updateTarnBoats(dt) {
-    const B = this.tarnBoats, w = U.uWind.value, t = U.uTime.value;
-    for (let i = B.length - 1; i >= 0; i--) {
-      const b = B[i], L = b.L;
-      b.t += dt;
-      if (b.t > b.life || L.age > L.life) { B.splice(i, 1); continue; }
-      L.mode = 'tarn';   // (any mode but 'fall' or 'water' leaves the leaf to us; it is drawn lying flat)
-      const vx = w.x * w.z * 0.12 + Math.sin(t * 0.3 + L.seed) * 0.03, vz = w.y * w.z * 0.12 + Math.cos(t * 0.27 + L.seed) * 0.03;
-      const nx = L.x + vx * dt, nz = L.z + vz * dt;
-      if (tarnAt(nx, nz, groundAt(nx, nz) + 0.05)) { L.x = nx; L.z = nz; }
-      L.y = LAKE.y + 0.012 + Math.sin(t * 2 + L.seed) * 0.003;
-      L.ry += Math.sin(t * 0.5 + L.seed) * 0.25 * dt;
-      if (Math.random() < dt * 0.3) this.ripple(L.x, L.z, 0.15, 0.004);
-    }
-  }
-
   setTool(t) {
     // seated in a chair or the tent the hands are only for looking about (TR-082, GP-038-5): no tool, a word instead
     if (t && this.tool !== t && this.app.controls.seat) { this.seatedHint(t === 'fish' ? 'fish' : 'do that'); return; }
+    this.cancel();
     this.tool = this.tool === t ? null : t;
     this.app.ui.setTool(this.tool);
     this.app.fishing.setOn(this.tool === 'fish');
+  }
+
+  // a gesture half made is dropped (the window changed, the field guide came up, another tool was picked): a stone being
+  // wound up goes back in the pocket, a loaded cast comes down
+  cancel() {
+    if (this.windup) { this.windup = null; this.app.controls.noPan = false; }
+    if (this.app.fishing) this.app.fishing.cancel();
   }
 
   // what a key or a tool button that needs your feet says while you sit (at most every couple of seconds)
@@ -276,7 +287,7 @@ export class Interaction {
 
   update(dt) {
     const a = this.app, c = a.controls, touch = c.touch;
-    const placing = a.camp && a.camp.placing;
+    const placing = a.camp && a.camp.placing, angling = this.tool === 'fish';
     const ray = this.setRay();
     const cur = this.cursor;
     this.tapT = c.panning || c.touches.size > 1 ? 0 : Math.max(0, this.tapT - dt);
@@ -304,13 +315,16 @@ export class Interaction {
       const m = c.mouse;
       if (touch) {
         let reach = null;
-        if (!placing && !this.carrying && c.held && cur.active) reach = this.pickReach(ray, this.hitOk ? this._hit : null);
-        this.hovered = placing || this.carrying ? null : reach ? this.pickObject(ray, reach[0], reach[1]) : this.tapT > 0 ? this.tapPick : null;
+        if (!placing && !this.carrying && !angling && c.held && cur.active) reach = this.pickReach(ray, this.hitOk ? this._hit : null);
+        this.hovered = placing || this.carrying || angling ? null : reach ? this.pickObject(ray, reach[0], reach[1]) : this.tapT > 0 ? this.tapPick : null;
         if (placing) a.ui.showTooltip(cur.active ? a.camp.placeLabel : null, m.x, m.y, a.camp.placeHint, true);
         else a.ui.showTooltip(this.hovered && !c.panning ? this.hovered.label : null, m.x, m.y, this.hovered && this.hovered.hint, true);
       } else {
         let hov = null;
-        if (c.enabled && a.pointerInside && !this.carrying && !placing) {
+        // (riding a leaf boat, the world goes by under a still pointer: only name what is pointed at)
+        const idle = a.boats && a.boats.riding && m.x === this.hoverX && m.y === this.hoverY;
+        this.hoverX = m.x; this.hoverY = m.y;
+        if (c.enabled && a.pointerInside && !this.carrying && !placing && !angling && !idle) {
           const reach = this.pickReach(ray, cur.active && this.hitOk ? this._hit : null);
           hov = this.pickObject(ray, reach[0], reach[1]);
         }
@@ -347,22 +361,23 @@ export class Interaction {
         if (Math.random() < 0.08) a.audio.play('plop', { x: cur.x, y: cur.y, z: cur.z, gain: 0.25 });
       }
     }
+    if (this.windup) this.wind(dt);
     this.updateStones(dt);
     this.updateRings(dt);
-    if (this.tarnBoats.length) this.updateTarnBoats(dt);
     // cursor ring
     const show = cur.active && !c.dragging || (cur.active && c.leftDown);
-    const target = show && !a.ui.hidden ? (this.hovered || this.carrying ? 0.55 : 0.22) : 0;
+    const wound = this.windup ? windPower(this.windup.t) : 0;
+    const target = show && !a.ui.hidden && !angling ? (wound ? 0.3 + wound * 0.45 : this.hovered || this.carrying ? 0.55 : 0.22) : 0;
     this.ringMat.opacity += (target - this.ringMat.opacity) * Math.min(1, dt * 10);
     if (cur.active) {
       const n = cur.water ? this._up : normalAt(cur.x, cur.z, this._nrm || (this._nrm = new THREE.Vector3()));
       const camD = a.camera.position.distanceTo(this._curV.set(cur.x, cur.y, cur.z));
       this.ringPulse = Math.max(0, this.ringPulse - dt * 2.5);
-      const s = clamp(camD * 0.012, 0.18, 1.6) * (1 + this.ringPulse * 0.8) * (this.hovered ? 1.15 + Math.sin(U.uTime.value * 6) * 0.06 : 1);
+      const s = clamp(camD * 0.012, 0.18, 1.6) * (1 + this.ringPulse * 0.8) * (wound ? 1.5 - wound : this.hovered ? 1.15 + Math.sin(U.uTime.value * 6) * 0.06 : 1);
       this.ring.position.set(cur.x, cur.y + 0.03, cur.z);
       this.ring.quaternion.setFromUnitVectors(this._up, n);
       this.ring.scale.setScalar(s);
-      this.ringMat.color.set(this.carrying ? 0xffe2a8 : this.hovered ? 0xffc27a : cur.water ? 0xbff3ff : 0xfff1dc);
+      this.ringMat.color.set(this.carrying || wound ? 0xffe2a8 : this.hovered ? 0xffc27a : cur.water ? 0xbff3ff : 0xfff1dc);
     }
   }
 
@@ -381,7 +396,7 @@ export class Interaction {
       if (touch) { if (hit) this.pin = hit; } else a.camp.confirm();
       return;
     }
-    if (this.tool === 'fish') { a.fishing.click(hit); return; }
+    if (this.tool === 'fish' || performance.now() - (this.thrownAt || 0) < 80) return;   // (the press and its release have done it all)
     if (this.tool && hit) { this.useTool(hit); return; }
     const reach = this.pickReach(ray, hit);
     const p = this.pickObject(ray, reach[0], reach[1]);
@@ -453,6 +468,7 @@ export class Interaction {
       case 'under': a.under.poke(o); break;
       case 'camp': a.camp.click(o); break;
       case 'fossil': a.fossils.collect(o); break;
+      case 'boat': a.boats.ride(o); break;
       default: break;
     }
   }
@@ -520,15 +536,23 @@ export class Interaction {
     this.press = null;
     if ((a.camp && a.camp.placing) || a.controls.seat) return;
     if (this.tool === 'fish') { a.fishing.press(); return; }
-    const ray = this.setRay(), reach = this.pickReach(ray, this.marchGround(ray, 700, this._hit));
+    const ray = this.setRay(), hit = this.marchGround(ray, 700, this._hit);
+    // the stone tool: a finger down on the water winds up, and lifts to throw
+    if (this.tool === 'stone' && hit && hit.water) { this.windup = { t: 0, key: false }; a.controls.noPan = true; return; }
+    const reach = this.pickReach(ray, hit);
     const p = this.pickObject(ray, reach[0], reach[1]);
     if (p && p.kind === 'rock' && a.rocks.canCarry(p.obj) && !p.obj.moving) this.press = p.obj;
   }
 
-  pressUp() {
+  pressUp(e) {
     const a = this.app;
     this.press = null;
-    if (this.tool === 'fish') a.fishing.release();
+    if (this.tool === 'fish') a.fishing.release(e);
+    if (this.windup && !this.windup.key) {
+      const c = a.controls, off = (e && e.type === 'pointercancel') || (c.touch && c.multi);
+      this.thrownAt = performance.now();
+      if (off) this.cancel(); else this.letFly();
+    }
     if (this.carrying) { a.rocks.release(this.carrying); this.carrying = null; }
   }
 
@@ -568,8 +592,8 @@ export class Interaction {
     rk.restOn = under;
     let n = 1;
     for (let r = rk.restOn; r && n < 12; r = r.restOn) n++;
-    if (n >= 3 && n > (this.bestCairn || 2)) {
-      this.bestCairn = n;
+    if (n >= 3 && n > Math.max(2, creekLog().cairn)) {
+      logBest('cairn', n);
       a.ui.toast(`<div class="t-n">A cairn of ${n}</div><div class="t-l">${n >= 5 ? 'remarkably steady hands' : 'steady hands'}</div>`, 'small', 2600);
       a.audio.play('chime', { x: rk.cx, y: rk.center.y, z: rk.cz, gain: 0.5, wet: 0.5 });
     }
@@ -633,19 +657,7 @@ export class Interaction {
     return true;
   }
 
-  floatLeaf(p) {
-    if (!p.water) return false;
-    const a = this.app;
-    const tarn = this.nearTarn(p.x, p.z);
-    a.leaves.spawn(p.x, p.y + 0.02, p.z, [0.95, 0.6, 0.1], { mode: tarn ? 'tarn' : 'water', boat: true, life: 240 });
-    if (tarn) {
-      const L = a.leaves.items[a.leaves.items.length - 1];
-      if (L) { L.y = LAKE.y + 0.012; this.tarnBoats.push({ L, t: 0, life: 240 }); }
-    }
-    this.disturb(p.x, p.z, 0.3, 0.02);
-    a.audio.play('plop', { x: p.x, y: p.y, z: p.z, gain: 0.3 });
-    return true;
-  }
+  floatLeaf(p) { return p.water && this.app.boats.launch(p.x, p.z); }
 
   whistle() {
     const a = this.app, f = a.controls.smoothTarget;
@@ -662,81 +674,117 @@ export class Interaction {
     for (const c of [...a.chipmunks.list, ...a.squirrels.list]) if (Math.hypot(c.x - cur.x, c.z - cur.z) < 25) { c.state = 'idle'; c.sit = 1; c.timer = 3; }
   }
 
-  // ---- stones ----
-  throwStone(p = this.cursor) {
+  // ---- skipping stones (core/skipping.js has the physics) ----
+  // winding up: the ring under the pointer draws in as the arm goes back
+  wind(dt) {
+    const c = this.app.controls, w = this.windup;
+    w.t += dt;
+    if (c.touches.size > 1 || c.seat || !c.enabled) { this.cancel(); return; }
+    if (w.key && !c.keys.has('KeyF')) this.letFly();
+  }
+  letFly() {
+    const w = this.windup;
+    this.windup = null; this.app.controls.noPan = false;
+    if (w && !this.throwStone(this.cursor, windPower(w.t))) this.app.audio.play('tick', { gain: 0.3 });
+  }
+
+  // throw at a point: flat and spinning over water, so that it first touches down about there; a lob onto land
+  throwStone(p = this.cursor, power = windPower(0)) {
     const a = this.app;
-    const cur = p;
-    if (p === this.cursor && !cur.active) return false;
-    const cam = a.camera.position;
-    const fwd = new THREE.Vector3(cur.x - cam.x, 0, cur.z - cam.z);
-    const dist = fwd.length();
-    fwd.normalize();
-    // throw from a little ahead of the camera (or near the target when zoomed out)
-    const startDist = Math.max(0, dist - 22);
-    const sx = cam.x + fwd.x * Math.max(1.5, startDist), sz = cam.z + fwd.z * Math.max(1.5, startDist);
-    const sy = this.surfaceY(sx, sz) + 1.4;
-    const tx = cur.x, ty = cur.y, tz = cur.z;
-    const dx = tx - sx, dz = tz - sz, hd = Math.hypot(dx, dz);
-    const speed = clamp(hd / 0.9, 8, 22);
-    const T = hd / speed;
-    const vy = (ty - sy) / T + 0.5 * 9.8 * T;
-    const m = new THREE.Mesh(this.stoneGeo, this.stoneMat);
-    m.scale.setScalar(0.07); m.castShadow = true;
-    a.scene.add(m);
-    this.stones.push({ m, x: sx, y: sy, z: sz, vx: dx / T, vy, vz: dz / T, skips: 0, state: 'air', spin: 0, life: 0 });
-    a.audio.play('throw', { x: sx, y: sy, z: sz, gain: 0.5 });
+    if (p === this.cursor && !p.active) return false;
+    const cam = a.camera.position, L = Math.hypot(p.x - cam.x, p.z - cam.z) || 1, ux = (p.x - cam.x) / L, uz = (p.z - cam.z) / L;
+    let s = null;
+    if (p.water) {
+      // it leaves from low over the water, a few metres short of the mark
+      const lead = Math.min(L - 0.8, (7 + 5.2 * power) * 0.44);
+      let d = lead;
+      while (d > 1 && this.waterY(p.x - ux * d, p.z - uz * d) === null) d -= 0.25;
+      if (lead > 0.9 && a.rocks.supportAt(p.x - ux * d, p.z - uz * d) < p.y + 0.5) s = flatThrow(p.x - ux * d, p.z - uz * d, p.x, p.z, p.y, power);
+    }
+    if (!s) {
+      const back = clamp(L - 1.5, 0.5, 12), sx = p.x - ux * back, sz = p.z - uz * back;
+      s = lob(sx, this.surfaceY(sx, sz) + 1.4, sz, p.x, p.y, p.z);
+    }
+    const m = this.pebbles[this.nextPebble]; this.nextPebble = (this.nextPebble + 1) % this.pebbles.length;
+    const old = this.stones.findIndex((q) => q.m === m);
+    if (old >= 0) this.stones.splice(old, 1);
+    m.visible = true;
+    Object.assign(s, { m, x0: s.x, z0: s.z, state: 'air', life: 0, turn: 0, knocks: 0, tilt: 0.12 });
+    this.stones.push(s);
+    a.audio.play('throw', { x: s.x, y: s.y, z: s.z, gain: 0.35 + power * 0.3 });
     return true;
   }
 
   updateStones(dt) {
-    const a = this.app;
+    const a = this.app, cam = a.camera.position;
     for (let i = this.stones.length - 1; i >= 0; i--) {
       const s = this.stones[i];
       s.life += dt;
-      if (s.state === 'air') {
-        s.vy -= 9.8 * dt;
-        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
-        s.spin += dt * 30;
-        const wy = this.waterY(s.x, s.z), wl = wy ?? waterLevel(s.z);
-        if (wy !== null && s.y <= wl) {
-          const hs = Math.hypot(s.vx, s.vz);
-          const angle = Math.atan2(-s.vy, hs);
-          if (hs > 3.2 && angle < 0.42 && s.skips < 14) {
-            s.skips++;
-            s.y = wl; s.vy = -s.vy * 0.62; s.vx *= 0.82; s.vz *= 0.82;
-            this.disturb(s.x, s.z, 0.28, 0.035);
-            splashFx(a.parts, s.x, wl, s.z, 0.12);
-            a.audio.play('skip', { x: s.x, y: wl, z: s.z, gain: 0.7 });
-          } else {
-            this.disturb(s.x, s.z, 0.35, 0.06);
-            splashFx(a.parts, s.x, wl, s.z, 0.35);
-            a.audio.play('plop', { x: s.x, y: wl, z: s.z, gain: 0.8 });
-            a.fish.scare(s.x, s.z, 3);
-            if (s.skips >= 2) a.ui.toast(`${s.skips} skips${s.skips >= 6 ? ' — beautiful' : s.skips >= 4 ? ' — nice!' : ''}`, 'skip', 2000);
-            s.state = 'sink'; s.life = 0;
-          }
-        } else if (s.y <= groundAt(s.x, s.z)) {
-          s.y = groundAt(s.x, s.z) + 0.02;
-          a.audio.play('clack', { x: s.x, y: s.y, z: s.z, gain: 0.6, size: 0.5 });
-          dustFx(a.parts, s.x, s.y, s.z);
-          this.scareAll(s.x, s.z, 3);
-          s.state = 'rest'; s.life = 0;
-        }
-      } else if (s.state === 'sink') {
-        s.y -= dt * 0.5;
-        if (s.life > 2.5 || s.y < groundAt(s.x, s.z)) { a.scene.remove(s.m); this.stones.splice(i, 1); continue; }
-      } else if (s.state === 'rest' && s.life > 30) { a.scene.remove(s.m); this.stones.splice(i, 1); continue; }
+      if (s.state === 'air') { for (let k = 0; k < 2 && s.state === 'air'; k++) this.flyStone(s, dt / 2); s.turn += s.hand * dt * (14 + 26 * s.spin); }
+      else if (s.state === 'sink') { s.y -= dt * 0.55; s.x += s.vx * dt * 0.12; s.z += s.vz * dt * 0.12; s.tilt += dt * 0.8; }
+      if ((s.state === 'sink' && (s.life > 3 || s.y < groundAt(s.x, s.z))) || (s.state === 'rest' && s.life > 30)) { s.m.visible = false; this.stones.splice(i, 1); continue; }
+      const d = Math.hypot(s.x - cam.x, s.y - cam.y, s.z - cam.z);
+      s.m.scale.setScalar(Math.max(0.06, s.state === 'air' ? d * 0.0065 : 0));   // (big enough to follow across a pool)
       s.m.position.set(s.x, s.y, s.z);
-      s.m.rotation.set(0, s.spin, 0);
+      s.m.rotation.set(s.tilt * Math.sin(s.turn), s.turn, s.tilt);
     }
+  }
+  flyStone(s, dt) {
+    const a = this.app;
+    s.vy -= G * dt;
+    s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+    const top = a.rocks.supportAt(s.x, s.z), wy = this.waterY(s.x, s.z);
+    if (s.y <= top && (wy === null || top > wy - 0.02)) {
+      // stone on stone: it cracks off the boulder and tumbles away, or comes to rest on the ground
+      const boulder = top > groundAt(s.x, s.z) + 0.05, hard = Math.hypot(s.vx, s.vy, s.vz);
+      a.audio.play('clack', { x: s.x, y: top, z: s.z, gain: 0.3 + Math.min(0.4, hard * 0.04), size: 0.4 });
+      dustFx(a.parts, s.x, Math.max(s.y, top - 0.3), s.z);
+      if (s.knocks++ < 2 && hard > 2.5) {
+        const e = 0.3, gx = a.rocks.supportAt(s.x + e, s.z) - a.rocks.supportAt(s.x - e, s.z), gz = a.rocks.supportAt(s.x, s.z + e) - a.rocks.supportAt(s.x, s.z - e), l = Math.hypot(gx, gz) || 1;
+        const into = (s.vx * gx + s.vz * gz) / l;
+        if (boulder && into > 0) { s.vx -= gx / l * into * 1.45; s.vz -= gz / l * into * 1.45; s.x -= gx / l * 0.12; s.z -= gz / l * 0.12; } else s.y = top + 0.02;
+        s.vx *= 0.45; s.vz *= 0.45; s.vy = Math.max(1.1, Math.abs(s.vy) * 0.35); s.spin *= 0.5; s.tilt = 0.6;
+      } else { s.y = top + 0.02; s.state = 'rest'; s.life = 0; s.tilt = 0.05; this.scareAll(s.x, s.z, 3); this.thrown(s); }
+      return;
+    }
+    if (wy === null || s.y > wy) return;
+    s.y = wy;
+    const calm = this.nearTarn(s.x, s.z) ? 1 : clamp(1.15 - streamTurb(s.z) * 1.1, 0, 1), n = s.skips, u = Math.hypot(s.vx, s.vz);
+    if (touchWater(s, calm)) {
+      // it planes off: a crisp ring, a fan of drops thrown on ahead, and a note a little higher each time
+      const k = clamp(1 - n * 0.06, 0.35, 1);
+      this.disturb(s.x, s.z, 0.26, 0.03 * k);
+      if (!this.nearTarn(s.x, s.z)) this.ripple(s.x, s.z, 0.15 + 0.12 * k, 0.03 + 0.04 * k, wy);
+      for (let i = 0; i < 9 * k + 2; i++) a.streaks.spawn({ x: s.x, y: wy + 0.02, z: s.z, vx: s.vx * (0.15 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.3, vy: (0.7 + Math.random() * 1.5) * k, vz: s.vz * (0.15 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.3, life: 0.6, radius: 0.004 + Math.random() * 0.006, ripple: false });
+      a.audio.play('skip', { x: s.x, y: wy, z: s.z, gain: 0.35 + 0.4 * k, pitch: 1 + Math.min(n, 14) * 0.055 });
+      a.fish.scare(s.x, s.z, 1);
+      return;
+    }
+    const k = clamp(u / 9 + Math.abs(s.vy) / 8, 0.2, 1);
+    this.disturb(s.x, s.z, 0.35, 0.03 + 0.04 * k);
+    if (!this.nearTarn(s.x, s.z)) this.ripple(s.x, s.z, 0.3, 0.06, wy);
+    splashFx(a.parts, s.x, wy, s.z, 0.12 + 0.28 * k);
+    a.audio.play('plop', { x: s.x, y: wy, z: s.z, gain: 0.45 + 0.4 * k });
+    a.fish.scare(s.x, s.z, 3);
+    s.state = 'sink'; s.life = 0;
+    this.thrown(s);
+  }
+  // the throw is over: say how many, if it was any good, and keep the best
+  thrown(s) {
+    const n = s.skips;
+    this.skipLog = { skips: n, dist: Math.hypot(s.x - s.x0, s.z - s.z0) };
+    if (!n) return;
+    const w = skipWords(n, logBest('skip', n));
+    if (w) this.app.ui.toast(`<div class="t-n">${w.count}</div>${w.note ? `<div class="t-l">${w.note}</div>` : ''}`, 'small skips', 2200);
   }
 
   key(e) {
     const a = this.app;
     if (!a.controls.enabled) return;
+    if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; }
     const cur = this.cursor;
     switch (e.code) {
-      case 'KeyF': this.throwStone(); break;
+      case 'KeyF': if (!this.windup && this.tool !== 'fish' && cur.active) this.windup = { t: 0, key: true }; break;   // (thrown when the key comes up)
       case 'KeyL': this.setTool('fish'); break;
       case 'KeyK': if (this.tool === 'fish') a.fishing.toggleFly(); break;
       case 'KeyC': if (a.camp && !this.carrying) a.camp.toggle(); break;
@@ -746,6 +794,7 @@ export class Interaction {
       case 'Escape':
         // Esc closes the field guide first (main.js); otherwise it puts the rod away, then gets up or cancels a camp
         if (this.tool === 'fish' && !(a.ui.folio && a.ui.folio.want)) { this.setTool(null); break; }
+        if (a.boats && a.boats.riding) a.boats.letGo();
         if (a.camp && !a.camp.getUp()) a.camp.cancel();
         break;
       case 'KeyZ': if (a.camp) a.camp.sleep(); break;

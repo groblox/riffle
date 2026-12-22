@@ -1,7 +1,8 @@
 // CI smoke check: boot the production build (vite preview) in headless Chromium on SwiftShader and fail on any
 // console error, WebGL error, shader compile/link error or uncaught page error. The low-quality boot then plays on:
 // the view panned under a stopped sun (the canyon's shadows must not follow it), winter, a creek stone dragged onto the
-// waterfall's lip and dropped, then a narrow phone screen.
+// waterfall's lip and dropped, a trout caught, a stone skipped and a leaf boat floated, then a narrow phone screen (with
+// the trout still in the net).
 // Run `npm run build` first, then `npm run smoke`.
 //   SMOKE_PORT  preview port (default 5240)
 //   SMOKE_OUT   where the verification PNGs go (default smoke-artifacts/, git-ignored)
@@ -39,6 +40,7 @@ const CORRUPT = {
   'riffle.bestCatch': 'undefined',
   'riffle.fly': '{{{',
   'riffle.catches': 'many',
+  'riffle.log': '{"skip":"far","boat":null}',
   'riffle.fossils': 'NaN?',
   'riffle.fxLevel': 'loud',
   'riffle.musicLevel': '{}',
@@ -132,6 +134,36 @@ function dragStoneOverLip() {
   return { moved: !rk.moving, wakes, rebuilt: falls.chuteMesh.geometry.uuid !== before, chutes: falls.chutes.length };
 }
 
+// The creek's toys, stepped by hand too: the rod taken up, a cast, a trout that takes, the fight and the net; a stone
+// skipped; a leaf boat set down.
+function playToys() {
+  const r = window.__riffle, { fishing: f, interact, controls, camera, boats, shape } = r, dt = 1 / 30, out = {};
+  const step = () => { controls.update(dt); camera.updateMatrixWorld(); r.fish.update(dt, camera.position); f.update(dt); };
+  interact.setTool('fish');
+  for (let i = 0; i < 90; i++) step();
+  for (let D = 12; D > 3 && !f.aimP.ok; D -= 0.5) f.aimAt({ x: f.grip.x + f.F.x * D, z: f.grip.z + f.F.z * D });
+  if (!f.aimP.ok) return { error: 'no water in front of the angler' };
+  f.cast({ t: 1, out: f.aimP.D, sweet: 0.1, over: 0 });
+  for (let i = 0; i < 90 && f.state !== 'drift'; i++) step();
+  out.drift = f.state === 'drift';
+  if (!f.fish) f.interest(r.fish.list.find((q) => q.state === 'hold'), f.fly.y);
+  f.fish.x = f.fly.x; f.fish.z = f.fly.z;
+  f.strike(); f.press();
+  out.fight = f.state === 'fight';
+  for (let i = 0; i < 1800 && f.state === 'fight'; i++) { controls.leftDown = f.fight.T < 0.85; step(); }
+  controls.leftDown = false;
+  for (let i = 0; i < 45; i++) step();
+  out.net = f.state === 'net' && f.logged;
+  const z = 20, x = shape.streamCenter(z), y = shape.waterLevel(z);
+  interact.throwStone({ x, y, z, water: true }, 1);
+  for (let i = 0; i < 600 && interact.stones.some((s) => s.state === 'air'); i++) interact.updateStones(dt);
+  out.stone = !!interact.skipLog;
+  out.launched = boats.launch(shape.streamCenter(-4), -4);
+  for (let i = 0; i < 120; i++) boats.update(dt);
+  out.sailing = boats.list.length > 0 && boats.list[0].mode === 'sail';
+  return out;
+}
+
 // half-float texels whose exponent is all ones are NaN or infinity: either means the creek solver has blown up
 function badSolverTexels() {
   const { renderer, water } = window.__riffle, rt = water.hydro.stateA;
@@ -210,6 +242,9 @@ async function play(page, failures) {
     if (!stone.rebuilt) failures.push('dropping a stone at the lip did not rebuild the falls');
     if (!stone.chutes) failures.push('the falls ran dry');
   }
+  const toys = await page.evaluate(playToys);
+  if (toys.error) failures.push(toys.error);
+  else for (const [k, ok] of Object.entries(toys)) if (!ok) failures.push(`the creek's toys: '${k}' did not happen`);
   await page.setViewportSize({ width: 390, height: 844 });
   const target = await page.evaluate(() => window.__smokeDraw(2));
   await page.waitForFunction((n) => window.__riffle.renderStats.drawn >= n, target, { timeout: BOOT_TIMEOUT, polling: 250 });

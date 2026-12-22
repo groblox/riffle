@@ -403,9 +403,13 @@ export class AudioEngine {
       }
       case 'sip': this.bub(out, t, rand(900, 1300), 0.12, 0.5); this.bub(out, t + 0.03, rand(1600, 2200), 0.05, 0.2); break;
       case 'skip': {
-        this.burst(out, t, 0.012, 0.3, 'highpass', 3000, 0.7);
-        this.bub(out, t + 0.005, rand(1100, 1500), 0.12, 0.4);
-        this.burst(out, t, 0.08, 0.08, 'bandpass', 2200, 0.8, 900, this.pink);
+        // a flat stone slapping off the surface: a tick, then the little cavity it leaves chirping shut, higher as the
+        // stone slows and its hops shorten (pitch)
+        const p = o.pitch ?? 1;
+        this.burst(out, t, 0.011, 0.3, 'highpass', 2800 * p, 0.7);
+        this.bub(out, t + 0.004, rand(880, 1000) * p, 0.2, 0.45);
+        this.bub(out, t + 0.03, rand(1500, 1900) * p, 0.06, 0.25);
+        this.burst(out, t, 0.07, 0.07, 'bandpass', 1900 * p, 0.8, 900, this.pink);
         break;
       }
       case 'throw': this.burst(out, t, 0.25, 0.12, 'bandpass', 600, 1.2, 2200); break;
@@ -415,6 +419,49 @@ export class AudioEngine {
         this.burst(out, t + 0.08, 0.12, 0.055, 'highpass', 2800 * p, 0.9);
         break;
       }
+      // the fly (and a little line) coming down on the water: a breath, a tick, a drop
+      case 'flylay': {
+        this.burst(out, t, 0.09, 0.035 * size, 'bandpass', 2600, 0.8, 1300, this.pink);
+        this.bub(out, t + 0.03, rand(1250, 1600) / Math.sqrt(size), 0.13 * size, 0.4);
+        this.bub(out, t + 0.075, rand(2100, 2700), 0.035, 0.2);
+        break;
+      }
+      // a trout taking off the top: the slurp as its mouth opens under the fly, a boil, and a few late bubbles
+      case 'rise': {
+        const k = 1 / Math.sqrt(clamp(size, 0.5, 1.6));
+        this.tone(out, 'sine', 210 * k, 95 * k, t, 0.11, 0.22, 0.004);
+        this.bub(out, t + 0.006, rand(420, 520) * k, 0.38, 0.75);
+        this.burst(out, t, 0.14, 0.17, 'bandpass', 1300 * k, 0.7, 520, this.pink);
+        this.burst(out, t + 0.02, 0.07, 0.07, 'highpass', 3600, 0.7);
+        for (let i = 0; i < 5; i++) this.bub(out, t + rand(0.07, 0.34), rand(800, 2100), rand(0.04, 0.1), 0.15);
+        break;
+      }
+      // line stripped off the reel against its click: a short purr (called again and again while the fish runs)
+      case 'zing': {
+        const p = (o.pitch ?? 1) * rand(0.98, 1.02);
+        for (let i = 0; i < 6; i++) this.modes(out, t + i * 0.0165 / p, [[2500 * p, 0.0035, 0.17], [5100 * p, 0.002, 0.07]]);
+        this.burst(out, t, 0.1, 0.03, 'bandpass', 4200 * p, 2.5, null, this.pink);
+        break;
+      }
+      // a hand's pull of line through the guides
+      case 'strip': {
+        const p = o.pitch ?? 1;
+        this.burst(out, t, 0.16, 0.13, 'bandpass', 1500 * p, 1.6, 2700 * p, this.pink);
+        this.modes(out, t + 0.15, [[1900 * p, 0.004, 0.06]]);
+        break;
+      }
+      // the net: wood knocks the reel, and the bag comes up streaming
+      case 'net': {
+        this.modes(out, t, [[rand(300, 340), 0.02, 0.22], [rand(760, 840), 0.01, 0.1]]);
+        this.burst(out, t + 0.1, 0.5, 0.1, 'bandpass', 2100, 0.6, 900, this.pink);
+        for (let i = 0; i < 11; i++) this.bub(out, t + rand(0.35, 1.5), rand(900, 2600), rand(0.03, 0.09), rand(0.15, 0.4));
+        break;
+      }
+      // a leaf boat: let go of (a papery whisper), and knocking off a stone (a tiny hollow tap)
+      case 'leafset': this.flutter(out, t, 0.2, 0.16, 3000, 0.8, 60); break;
+      case 'leafknock': this.modes(out, t, [[rand(520, 640), 0.012, 0.3], [rand(1300, 1500), 0.006, 0.12]]); this.bub(out, t + 0.02, rand(900, 1300), 0.06, 0.3); break;
+      // a note made in the margin of the field guide
+      case 'pencil': for (const [d, l] of [[0, 0.09], [0.13, 0.06], [0.23, 0.14]]) this.flutter(out, t + d, l, 0.13, 4300, 1.4, 90); break;
       case 'reel': {
         const p = (o.pitch ?? 1) * rand(0.96, 1.04);
         this.modes(out, t, [[2150 * p, 0.0045, 0.16], [4300 * p, 0.0025, 0.08]]);

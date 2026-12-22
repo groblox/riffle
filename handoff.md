@@ -155,8 +155,10 @@ This is the single source of truth for the land, and everything else samples it.
 | Camp | `world/camp.js` | placement ghost and validity check (`camp.check`), tent, chairs, fire, lantern, sitting and tent views |
 | Fossils | `world/fossils.js` | six fossil types under about 3% of liftable stones; collected via `riffle.fossils` |
 | Critters | `critters/*.js` | `kit.js` has shared helpers and the coats (`critterMaterial({ coat })`: fur, down, plume, scales…; shade from cliffs and trees is looked up 1.2 m sunward, see `takeShade`); fish, butterflies and dragonflies are instanced and posed in their vertex shaders; `contact.js` draws the soft patch under each standing animal in one call; `model.js` builds the bodies (`loft` sweeps a painted skin along a spine, with a `color(q)` callback that gets the angle `q.a` around the body, 0 on the spine; `limb`, `pair`, `eyes`, `wingGeo` for feathered wings with separated primaries). Thin markings need a high `rad` (30–40) or they fall between vertices; `under.js` is life under turned stones (about 50%); see *Critter specs* below |
-| Fly fishing | `core/fishing.js` | armed as the `fish` tool (`Interaction.setTool`). Input: `Interaction.pressDown/pressUp` call `Fishing.press/release` (hold to load, `FULL` s for full power), and taps go to `Fishing.click` (set the hook, mend, net). States idle → cast → drift → take → fight → net. Interest and takes depend on `KIND` (each species' taste for dry fly / nymph, pull and leaping), `hatch()` (hour and season), distance, coming from upstream, drag and size. A hooked trout gets `state = 'hooked'` and `Fishes.update` leaves it to `Fishing`; `spookT` on a fish keeps it off the fly for a while. The angler stands at the camera's focus (`placeGrip`). Rod and line are tubes rebuilt each frame. While loading or fighting, `controls.noPan` stops a finger from panning, so it can aim and steer |
-| Interaction | `core/interact.js` | picking, hover tooltips, clicks, drags, stone skipping, planting, leaf boats |
+| Fly fishing | `core/fishing.js`, `core/angling.js`, `fx/tackle.js` | armed as the `fish` tool (`Interaction.setTool`). `angling.js` holds the rules with no page or three.js in them (the four `FLIES`, each `KIND`'s taste, `hatch()` by hour/season/weather, `takeChance`, the cast's `stepLoad`/`castQuality`, the fight's `stepFight`), tested in `tests/minigames.test.mjs`; `fishing.js` plays them out; `tackle.js` is what you see (rod and line are `Tube`s rewritten in place, in the overlay; flies, indicator and net are lit meshes in the scene). `Interaction.pressDown/pressUp` call `press/release`; under `TAP` ms is a tap (mend, strip), longer loads the rod. The angler is the camera (`stance()`); `approach()` picks a clear spot on the bank. States idle → cast → drift → take → fight → net. A fish that is looking gets `f.watch` (`Fishes` turns and lifts it toward the fly); a hooked one gets `state = 'hooked'` and is left to `Fishing`; `spookT` keeps it off the fly for a while. `controls.noPan` stops a finger from panning while loading or fighting. `cancel(true)` (season change) lets everything go, `cancel()` (resize, blur) only a half-made cast |
+| Leaf boats | `world/boats.js`, `core/sailing.js` | up to six, instanced; `sailing.js` has the physics (float, knock, work loose, over the falls, under, up). `boats.ride(b)` keeps the view with one until you steer |
+| Skipping stones | `core/skipping.js`, `Interaction.throwStone` | wind up with F or the held stone tool; `touchWater` decides each hop from speed, angle and how calm the water is |
+| Interaction | `core/interact.js` | picking, hover tooltips, clicks, drags, throwing stones, planting; `ripple()` draws the clear rings on the water, `cancel()` drops a half-made gesture |
 | Camera | `core/controls.js` | orbit and walk, Shift for fine movement, soft bounds (`VIEW`), `sit(eye, yaw, pitch)` / `stand()`, touch gestures (see §5), `setAspect` widens the FOV on portrait screens (`baseFov`) |
 | Audio | `audio/audio.js` | see §4 |
 | UI | `ui/ui.js`, `ui/folio.js`, `ui/guide.js`, `ui/sketches/*`, `style.css` | dock, toasts, tooltips, hints, the touch tray and context bar; the folio field guide; entry data; SVG ink-and-wash sketches |
@@ -170,11 +172,12 @@ Vertex colours are linear: values around 0.5 render nearly white. Match the exis
 
 | Key | Holds |
 |---|---|
-| `riffle.found`, `riffle.foundMeta` | field-guide discoveries and when and how they were made |
+| `riffle.found`, `riffle.foundMeta` | field-guide discoveries: when and how they were made, and the seasons (`in`: 0–2) each has been seen in |
 | `riffle.fossils` | collected fossils |
 | `riffle.fxLevel`, `riffle.riverLevel`, `riffle.musicLevel` | the slider positions (0–1); the old `riffle.vol` / `waterVol` / `musicVol` keys are no longer read |
 | `riffle.dockFolded`, `riffle.trayFolded` | whether the dock and the touch tray are folded |
-| `riffle.catches`, `riffle.bestCatch`, `riffle.fly` | fish landed, the best (cm) per species (shown in the field guide), the fly on the line |
+| `riffle.catches`, `riffle.bestCatch`, `riffle.fly` | fish landed, the best (cm) per species (shown in the field guide), the fly on the line (`dry`, `hopper`, `nymph`, `streamer`) |
+| `riffle.log` | the creek log at the foot of the field guide: `{ skip, boat, cairn }`, your most skips, furthest leaf boat (m) and tallest cairn |
 | `riffle.quality` | `{ "q": 0–2 }`, a hand-picked graphics preset; a saved (or `?q=`) quality also turns off the first-run auto-fallback to Low, which itself is never saved |
 | `riffle.season`, `riffle.weather`, `riffle.wind` | JSON: season `0` / `1` / `2`, weather `"clear"` / `"cloudy"` / `"rain"`, the wind slider (0–1.6) |
 | `riffle.musicOn`, `riffle.muted` | JSON booleans: music on, mute-all |
@@ -302,6 +305,7 @@ No automated tests exist. Every change so far has been checked visually with the
 - Free camera: `controls.sit(eyeVec3, yaw, pitch)` then `controls.blend = 1`; `controls.stand()` returns to orbit.
 - Camp spot validity: `camp.check({x, z, rot})` returns the reason a spot is invalid.
 - Rocks: `__riffle.rocks.grab/holdAt/release/flip`, `__riffle.interact.clickRock(rk)`.
+- Toys: `__riffle.fishing` (`.state`, `.strike()` with `.fish` set), `__riffle.interact.throwStone({x, y, z, water}, power)`, `__riffle.boats.launch(x, z)` / `.ride(b)`.
 - Critters: to pose them, wrap `heron.update` / `dragonflies.update` in a freeze flag and step the original by hand (e.g. 1/30 s × N).
 - Spruce variants: move instance `t.index` of each distinct `t.leafIM` (and the trunk instance that shares its `aShake`) into a row to compare them.
 

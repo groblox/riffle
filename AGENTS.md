@@ -6,15 +6,15 @@ Interactive procedural 3D nature toy where Colorado aspen country meets Utah san
 ## Stack & Key Layout
 - Three.js (`^0.186.1`), Vite 8, plain ES modules, procedural shaders/geometry/sketches, WebAudio + recordings, `playwright-core`.
 - `src/main.js` — boot, loop, quality presets, URL params (`?play`, `?t=`, `?season=`, `?rain`, `?q=`, `?pause`, `?x=&z=&d=&yaw=&p=`).
-- `src/core/` (`env.js`, `controls.js`, `interact.js`, `fishing.js`, `storage.js`, `jobs.js` + `jobs.worker.js`), `src/gfx/pipeline.js`.
-- `src/world/` — `shape.js` (terrain/stream/trail source of truth), `hydro.js` (creek solver), `water.js`, `waterfall.js`, `lake.js`, `terrain.js`, `farland.js` / `fartrees.js` / `distance.js` (beyond the play area), `rocks.js`, `erratic.js` (the glacial erratic), `vegetation.js`, `sky.js`, `camp.js`, `fossils.js`.
+- `src/core/` (`env.js`, `controls.js`, `interact.js`, `fishing.js`, the toys' rules in `angling.js` / `skipping.js` / `sailing.js`, `creeklog.js`, `storage.js`, `jobs.js` + `jobs.worker.js`), `src/gfx/pipeline.js`.
+- `src/world/` — `shape.js` (terrain/stream/trail source of truth), `hydro.js` (creek solver), `water.js`, `waterfall.js`, `lake.js`, `terrain.js`, `farland.js` / `fartrees.js` / `distance.js` (beyond the play area), `rocks.js`, `erratic.js` (the glacial erratic), `vegetation.js`, `sky.js`, `boats.js`, `camp.js`, `fossils.js`.
 - `src/critters/`, `src/fx/`, `src/audio/audio.js`, `src/ui/` (dock, folio, SVG sketches), `public/audio/`.
 - `scripts/smoke-ci.mjs` — headless Chromium/SwiftShader smoke test. Docs: `README.md`, `handoff.md`.
 
 ## Commands
 - `npm run dev` — Vite on `http://localhost:5199` (env `RIFFLE_ALLOWED_HOSTS`).
 - `npm run build` / `npm run preview` — build `dist/` / preview on `:5199`.
-- `npm test` — Node unit tests for creek, waterfall, land, animal and plant logic (`tests/`).
+- `npm test` — Node unit tests for creek, waterfall, land, animal and plant logic, and the fishing, stone-skipping and leaf-boat rules (`tests/`).
 - CI smoke check (`.github/workflows/ci.yml`, Node `22`):
   - `npx playwright-core install --only-shell chromium` (once)
   - `npm run build`

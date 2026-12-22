@@ -26,6 +26,7 @@ import { ContactShadows } from './critters/contact.js';
 import { UnderRock } from './critters/under.js';
 import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
+import { Boats } from './world/boats.js';
 import { AudioEngine } from './audio/audio.js';
 import { UI } from './ui/ui.js';
 import { loadJSON, saveJSON, isPlainObject } from './core/storage.js';
@@ -154,7 +155,7 @@ const ui = new UI(document.getElementById('ui'), {
   setTime: (t) => { app.sky.time = t; },
   togglePause: () => { app.sky.paused = !app.sky.paused; ui.setPaused(app.sky.paused); },
   setWeather: (w) => { applyWeather(w); savePref('weather', w); },
-  setSeason: (s) => { app.seasonTarget = s; savePref('season', s); },
+  setSeason: (s) => { app.seasonTarget = s; savePref('season', s); if (app.fishing) app.fishing.cancel(true); },
   setWind: (v) => { app.windUser = v; app.windBase = v; savePref('wind', v); },
   setVolume: (v) => audio.setVolume(v),
   setMusicVolume: (v) => audio.setMusicVolume(v),
@@ -173,8 +174,9 @@ const ui = new UI(document.getElementById('ui'), {
     saveJSON(QUALITY_KEY, { q }); // (private mode: just not remembered)
   },
   pageSound: () => audio.play('page', { gain: 0.6, wet: 0.05 }),
+  noteSound: () => audio.play('pencil', { gain: 0.5, wet: 0.05 }),
   bookSound: (name) => audio.play(name, { gain: 0.8, wet: 0.04 }),
-  setControls: (on) => { const c = app.controls; if (!c) return; c.enabled = on; c.keys.clear(); c.velocity.set(0, 0, 0); },
+  setControls: (on) => { const c = app.controls; if (!c) return; c.enabled = on; c.keys.clear(); c.velocity.set(0, 0, 0); if (!on) app.interact.cancel(); },
   toggleCamp: () => app.camp && app.camp.toggle(),
   visitCamp: () => app.visitCamp(),
   places: () => app.places(),
@@ -182,7 +184,7 @@ const ui = new UI(document.getElementById('ui'), {
   savePhoto: () => app.savePhoto(),
   viewLink: () => app.viewLink(),
   setTool: (t) => app.interact && app.interact.setTool(t),
-  toggleFly: () => app.fishing && app.fishing.toggleFly(),
+  setFly: (id) => app.fishing && app.fishing.setFly(id),
   whistle: () => app.interact && app.interact.whistle(),
 });
 app.ui = ui;
@@ -412,6 +414,8 @@ async function boot() {
   const c0 = app.controls;
   app.interact = new Interaction(app);
   app.fishing = new Fishing(app);
+  app.boats = new Boats(scene, app);
+  app.critterList.push(app.boats);   // (picked like anything else that moves about)
   app.camp = new Camp(scene, app);
   app.camp.restore();
   await breathe();
@@ -496,7 +500,8 @@ async function boot() {
     if (ao) Object.assign(app.pipeline.ao, ao);
     resize();
   };
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => { resize(); app.interact.cancel(); });
+  window.addEventListener('blur', () => app.interact.cancel());
   app.setQuality(qIdx);
   ui.selectSeg('.quality', 'q', qIdx);
 
@@ -792,6 +797,7 @@ async function boot() {
       app.fossils.update(dt);
       ambientFx(dt);
       app.leaves.update(dt);
+      app.boats.update(dt);
       const light = app.parts.uniforms.uLight.value;
       const sl = U.uSunIntensity.value * 0.18 + 0.05;
       light.set(U.uSkyAmb.value.r * 1.4 + sl * U.uSunColor.value.r, U.uSkyAmb.value.g * 1.4 + sl * U.uSunColor.value.g, U.uSkyAmb.value.b * 1.4 + sl * U.uSunColor.value.b);
