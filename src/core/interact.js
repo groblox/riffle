@@ -384,6 +384,11 @@ export class Interaction {
   scareAll(x, z, r) {
     for (const c of this.app.critterList) if (c.scare) c.scare(x, z, r);
   }
+  // Something worth a look, not worth running from (unless it is right on top of them): a splash, a boat going by. Each
+  // kind has its own way of taking notice, within r metres; k 0..1, how startling it is
+  noticeAll(x, z, r, k = 0.5) {
+    for (const c of this.app.critterList) if (c.notice) c.notice(x, z, r, k);
+  }
 
   discover(p, how) { if (p && p.guide) this.app.ui.discover(p.guide, how); }
 
@@ -408,6 +413,7 @@ export class Interaction {
       this.disturb(hit.x, hit.z, 0.55, 0.09);
       a.audio.play('splash', { x: hit.x, y: hit.y, z: hit.z, gain: 0.9, size: 0.7 });
       this.scareAll(hit.x, hit.z, 4);
+      this.noticeAll(hit.x, hit.z, 8, 0.4);
     } else {
       const b = bioAt(hit.x, hit.z);
       const n = normalAt(hit.x, hit.z);
@@ -565,6 +571,7 @@ export class Interaction {
       this.disturb(x, z, 0.25 + size * 0.8, 0.03 + k * 0.12);
       a.audio.play(speed > 1.2 ? 'plunk' : 'plop', { x, y, z, gain: 0.4 + k * 0.5, size: size * 2 });
       a.fish.scare(x, z, 3 + k * 3);
+      this.noticeAll(x, z, 4 + k * 5, 0.4 + k * 0.5);
       return;
     }
     const g = clamp(speed / 5, 0.2, 1);
@@ -578,6 +585,7 @@ export class Interaction {
       dustFx(a.parts, x, y, z, rk.kind === 0 ? [0.68, 0.5, 0.36] : [0.55, 0.5, 0.42]);
     }
     this.scareAll(x, z, 2 + speed * 0.4);
+    this.noticeAll(x, z, 4 + speed * 0.5, 0.4);
   }
 
   rockMoved(rk, from) {
@@ -671,7 +679,7 @@ export class Interaction {
     }, 1400 + Math.random() * 900);
     // chipmunks near where you're looking sit up to listen
     const cur = this.cursor.active ? this.cursor : f;
-    for (const c of [...a.chipmunks.list, ...a.squirrels.list]) if (Math.hypot(c.x - cur.x, c.z - cur.z) < 25) { c.state = 'idle'; c.sit = 1; c.timer = 3; }
+    a.chipmunks.listen(cur.x, cur.z, 25); a.squirrels.listen(cur.x, cur.z, 25);
   }
 
   // ---- skipping stones (core/skipping.js has the physics) ----
@@ -744,7 +752,7 @@ export class Interaction {
         const into = (s.vx * gx + s.vz * gz) / l;
         if (boulder && into > 0) { s.vx -= gx / l * into * 1.45; s.vz -= gz / l * into * 1.45; s.x -= gx / l * 0.12; s.z -= gz / l * 0.12; } else s.y = top + 0.02;
         s.vx *= 0.45; s.vz *= 0.45; s.vy = Math.max(1.1, Math.abs(s.vy) * 0.35); s.spin *= 0.5; s.tilt = 0.6;
-      } else { s.y = top + 0.02; s.state = 'rest'; s.life = 0; s.tilt = 0.05; this.scareAll(s.x, s.z, 3); this.thrown(s); }
+      } else { s.y = top + 0.02; s.state = 'rest'; s.life = 0; s.tilt = 0.05; this.scareAll(s.x, s.z, 3); this.noticeAll(s.x, s.z, 6, 0.3); this.thrown(s); }
       return;
     }
     if (wy === null || s.y > wy) return;
@@ -758,6 +766,7 @@ export class Interaction {
       for (let i = 0; i < 9 * k + 2; i++) a.streaks.spawn({ x: s.x, y: wy + 0.02, z: s.z, vx: s.vx * (0.15 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.3, vy: (0.7 + Math.random() * 1.5) * k, vz: s.vz * (0.15 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.3, life: 0.6, radius: 0.004 + Math.random() * 0.006, ripple: false });
       a.audio.play('skip', { x: s.x, y: wy, z: s.z, gain: 0.35 + 0.4 * k, pitch: 1 + Math.min(n, 14) * 0.055 });
       a.fish.scare(s.x, s.z, 1);
+      this.noticeAll(s.x, s.z, 3.5, 0.2);
       return;
     }
     const k = clamp(u / 9 + Math.abs(s.vy) / 8, 0.2, 1);
@@ -766,6 +775,7 @@ export class Interaction {
     splashFx(a.parts, s.x, wy, s.z, 0.12 + 0.28 * k);
     a.audio.play('plop', { x: s.x, y: wy, z: s.z, gain: 0.45 + 0.4 * k });
     a.fish.scare(s.x, s.z, 3);
+    this.noticeAll(s.x, s.z, 4 + 4 * k, 0.4 + 0.3 * k);
     s.state = 'sink'; s.life = 0;
     this.thrown(s);
   }
