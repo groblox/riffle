@@ -546,7 +546,7 @@ export class Fishing {
     if (a.rocks.supportAt(fly.x, fly.z) > wl + 0.02) { fly.x += (fl.x || 0.2) * dt; this.belly += dt * 0.5; }
     if ((kind === 'streamer' && D < 3 && !this.look) || this.t > 34 || D < 2) { this.end(); return; }
 
-    this.keepInView(fly.x, wl, fly.z, dt);
+    this.keepInView(fly.x, fly.z, dt);
     const w = this.conditions();
     if (!this.fish) this.notice(dt, w, wl, tarn, now); else this.follow(dt, w, wl);
   }
@@ -641,6 +641,7 @@ export class Fishing {
   }
   // it has the fly and is turning down with it: a moment to set the hook
   taking(dt) {
+    this.keepInView(this.fly.x, this.fly.z, dt);
     const f = this.fish, fly = this.fly, wl = level(f.x, f.z), t0 = this.t;
     this.t += dt;
     const g = this.grip, ax = f.x - g.x, az = f.z - g.z, L = Math.hypot(ax, az) || 1;
@@ -737,7 +738,7 @@ export class Fishing {
     if (F.slip > 0.5 && (this.zingT -= dt) < 0) { this.zingT = 0.1; a.audio.play('zing', { gain: 0.1 + Math.min(0.16, F.slip * 0.05), wet: 0.04, pitch: 0.85 + Math.min(0.6, F.slip * 0.14) }); }
     if (F.strain > 0.4 && strain0 <= 0.4) this.buzz(15);
 
-    this.keepInView(F.x, wl, F.z, dt);
+    this.keepInView(F.x, F.z, dt);
 
     if (ev === 'in') { this.toNet(); return; }
     if (ev === 'pulled' || ev === 'slipped') {
@@ -751,18 +752,24 @@ export class Fishing {
   // the view comes round if the fly (or the fish) is leaving it, and back again once the line is in, unless you are turning
   // it yourself
   steering() { const c = this.app.controls, k = c.keys; return (c.dragging && c.dragButton === 2) || c.touches.size > 1 || c.multi || !!c.flight || k.has('KeyQ') || k.has('KeyE'); }
-  keepInView(x, y, z, dt) {
+  keepInView(x, z, dt) {
     if (this.steering()) { this.turn = 0; return; }
-    _w.set(x, y, z).project(this.app.camera);
-    if (_w.z >= 1) return;
-    const k = clamp(Math.max(0, Math.abs(_w.x) - 0.55) * Math.sign(_w.x) * 1.6, -0.7, 0.7) * dt;
-    if (Math.abs(this.turn + k) < 1.1) { this.app.controls.yawT -= k; this.turn += k; }
+    // how far round to the right it is, against how far the view reaches (a phone held upright sees only a narrow slice)
+    const cam = this.app.camera.position, dx = x - cam.x, dz = z - cam.z, R = this.R, F = this.F;
+    const at = Math.atan2(dx * R.x + dz * R.z, (dx * F.x + dz * F.z) / (Math.hypot(F.x, F.z) || 1)), edge = Math.atan(this.halfW) * 0.5;
+    const over = Math.max(0, Math.abs(at) - edge) * Math.sign(at), k = clamp(over * 3, -1.1, 1.1) * dt;
+    if (k && Math.abs(this.turn + k) < 2.2) this.turnHead(k);
+  }
+  // turn the head by k (to the right), standing where you are: the view orbits its focus, so the focus swings round too
+  turnHead(k) {
+    const c = this.app.controls, cam = this.app.camera.position, r = Math.hypot(cam.x - c.smoothTarget.x, cam.z - c.smoothTarget.z), y = c.yawT;
+    c.yawT -= k; this.turn += k;
+    c.target.x += r * (Math.sin(y) - Math.sin(c.yawT)); c.target.z += r * (Math.cos(y) - Math.cos(c.yawT));
   }
   lookBack(dt) {
     if (!this.turn) return;
     if (this.steering() || Math.abs(this.turn) < 0.01) { this.turn = 0; return; }
-    const k = this.turn * Math.min(1, dt * 1.6);
-    this.app.controls.yawT += k; this.turn -= k;
+    this.turnHead(-this.turn * Math.min(1, dt * 1.6));
   }
 
   // ---- the net ----
