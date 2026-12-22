@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { RNG, smoothstep } from '../noise.js';
 import { groundAt, isWater, normalAt, lateral, streamHalfW, bioAt } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial, screenPx, farFade } from './kit.js';
+import { build, critterMaterial, screenPx, farFade, listPicks } from './kit.js';
 
 const SPECIES = {
   beetle:     { label: 'Ground Beetle', guide: 'beetle', r: 0.25 },
@@ -185,11 +185,11 @@ export class UnderRock {
     this.scene = scene; this.ctx = ctx;
     this.rng = new RNG(8282);
     this.geo = makeGeos();
-    this.mat = critterMaterial({ key: 'under', rough: 0.55 });
-    this.matShiny = critterMaterial({ key: 'under-shiny', rough: 0.22 });
+    this.mat = critterMaterial({ coat: 'shell', rough: 0.55 });
+    this.matShiny = critterMaterial({ coat: 'shell', rough: 0.22 });
     // the millipede's instanced body has a material of its own: one material drawn both instanced and not would
     // have three re-resolve its program on every draw (TR-038)
-    this.matInst = critterMaterial({ key: 'under-inst', rough: 0.55 });
+    this.matInst = critterMaterial({ coat: 'shell', rough: 0.55 });
     this.list = [];
     this.pending = [];
     this.patches = [];
@@ -351,12 +351,7 @@ export class UnderRock {
     }
   }
 
-  pickables() {
-    return this.list.filter((c) => c.state !== 'hide').map((c) => {
-      c.pick.x = c.x; c.pick.y = c.y + 0.04; c.pick.z = c.z;
-      return c.pick;
-    });
-  }
+  pickables() { return listPicks(this.list, this.picks ||= [], (c) => c.state !== 'hide', 0.04); }
 
   scare(x, z, r) {
     for (const c of this.list) {

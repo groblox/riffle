@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, waterDepthAt, isWater, streamCenter, streamHalfW, streamSlope, BOUNDS, WF_Z } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial, shapeGeo, lerpAngle, angleDiff } from './kit.js';
+import { build, critterMaterial, shapeGeo, lerpAngle, angleDiff, listPicks } from './kit.js';
 import { loft, limb, pair, eyes, mix3, sstep, band, wingGeo as featherWing, turnToward } from './model.js';
 const R = (z, y, w, hu, hd = hu) => ({ p: [0, y, z], w, hu, hd });
 import { splashFx } from '../fx/particles.js';
@@ -98,7 +98,7 @@ function colorGeo(g, c) {
 // rounded head set off from the neck.
 const black = [0.025, 0.025, 0.035];
 // tumble: the chance per second of a playful roll (TR-135; owner Q14: rare and calm, about one every few minutes)
-const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven', scale: 1.15, alt: [30, 55], flaps: 0.05, rough: 0.35, tumble: 1 / 150,
+const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven', scale: 1.15, alt: [30, 55], flaps: 0.05, rough: 0.35, coat: 'raven', wingRough: 0.4, tumble: 1 / 150,
   body: [R(-0.24, 0, 0.03, 0.02, 0.018), R(-0.17, 0, 0.07, 0.06, 0.055), R(-0.06, 0, 0.092, 0.08, 0.075), R(0.06, 0, 0.088, 0.074, 0.08), R(0.15, 0.01, 0.058, 0.054, 0.062),
     R(0.205, 0.024, 0.064, 0.062, 0.056), R(0.255, 0.027, 0.054, 0.052, 0.046), R(0.292, 0.021, 0.03, 0.034, 0.031), R(0.345, 0.009, 0.015, 0.018, 0.016), R(0.385, -0.006, 0.004, 0.006, 0.004)],
   bodyC: (q) => (q.p.z > 0.29 ? [0.02, 0.02, 0.022] : mix3(black, [0.045, 0.045, 0.06], sstep(0.2, 0.9, q.cy) * 0.5)),
@@ -108,7 +108,7 @@ const RAVEN = { seed: 31337, label: 'Common Raven', guide: 'raven', call: 'raven
   hand: (u, v) => mix3(black, [0.06, 0.06, 0.07], sstep(0.6, 0.2, v) * 0.6),
   armUp: (u, v) => mix3([0.02, 0.02, 0.028], [0.035, 0.035, 0.045], sstep(0.5, 0.1, v) * 0.6),
   handUp: () => [0.02, 0.02, 0.026], fingers: 5, fingerLen: 0.13 };
-export const HAWK = { seed: 7171, label: 'Red-tailed Hawk', guide: 'hawk', call: 'hawk', scale: 1.25, alt: [45, 80], flaps: 0.02, rough: 0.7,
+export const HAWK = { seed: 7171, label: 'Red-tailed Hawk', guide: 'hawk', call: 'hawk', scale: 1.25, alt: [45, 80], flaps: 0.02, rough: 0.7, coat: 'plume',
   body: [R(-0.22, 0, 0.03, 0.02, 0.018), R(-0.15, 0, 0.075, 0.065, 0.06), R(-0.04, 0, 0.095, 0.08, 0.085), R(0.07, 0, 0.088, 0.074, 0.084), R(0.15, 0.01, 0.06, 0.056, 0.06),
     R(0.2, 0.02, 0.064, 0.06, 0.054), R(0.245, 0.022, 0.054, 0.05, 0.044), R(0.278, 0.016, 0.03, 0.03, 0.028), R(0.3, 0.004, 0.014, 0.015, 0.013), R(0.318, -0.014, 0.004, 0.005, 0.004)],
   bodyC: (q) => {
@@ -162,6 +162,8 @@ function twoToneWingMaterial(rough) {
   return m;
 }
 
+const shown = (o) => o.grp.visible;
+
 export class Ravens {
   constructor(scene, ctx, count = 3, spec = RAVEN) {
     this.ctx = ctx; this.list = []; this.spec = spec;
@@ -171,13 +173,13 @@ export class Ravens {
       { geo: loft(spec.tail, { rad: 14, sub: 3, color: spec.tailC, cap: [0.5, spec.tailCap] }) },
       ...eyes(...spec.eye),
     ]);
-    const mat = critterMaterial({ key: 'raven', rough: spec.rough });
+    const mat = critterMaterial({ rough: spec.rough, coat: spec.coat });
     // arm 0.4 + hand 0.34 + the splayed primaries: a span of about 1.8 against a body of about 0.83
     const ARM = 0.4;
     const inner = twoToneWing({ len: ARM, le: (u) => 0.13 - 0.012 * u, te: (u) => -0.13 - 0.02 * Math.sin(Math.PI * u), nu: 24, nv: 6 }, spec.arm, spec.armUp);
     const outer = twoToneWing({ len: 0.34, le: (u) => 0.126 - 0.08 * Math.pow(u, 1.4), te: (u) => -0.15 + 0.165 * u, nu: 16, nv: 6,
       fingers: { n: spec.fingers, from: 0.5, len: spec.fingerLen, w: 0.015 } }, spec.hand, spec.handUp);
-    const wmat = twoToneWingMaterial(0.6);
+    const wmat = twoToneWingMaterial(spec.wingRough || 0.6);
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group();
       grp.add(new THREE.Mesh(bodyGeo, mat));
@@ -204,7 +206,7 @@ export class Ravens {
       this.list.push(r);
     }
   }
-  pickables() { return this.list.filter((r) => r.grp.visible).map((r) => { r.pick.x = r.x; r.pick.y = r.y; r.pick.z = r.z; return r.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], shown); }
   poke(r) { r.flapT = 3; r.angV *= -1; this.ctx.audio && this.ctx.audio.play(this.spec.call, { x: r.x, y: r.y, z: r.z, gain: 1.4 }); r.nextCall = 6; }
   // TR-135: a roll on the wing. Mostly a half-roll onto the back and out again the same way, now and then the whole
   // way round; the heading never changes, it drops a metre or so and the wings tuck in a little
@@ -338,7 +340,7 @@ export class Dippers {
     this._near = [];
     this.refreshPerches();
     const geo = spec.make();
-    const mat = critterMaterial({ key: 'dipper', rough: spec.rough });
+    const mat = critterMaterial({ rough: spec.rough, coat: 'down' });
     const wingGeo = featherWing({ len: 0.1, le: (u) => 0.032 - 0.02 * u * u, te: (u) => -0.03 + 0.03 * u, nu: 8, nv: 4, color: (u, v) => mix3(spec.wing, [0.06, 0.06, 0.07], sstep(0.5, 0.9, u) * 0.7) });
     const wmat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: spec.rough });
     for (let i = 0; i < count && this.perches.length; i++) {
@@ -411,7 +413,7 @@ export class Dippers {
     }
     return old;
   }
-  pickables() { return this.list.filter((d) => d.grp.visible).map((d) => { d.pick.x = d.x; d.pick.y = d.y + 0.15; d.pick.z = d.z; return d.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], shown, 0.15); }
   flyAway(d, far = false) {
     const rng = this.rng;
     let best = null;
@@ -790,7 +792,7 @@ export class Heron {
         { rad: 14, sub: 5, color: neckC }) },
       { geo: hd, p: [0, 0.025, 0.19] },
     ]);
-    const mat = critterMaterial({ key: 'heron', rough: 0.75 });
+    const mat = critterMaterial({ rough: 0.75, coat: 'plume' });
     this.grp = new THREE.Group();
     this.rig = new THREE.Group(); this.rig.position.y = 0.86;
     this.body = new THREE.Mesh(body, mat); this.body.position.y = -0.86;
@@ -846,7 +848,7 @@ export class Heron {
     this.phase = 0; this.amp = 0; this.bank = 0; this.gait = 0; this.gaitPh = 0;
     this.pick = { r: 1.0, label: 'Great Blue Heron', guide: 'heron', kind: 'heron', obj: this };
   }
-  pickables() { this.pick.x = this.x; this.pick.y = this.y + (this.state === 'fly' ? 0.86 : 0.8); this.pick.z = this.z; return [this.pick]; }
+  pickables() { this.pick.x = this.x; this.pick.y = this.y + (this.state === 'fly' ? 0.86 : 0.8); this.pick.z = this.z; return this.picks ||= [this.pick]; }
   // TR-118: what its feet stand on: the bed or bank, or the top of a rock there
   surface(x, z) {
     return Math.max(groundAt(x, z), rockTop(rocksAlong(this.rocks, x, z, x, z, 0, this.near), x, z));

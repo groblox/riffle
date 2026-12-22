@@ -5,6 +5,9 @@ import { Interaction } from './core/interact.js';
 import { Pipeline } from './gfx/pipeline.js';
 import { sharedTexturesAsync } from './gfx/textures.js';
 import { buildTerrainAsync } from './world/terrain.js';
+import { farLand } from './world/farland.js';
+import { job } from './core/jobs.js';
+import { prepareDistance, buildDistance } from './world/distance.js';
 import { layoutRocks, makeRockVariants, Rocks } from './world/rocks.js';
 import { Sky } from './world/sky.js';
 import { Water } from './world/water.js';
@@ -18,6 +21,8 @@ import { Butterflies, Dragonflies } from './critters/bugs.js';
 import { Ravens, Dippers, Heron, HAWK, KINGFISHER } from './critters/birds.js';
 import { Chipmunks, Lizards, Frogs, Grasshoppers, Deer, Snakes, GROUND_SQUIRREL, COTTONTAIL, WHIPTAIL, TOAD } from './critters/ground.js';
 import { Fishing } from './core/fishing.js';
+import { takeShade } from './critters/kit.js';
+import { ContactShadows } from './critters/contact.js';
 import { UnderRock } from './critters/under.js';
 import { Camp } from './world/camp.js';
 import { Fossils } from './world/fossils.js';
@@ -73,6 +78,7 @@ canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glNote.
 canvas.addEventListener('webglcontextrestored', () => { glNote.style.display = 'none'; });
 
 const scene = new THREE.Scene();
+scene.matrixWorldAutoUpdate = false; // the frame loop does it, once, for the mirror and the main view alike
 const overlay = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 0.15, 7000);
 camera.layers.enable(1);
@@ -278,17 +284,19 @@ async function boot() {
   await tick();
   // (initEnv's two builders, one at a time; both keep what they make, so initEnv just picks them up)
   getProfileTexture();
-  await breathe();
-  await sharedTexturesAsync(breathe);
-  initEnv();
+  // workers start on what doesn't need this thread while it carves the near land
+  const texels = sharedTexturesAsync(), farNumbers = job('farLand', farLand);
   await breathe();
   ui.setProgress(0.15, 'Carving the canyon…');
   await tick();
   // (each step runs in the same order as ever, only with pauses between them: the seeded layouts are unchanged)
-  await buildGridAsync(breathe);
+  await buildGridAsync(breathe, job);
+  await texels;
+  initEnv();
+  await breathe();
   const rockData = layoutRocks();
   await breathe();
-  await buildTerrainAsync(scene, breathe);
+  await buildTerrainAsync(scene, breathe, await farNumbers);
   ui.setProgress(0.35, 'Placing boulders…');
   await tick();
   app.rocks = new Rocks(scene, rockData, await makeRockVariants(breathe));
@@ -326,21 +334,27 @@ async function boot() {
   };
   app.pipeline = new Pipeline(renderer);
   linking.push(app.pipeline.compile(app.quality.ao).catch(warn));
-  precompile(scene); // the land, the boulders and the sky
+  // the creek and its fish have the slowest shaders after the land: they come before the plants, so the driver works on
+  // them while the plants grow
+  app.water = new Water(renderer, rockData);
+  overlay.add(app.water.mesh);
+  await breathe();
+  app.parts = new Particles(5000, false, true, { shadow: true, softDepth: true }); app.parts.water = app.water;
+  const ctx = { water: app.water, parts: app.parts, audio, onEvent: null };
+  app.fish = new Fishes(scene, ctx, 30);
+  precompile(scene); precompile(overlay); // the land, the boulders, the sky, the creek and the fish
   ui.setProgress(0.45, 'Growing aspens and grass…');
   await tick();
+  const woods = prepareDistance(); // the trees beyond the play area, painted on a worker meanwhile
+  await breathe();
   // grass is built at full (High) density; lower presets draw a fraction of each chunk
   app.veg = await new Vegetation(scene, rockData, 1, 1.6, { defer: true }).buildAsync(breathe);
   precompile(scene); // the plants
   ui.setProgress(0.7, 'Filling the creek…');
   await tick();
-  app.water = new Water(renderer, rockData);
-  overlay.add(app.water.mesh);
-  await breathe();
   app.falls = new Waterfall(app.water, rockData);
   overlay.add(app.falls.mesh);
   app.lake = new Lake(overlay, app.water.uniforms);
-  app.parts = new Particles(5000, false, true, { shadow: true, softDepth: true }); app.parts.water = app.water;
   app.parts.bindWaterUniforms(app.water.uniforms);
   app.streaks = new DropletStreaks(750); app.streaks.water = app.water; app.streaks.setRocks(rockData);
   app.streaks.bindWaterUniforms(app.water.uniforms);
@@ -356,11 +370,9 @@ async function boot() {
   precompile(scene); precompile(overlay); // the water, the falls, the tarn and the particles
   linking.push(app.water.compile().catch(warn));
   await breathe();
-  const ctx = { water: app.water, parts: app.parts, audio, onEvent: null };
-  app.fish = new Fishes(scene, ctx, 30);
   app.butterflies = new Butterflies(scene, ctx, app.veg.flowers, 16);
   app.dragonflies = new Dragonflies(scene, ctx, 15);
-  precompile(scene); // fish and insects
+  precompile(scene); // insects
   await breathe();
   app.ravens = new Ravens(scene, ctx, 2);
   app.hawks = new Ravens(scene, ctx, 2, HAWK);
@@ -380,10 +392,20 @@ async function boot() {
   app.toads = new Frogs(scene, ctx, 4, TOAD);
   app.hoppers = new Grasshoppers(scene, ctx);
   app.under = new UnderRock(scene, ctx);
+  takeShade(scene);
+  const atRest = { y: (o) => o.y }, perched = { y: (o) => o.y, on: (o) => o.state === 'perch' };
+  app.contact = new ContactShadows(scene, [
+    { list: app.chipmunks.list, len: 0.36, wid: 0.2 }, { list: app.squirrels.list, len: 0.46, wid: 0.26 }, { list: app.cottontails.list, len: 0.56, wid: 0.34 },
+    { list: app.deer.list, len: 1.7, wid: 0.8 }, { list: app.herons, len: 0.6, wid: 0.36 },
+    { list: app.lizards.list, len: 0.3, wid: 0.12, ...atRest }, { list: app.whiptails.list, len: 0.36, wid: 0.13, ...atRest },
+    { list: app.frogs.list, len: 0.1, wid: 0.1, y: (o) => o.y, on: (o) => o.state === 'sit' }, { list: app.toads.list, len: 0.2, wid: 0.18, y: (o) => o.y, on: (o) => o.state === 'sit' },
+    { list: app.dippers.list, len: 0.22, wid: 0.18, ...perched }, { list: app.kingfishers.list, len: 0.24, wid: 0.18, ...perched },
+  ]);
   app.critterList = [app.fish, app.butterflies, app.dragonflies, app.ravens, app.hawks, app.dippers, app.kingfishers, ...app.herons, app.chipmunks, app.squirrels, app.cottontails, app.deer,
     app.lizards, app.whiptails, app.snakes, app.frogs, app.toads, app.under];
   await breathe();
 
+  app.water.onMirror = (on) => app.rocks.detail(camera.position, on);
   app.controls = new Controls(camera, canvas);
   const c0 = app.controls;
   app.interact = new Interaction(app);
@@ -396,10 +418,16 @@ async function boot() {
   // the orbiting eye never dips inside a boulder (the erratic is big enough to swallow it)
   c0.solidAt = (x, z) => app.rocks.supportAt(x, z);
   await breathe();
+  app.far = buildDistance(scene, await woods);
   // what is left: the animals, the camp and the fossils (programs already linking are reused), then the shadows
   precompile(scene); precompile(overlay);
   precompileShadows();
   await breathe();
+  // what never moves needn't have its matrices worked out again every frame (stones and trees move by their instances)
+  const still = (o) => o.traverse((m) => { m.updateMatrix(); m.matrixAutoUpdate = false; });
+  for (const o of scene.children) if (o.userData.treeChunk || /^(terrain|farTerrain|creekStrip)$/.test(o.name)) still(o);
+  for (const o of [...app.rocks.meshes, ...app.veg.grassChunks]) still(o);
+  scene.updateMatrixWorld(true);
   audio.onHeard = (id) => ui.discover(id, 'heard');
 
   // initial state
@@ -568,12 +596,13 @@ async function boot() {
           color: [...mistTint, 0.11], gravity: 0.65, drag: 1.5, shape: 3, fadeIn: 0.14, wind: 0.2,
         });
         // velocity-stretched ballistic spray erupting from the plunge foot
-        for (let k = 0; k < 2; k++) {
+        // (mostly fine spray, a fat drop now and then)
+        for (let k = 0; k < 3; k++) {
           app.falls.footPoint(fp);
           app.streaks.spawn({
             x: fp.x + (Math.random() - 0.5) * 0.16, y: fp.y + 0.05, z: fp.z - 0.05 + Math.random() * 0.38,
             vx: (Math.random() - 0.5) * 1.5, vy: 1.2 + Math.random() * 2.2, vz: 0.25 + Math.random() * 1.7,
-            life: 0.95 + Math.random() * 0.35, radius: 0.011 + Math.random() * 0.012, stretch: 0.028,
+            life: 0.95 + Math.random() * 0.35, radius: 0.0045 + 0.013 * Math.random() ** 3, stretch: 0.028,
             color: [0.92, 0.97, 1.0, 0.78], drag: 0.28, ripple: true,
           });
         }
@@ -583,7 +612,7 @@ async function boot() {
           if (h) {
             app.streaks.spawn({
               x: h.x, y: h.y, z: h.z, vx: h.vx, vy: h.vy, vz: h.vz,
-              life: 0.85, radius: 0.012 + Math.random() * 0.011, stretch: 0.026,
+              life: 0.85, radius: 0.0045 + 0.013 * Math.random() ** 3, stretch: 0.026,
               color: [0.94, 0.98, 1.0, 0.82], drag: 0.26, ripple: true,
             });
             if (Math.random() < 0.38) {
@@ -611,7 +640,7 @@ async function boot() {
           const d = app.falls.edgeDrop(fp);
           if (d) app.streaks.spawn({
             x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz,
-            life: 0.85, radius: 0.011 + Math.random() * 0.010, stretch: 0.024,
+            life: 0.85, radius: 0.0045 + 0.012 * Math.random() ** 2, stretch: 0.024,
             color: [0.90, 0.96, 1.0, 0.84], drag: 0.15, ripple: true,
           });
         }
@@ -740,8 +769,9 @@ async function boot() {
       camera.getWorldDirection(camFwd);
       app.veg.update(dt, camera.position, camFwd);
       const cur = app.interact.cursor;
-      app.fish.update(dt);
+      app.fish.update(dt, camera.position);
       app.fishing.update(dt);
+      app.fish.sync(camera.position, camFwd);
       app.butterflies.update(dt, c.smoothTarget);
       app.dragonflies.update(dt);
       app.ravens.update(dt);
@@ -752,6 +782,7 @@ async function boot() {
       for (const s of groundCritters) s.update(dt, cur);
       app.deer.update(dt, cur, camera.position);
       app.hoppers.update(dt);
+      app.contact.update(camera.position);
       app.under.update(dt);
       app.camp.update(dt);
       syncContext();
@@ -799,6 +830,7 @@ async function boot() {
       renderer.shadowMap.needsUpdate = true;
       sk.shadowDirty = false; shadowWait = 0; rs.shadows++;
     }
+    scene.updateMatrixWorld();
     // one planar reflection a frame: the tarn's when it's in view up close, otherwise the creek's. Skipped behind
     // the book, and on a photo frame (last frame's reflection is still bound, and the readback waits on less work)
     if (!folio && !shot) {

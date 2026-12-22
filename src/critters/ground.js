@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, VIEW } from '../world/shape.js';
 import { U } from '../core/env.js';
-import { build, critterMaterial, withDetail, LOD_DETAIL, bake, screenPx, lodLevel, farFade, lowTier } from './kit.js';
+import { build, critterMaterial, withDetail, LOD_DETAIL, bake, screenPx, lodLevel, farFade, lowTier, listPicks } from './kit.js';
 import { loft, limb, pair, eyes, mix3, sstep, band, turnToward, angleDiff, legPair, pivotPair, swingLegs } from './model.js';
 import { splashFx, dustFx } from '../fx/particles.js';
 import { rockTopAt } from '../world/rocks.js';
@@ -362,7 +362,7 @@ export class Chipmunks {
     for (let i = 0; i < count; i++) {
       const s = findSpot(rng, (p) => spec.where(p, rng) && clearOfRocks(p.x, p.z, p.g, this.half + 0.03) && !trunkAt(p.x, p.z, this.half + 0.1));
       // its own material, so it can fade on its own (TR-136); all share one shader program
-      const { mat, uFade } = fadeMaterial({ key: 'chip-fade', rough: 0.85 });
+      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'fur', rough: 0.85 });
       const grp = new THREE.Group();
       const body = new THREE.Mesh(geo, mat);
       const tail = new THREE.Mesh(tailGeo, mat); tail.position.set(...spec.tailAt);
@@ -392,7 +392,7 @@ export class Chipmunks {
       this.list.push(c);
     }
   }
-  pickables() { return this.list.filter((c) => c.grp.visible && c.lv === 'out').map((c) => { c.pick.x = c.x; c.pick.y = groundAt(c.x, c.z) + 0.1; c.pick.z = c.z; return c.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], (c) => c.grp.visible && c.lv === 'out', (c) => groundAt(c.x, c.z) + 0.1); }
   // somewhere it can stand: dry, in reach of the camera, its body clear of rocks and trunks
   okAt(x, z, h) { return !isWater(x, z) && inView(x, z, 1) && bodyClear(x, z, h, this.half, 0.1); }
   // the way ahead clear for `look` metres
@@ -636,7 +636,7 @@ export class Lizards {
         s = { ...p };
         grassQ.push([s.x, s.z, 0.9, 0.7]); // an open patch of ground to run out on
       }
-      const { mat, uFade } = fadeMaterial({ key: 'lizard-fade', rough: 0.6 });
+      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'scales', rough: 0.6 });
       // grp (place and lie) > rig (the push-up, and the body's sway with the stride) > body, and the four leg pivots
       const grp = new THREE.Group(), rig = new THREE.Group();
       const body = new THREE.Mesh(geo, mat);
@@ -687,7 +687,7 @@ export class Lizards {
     const far = L.rock ? Math.max(1.2, L.rock.r * 0.9) : 6;
     return d > far ? Math.atan2(dx, dz) + this.rng.range(-0.5, 0.5) : null;
   }
-  pickables() { return this.list.filter((l) => l.grp.visible && l.lv === 'out').map((l) => { l.pick.x = l.x; l.pick.y = l.y + 0.05; l.pick.z = l.z; return l.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], (l) => l.grp.visible && l.lv === 'out', (l) => l.y + 0.05); }
   scare(x, z, r) {
     for (const L of this.list) if (L.lv === 'out' && Math.hypot(L.x - x, L.z - z) < r) {
       L.state = 'dash'; L.timer = 0.5 + Math.random() * 0.4; L.headT = Math.atan2(L.x - x, L.z - z) + (Math.random() - 0.5);
@@ -863,7 +863,7 @@ export class Frogs {
     }
     const { body: geo, throat: throatGeo, throatAt } = sets[0];
     for (let i = 0; i < count; i++) {
-      const { mat, uFade } = fadeMaterial({ key: 'frog-fade', rough: spec.toad ? 0.75 : 0.35 });
+      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'skin', rough: spec.toad ? 0.75 : 0.35 });
       const grp = new THREE.Group(), body = new THREE.Mesh(geo, mat); grp.add(body);
       const throat = new THREE.Mesh(throatGeo, mat); throat.position.set(...throatAt); throat.userData.noShadow = true; grp.add(throat);
       const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; grp.add(whole);
@@ -898,7 +898,7 @@ export class Frogs {
       return;
     }
   }
-  pickables() { return this.list.filter((f) => f.state === 'sit' && f.grp.visible && f.lv === 'out').map((f) => { f.pick.x = f.x; f.pick.y = f.y + 0.05; f.pick.z = f.z; return f.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], (f) => f.state === 'sit' && f.grp.visible && f.lv === 'out', (f) => f.y + 0.05); }
   scare(x, z, r) { for (const f of this.list) if (f.state === 'sit' && f.lv === 'out' && Math.hypot(f.x - x, f.z - z) < r) this.jump(f); }
   // A leap toward the water, along an arc checked first: clear of any rock on the way and either into the water or
   // onto open ground (tried straight, then fanned out); with no clear way it sits tight.
@@ -990,7 +990,7 @@ export class Grasshoppers {
       { type: 'box', p: [-0.008, 0.016, -0.015], s: [0.003, 0.018, 0.03], r: [0.5, 0, 0], c: [0.38, 0.32, 0.15] },
     ]);
     const wing = build([{ type: 'box', p: [0, 0.018, -0.005], s: [0.05, 0.002, 0.03], c: [0.85, 0.6, 0.15] }]);
-    const mat = critterMaterial({ key: 'hopper' });
+    const mat = critterMaterial({ coat: 'shell' });
     for (let i = 0; i < 14; i++) {
       const g = new THREE.Group();
       g.add(new THREE.Mesh(geo, mat));
@@ -1120,7 +1120,7 @@ export class Deer {
       st.whole = bake(root);
     }
     const { body, neck, head, ears } = sets[0];
-    const mat = critterMaterial({ key: 'deer', rough: 0.9 });
+    const mat = critterMaterial({ rough: 0.9, coat: 'hide' });
     indexWorld(ctx);
     this.ok = (x, z, h) => this.okAt(x, z, h);
     this.pen = (x, z, h) => bodyPen(x, z, h, 0.6, 0.4, 0.2);
@@ -1168,7 +1168,7 @@ export class Deer {
       this.list.push(d);
     }
   }
-  pickables() { return this.list.map((d) => { d.pick.x = d.x; d.pick.y = groundAt(d.x, d.z) + 1.0; d.pick.z = d.z; return d.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], null, (d) => groundAt(d.x, d.z) + 1.0); }
   scare(x, z, r) {
     for (const d of this.list) {
       if (d.state === 'flee' || Math.hypot(d.x - x, d.z - z) > r + 6) continue;
@@ -1378,7 +1378,7 @@ export class Snakes {
     const geo = geos[0];
     for (let i = 0; i < count; i++) {
       const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 } };
-      const { mat, uFade } = fadeMaterial({ key: 'snake-fade', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
+      const { mat, uFade } = fadeMaterial({ key: 'snake-fade', coat: 'scales', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
         vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);' } });
       const grp = new THREE.Group(), mesh = new THREE.Mesh(geo, mat); grp.add(mesh);
       grp.scale.setScalar(1.3);
@@ -1405,7 +1405,7 @@ export class Snakes {
       return;
     }
   }
-  pickables() { return this.list.filter((s) => s.grp.visible && s.lv === 'out').map((s) => { s.pick.x = s.x; s.pick.y = s.y + 0.03; s.pick.z = s.z; return s.pick; }); }
+  pickables() { return listPicks(this.list, this.picks ||= [], (s) => s.grp.visible && s.lv === 'out', (s) => s.y + 0.03); }
   scare(x, z, r) {
     for (const s of this.list) if (s.lv === 'out' && s.state !== 'gone' && s.state !== 'flee' && s.state !== 'swim' && Math.hypot(s.x - x, s.z - z) < r) {
       s.state = 'flee'; s.timer = this.rng.range(2, 3); s.headT = Math.atan2(s.x - x, s.z - z);

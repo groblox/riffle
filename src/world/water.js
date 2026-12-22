@@ -284,24 +284,32 @@ void main(){
 
   // ---- winter shelf ice mask (evaluated early so ice calms surface normals & ripples underneath) ----
   float rd0 = inSim > 0.5 ? rockDist(simUv) : 2.0;
-  float ice = 0.0, inIce = -1.0, iceN = 0.5;
+  float ice = 0.0, inIce = -1.0, iceN = 0.5, collar = 0.0, collarIn = 0.0;
   if (uSnow > 0.01) {
     iceN = texture2D(uNoise, q * 0.14 + 0.17).r * 0.62 + texture2D(uNoise, q * 0.41 + 0.53).g * 0.38;
-    float bankZone = smoothstep(0.46, 0.96, u + (iceN - 0.5) * 0.34) * (1.0 - smoothstep(0.08, 0.58, max(vdepth, 0.0)));
-    float rockZone = (1.0 - smoothstep(0.02, 0.22 + 0.28 * iceN, rd0)) * step(0.5, inSim) * (1.0 - smoothstep(0.32, 0.92, speed));
+    float iceLo = texture2D(uNoise, q * 0.045 + 0.71).g, iceHi = texture2D(uNoise, q * 0.9 + 0.31).r;
+    // the shelf reaches out in bays and tongues a metre or three across, not in a band of one width
+    float bankZone = smoothstep(0.46, 0.96, u + (iceN - 0.5) * 0.30 + (iceLo - 0.5) * 0.42) * (1.0 - smoothstep(0.08, 0.58, max(vdepth, 0.0) + (iceLo - 0.5) * 1.5 + (iceHi - 0.5) * 0.5 + (iceN - 0.5) * 0.5));
     // fast center channel, turbulent riffles, glassy brink, and plunge boil stay open and dark
-    float quiet = (1.0 - smoothstep(0.34, 0.88, speed)) * (1.0 - smoothstep(0.20, 0.56, turb))
-                * (1.0 - clamp(foot * 1.6 + poolAg * 0.55, 0.0, 1.0)) * (1.0 - curtain) * (1.0 - brink);
-    float iceField = max(bankZone, rockZone * 0.92) * quiet;
+    float open = clamp(foot * 1.6 + poolAg * 0.55, 0.0, 1.0);
+    float quiet = (1.0 - smoothstep(0.34, 0.88, speed)) * (1.0 - smoothstep(0.20, 0.56, turb)) * (1.0 - open) * (1.0 - curtain) * (1.0 - brink);
+    float iceField = bankZone * quiet;
     inIce = iceField - (1.0 - uSnow * 0.86);
     ice = smoothstep(-0.02, 0.09, inIce) * smoothstep(0.02, 0.20, uSnow);
     // a ragged shore edge: the floodplain lies flush with the water, so the sheet would otherwise end along the
     // ruler-straight edges of terrain triangles
-    ice *= smoothstep(0.0, 0.14, vdepth - texture2D(uNoise, q * 0.9 + 0.31).r * 0.18);
+    ice *= smoothstep(0.0, 0.13, vdepth - (iceHi * 0.42 + iceN * 0.30 + iceLo * 0.62 - 0.44) * 0.34);
+    // the collar round a stone: a brim of clear ice a hand wide, scalloped, all the way round it; the current gnaws it
+    // narrower where it runs fast, and splash keeps the churn at the falls open
+    float brim = (0.045 + 0.20 * smoothstep(0.22, 0.78, iceN * 0.55 + iceHi * 0.45)) * mix(1.0, 0.45, smoothstep(0.25, 1.0, speed)) * smoothstep(0.25, 0.85, uSnow);
+    brim *= step(0.5, inSim) * (1.0 - smoothstep(0.2, 0.75, open)) * (1.0 - curtain) * (1.0 - brink) * (1.0 - smoothstep(1.1, 1.8, speed));
+    brim *= 1.0 - smoothstep(-0.4, -0.15, fz) * (1.0 - smoothstep(1.1, 1.5, fz)); // (the sheet over the drop is not flat water)
+    collarIn = clamp(1.0 - rd0 / max(brim, 0.002), 0.0, 1.0); // 0 at its lip .. 1 against the stone
+    collar = smoothstep(0.0, 0.14, collarIn) * step(0.01, brim) * (1.0 - ice);
   }
-  pert *= 1.0 - ice * 0.90;
+  pert *= 1.0 - max(ice, collar) * 0.90;
   vec3 N = normalize(Ng + vec3(pert.x, pert.y * curtain * 0.5, pert.y * (1.0 - curtain)));
-  vec3 Nsharp = normalize(Ng + vec3(pert.x + gl.x * 0.12 * (1.0 - curtain) * (1.0 - ice), 0.0, pert.y + gl.y * 0.12 * (1.0 - ice)) * 1.1);
+  vec3 Nsharp = normalize(Ng + vec3(pert.x + gl.x * 0.12 * (1.0 - curtain) * (1.0 - max(ice, collar)), 0.0, pert.y + gl.y * 0.12 * (1.0 - max(ice, collar))) * 1.1);
 
   vec3 V = normalize(cameraPosition - wp);
   float NdV = clamp(dot(N, V), 0.0, 1.0);
@@ -467,7 +475,7 @@ void main(){
   float boil = texture2D(tDetail, (q - vec2(0.0, uTime * 0.45)) * 0.9).a * 0.62 + texture2D(uNoise, q * 0.65 - vec2(0.0, uTime * 0.14)).r * 0.38;
   float footK = foot * (1.0 - smoothstep(0.0, 1.0, (fz - 1.0) * WFLEN));
   foam = max(foam, smoothstep(0.64 - footK * 0.38, 0.84 - footK * 0.26, boil) * foot * 0.86);
-  foam *= 1.0 - ice * 0.92;
+  foam *= 1.0 - max(ice, collar) * 0.92;
   foam = clamp(foam, 0.0, 1.0);
   vec3 foamLight = uSunColor * uSunIntensity * (0.32 + 0.68 * max(dot(N, L), 0.0)) * sunVis * mix(0.30, 0.24, poolAg) + uSkyAmb * 1.02;
   vec3 foamCol = vec3(0.91, 0.94, 0.96) * foamLight * (0.86 + 0.14 * pat);
@@ -479,20 +487,35 @@ void main(){
   if (ice > 0.002) {
     vec3 iceLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(uSunDir.y, 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
     // thin dark clear ice at the open-water rim -> frosted crystalline blue-white inward -> drifted snow at the bank
-    vec3 clearIce = body * 0.46 + vec3(0.015, 0.032, 0.04) * lightIn + refl * (0.06 + F * 0.62);
+    vec3 clearIce = mix(body * 0.46, col * vec3(0.56, 0.72, 0.78), 0.6) + vec3(0.015, 0.032, 0.04) * lightIn + refl * (0.06 + F * 0.62);
     float frost = smoothstep(0.04, 0.34, inIce);
-    float n3 = texture2D(uNoise, q * 0.45 + 0.21).b;
-    float drift = smoothstep(0.28, 0.72, inIce * 1.15 + n3 * 0.55 - 0.18 + smoothstep(0.75, 1.0, u) * 0.35);
+    float n3 = texture2D(uNoise, q * 0.45 + 0.21).b * 0.65 + texture2D(uNoise, vec2(q.x * 1.5 + q.y * 0.4, q.y * 0.6) + 0.07).r * 0.35; // (its finer half drawn out by the wind)
+    float drift = smoothstep(0.28, 0.72, inIce * 0.95 + (n3 - 0.5) * 1.35 + 0.02 + smoothstep(0.75, 1.0, u) * 0.30 - (1.0 - smoothstep(0.35, 0.65, texture2D(uNoise, q * 0.045 + 0.71).g)) * 0.30);
     vec3 frostCol = vec3(0.62, 0.72, 0.79) * iceLight * 0.76 + refl * F * 0.24;
     vec3 snowCol = mix(vec3(0.79, 0.83, 0.90), vec3(0.89, 0.91, 0.94), n3) * iceLight;
     float crack = (1.0 - smoothstep(0.03, 0.09, texture2D(tDetail, q * 0.26 + 0.3).a)) * frost * (1.0 - drift);
-    vec3 iceCol = mix(clearIce, frostCol, frost * 0.86);
+    vec3 iceCol = mix(clearIce, frostCol, frost * (0.38 + 0.5 * smoothstep(0.35, 0.65, n3)));
     iceCol = mix(iceCol, clearIce * 0.88, crack * 0.52);
-    iceCol = mix(iceCol, snowCol, drift * 0.88);
+    iceCol = mix(iceCol, snowCol, drift * 0.78);
     // crisp pale slushy rim right along the open-water lip + sharp glassy sun glint
     iceCol += iceLight * vec3(0.46, 0.52, 0.58) * exp(-pow(abs(inIce - 0.045) / 0.042, 2.0)) * 0.34;
     iceCol += uSunColor * uSunIntensity * pow(max(dot(Ng, H), 0.0), 820.0) * 4.5 * sunVis * (1.0 - frost * 0.8);
     col = mix(col, iceCol, ice);
+  }
+  if (collar > 0.002) {
+    // glass over the moving water: the bed shows through it, greener for its thickness; frost creeps in from the cold
+    // stone, and the lip, rounded by the current, holds a line of light
+    vec3 iceLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(uSunDir.y, 0.0)) * sunVis * 0.32 + uSkyAmb * 1.05;
+    float iceHi = texture2D(uNoise, q * 0.9 + 0.31).r;
+    float fr = smoothstep(0.62, 1.25, collarIn * 0.55 + iceHi * 0.6 + iceN * 0.45);
+    float webs = 1.0 - smoothstep(0.02, 0.10, texture2D(tDetail, q * 0.55 + 0.3).a);
+    vec3 glass = col * vec3(0.70, 0.84, 0.88) + vec3(0.05, 0.075, 0.085) * iceLight + refl * F * 0.35;
+    vec3 cc = mix(glass, vec3(0.66, 0.76, 0.83) * iceLight * 0.8, fr * 0.6);
+    cc += iceLight * vec3(0.10, 0.12, 0.13) * webs * (1.0 - fr);
+    float lip = smoothstep(0.0, 0.10, collarIn) * (1.0 - smoothstep(0.10, 0.30, collarIn));
+    cc += iceLight * vec3(0.42, 0.50, 0.56) * lip * (0.12 + 0.34 * iceN);
+    cc += uSunColor * uSunIntensity * pow(max(dot(Ng, H), 0.0), 820.0) * 3.5 * sunVis;
+    col = mix(col, cc, collar);
   }
 
   // warm campfire reflection & glow on nearby water
@@ -510,13 +533,21 @@ void main(){
     }
   }
 
+  // far down the channel the ripples are finer than a pixel, and a flat mirror of the open sky is too blue by half: there
+  // each facet leans a little, catching the dark banks as often as the sky, in long seams drawn out by the current
+  float farR = smoothstep(45.0, 170.0, viewDist) * (1.0 - ice);
+  if (farR > 0.0) {
+    float seam = texture2D(uNoise, vec2(vSim.x * 0.10 + 0.3, wp.z * 0.011 - uTime * 0.012)).r * 0.6 + texture2D(uNoise, vec2(vSim.x * 0.31, wp.z * 0.034 - uTime * 0.03)).g * 0.4;
+    vec3 dull = mix(vec3(dot(col, vec3(0.3, 0.5, 0.2))), col, 0.55) * vec3(0.92, 1.02, 0.98);
+    col = mix(col, dull * mix(0.42, 1.22, smoothstep(0.32, 0.68, seam)), farR * 0.8);
+  }
   col = applyFog(col, cameraPosition, wp, uSunDir);
   float alpha = smoothstep(0.0, 0.06, vdepth);
   // the falling sheet itself is drawn by the waterfall chutes
   alpha *= 1.0 - curtain;
   // no water sheet hanging beside the channel where the ribbon steps down
   alpha *= 1.0 - smoothstep(-0.15, 0.0, fz) * (1.0 - smoothstep(1.0, 1.4, fz)) * max(smoothstep(0.95, 1.1, u), gap);
-  alpha = max(alpha, max(foam, ice * 0.92) * smoothstep(0.0, 0.025, vdepth) * (1.0 - curtain));
+  alpha = max(alpha, max(foam, max(ice * 0.92, collar)) * smoothstep(0.0, 0.025, vdepth) * (1.0 - curtain));
   if (alpha < 0.005) discard;
   gl_FragColor = vec4(col, alpha);
 }`;
@@ -602,7 +633,9 @@ export class Water {
     this.fineStep = 0.12;
     let from = 0;
     for (let j = 1; j < zs.length; j++) {
-      if (j < zs.length - 1 && zs[j] - zs[from] < 8) continue;
+      // (past the solver's reach nothing ever swaps in a fine piece: long runs there, one draw each)
+      const len = zs[from] >= SIM.z1 || zs[j] <= SIM.z0 ? 48 : 8;
+      if (j < zs.length - 1 && zs[j] - zs[from] < len) continue;
       const rows = zs.slice(from, j + 1);
       from = j;
       const z0 = rows[0], z1 = rows[rows.length - 1];
@@ -845,11 +878,19 @@ export class Water {
     const hidden = this._hidden;
     hidden.length = 0;
     for (const o of this.reflSmall(scene)) if (o.visible) { o.visible = false; hidden.push(o); }
+    this.onMirror?.(true);
+    // a new shadow map waits for the main pass: drawn in this one it would miss everything the mirror leaves out (the
+    // animals had no shadow whenever the two fell on one frame). The mirror makes do with the last one,
+    // if there is one (none on the first frame, or just after a change of quality)
+    const shadow = r.shadowMap.needsUpdate && !!this.sun?.shadow.map;
+    if (shadow) r.shadowMap.needsUpdate = false;
     r.setRenderTarget(this.reflRT);
     r.setClearColor(0x000000, 1);
     r.clear(true, true, true);
     r.render(scene, rc);
     for (const o of hidden) o.visible = true;
+    this.onMirror?.(false);
+    if (shadow) r.shadowMap.needsUpdate = true;
     this.reflStats.rendered++;
     return true;
   }
@@ -867,6 +908,7 @@ export class Water {
   bindShadow(sunLight) {
     const u = this.uniforms;
     const sm = sunLight.shadow.map;
+    this.sun = sunLight;
     if (sm && sm.depthTexture) {
       u.tShadow.value = sm.depthTexture;
       u.uShadowMatrix.value.copy(sunLight.shadow.matrix);

@@ -3,11 +3,11 @@ import * as THREE from 'three';
 import { RNG, clamp, smoothstep, fract } from '../noise.js';
 import { groundAt, waterLevel, streamCenter, streamHalfW, BOUNDS } from '../world/shape.js';
 import { rockTopAt } from '../world/rocks.js';
-import { U } from '../core/env.js';
+import { U, commonGLSL, patchMaterial } from '../core/env.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { canvasTexture } from '../gfx/textures.js';
-import { build, bake, critterMaterial, withDetail, detail, LOD_DETAIL, screenPx, lodLevel, farFade } from './kit.js';
+import { build, bake, critterMaterial, withDetail, detail, LOD_DETAIL, screenPx, lodLevel, farFade, listPicks } from './kit.js';
 import { turnToward, angleDiff, loft } from './model.js';
-import { setFade } from './birds.js';
 
 // ---------------- which flowers are in bloom ----------------
 // The flower meshes go over with the season in their vertex shader (vegetation.js, makeFlowerMaterial): each plant
@@ -134,6 +134,47 @@ function steerClear(o, ahead, margin, dt) {
   return true;
 }
 
+// ---------------- drawing the insects ----------------
+// Every insect used to be a small tree of meshes (a body and two or four hinged wings), dozens of draws for a few
+// dozen pixels. Now each kind of part is one instanced mesh: the pose goes in the instance's matrix, the beat of the
+// wings in an attribute, and the hinge itself is worked out in the vertex shader. A fade is a dither.
+const DITHER = 'fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))';
+function instanced(geo, mat, count, attrs, scene) {
+  const im = new THREE.InstancedMesh(geo, mat, count);
+  im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  for (const [k, size] of Object.entries(attrs)) {
+    const a = new THREE.InstancedBufferAttribute(new Float32Array(count * size), size);
+    a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(k, a);
+  }
+  im.frustumCulled = false; im.matrixAutoUpdate = false; // (they are few, and all about the player)
+  im.receiveShadow = true;
+  im.count = 0;
+  scene.add(im);
+  return im;
+}
+// hand the instances written this frame to the GPU (n = 0: nothing drawn at all)
+function flush(im, n) {
+  im.count = n; im.visible = n > 0;
+  if (!n) return;
+  im.instanceMatrix.needsUpdate = true;
+  for (const k in im.geometry.attributes) { const a = im.geometry.attributes[k]; if (a.isInstancedBufferAttribute) a.needsUpdate = true; }
+}
+// Sunlight through a wing: lit from behind it glows with its own colour (the light here is already shadowed)
+const wingLight = /* glsl */`$
+void RE_Direct_Wing( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
+  RE_Direct_Physical( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+  float through = clamp(dot(-geometryNormal, directLight.direction), 0.0, 1.0);
+  reflectedLight.directDiffuse += material.diffuseColor * directLight.color * through * 0.26 * vWing;
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_Wing
+`;
+// the thin-film colours of a wing's membrane or scales at this angle, 0..1
+const filmGLSL = /* glsl */`
+vec3 wingFilm(float nv, float d){ return 0.5 + 0.5 * cos(6.2832 * (d + nv * 1.7 + vec3(0.0, 0.33, 0.67))); }
+`;
+
 // ---------------- Butterflies ----------------
 // Wings painted soft, the way they look in the field: no inked outline, markings with blurred edges, a fine
 // scale texture. Body at x = 0, y = 64; the forewing above, the hindwing below (the swallowtail's tail at the
@@ -211,6 +252,8 @@ function wingTexture(kind) {
   });
 }
 
+const B_CELL = 168; // the wing atlas: a 128-px cell for each kind, this far apart
+
 // span: half the wingspan (one wing) in metres. About 2.3x life size (owner Q7: small animals at 1.5-2.5x) so
 // they still read at a comfortable distance: swallowtail ~8.5 cm, mourning cloak ~7 cm, painted lady ~6 cm.
 const BUTTERFLIES = [
@@ -220,15 +263,77 @@ const BUTTERFLIES = [
 ];
 const B_CLEAR = 0.2, B_ROCK = 0.3; // over the ground, over a stone
 
+// aBug: the wings' angle, the kind, the fade, whether the body shows. aWing: which side this vertex's wing is on (0: body)
+const bflyVertHead = /* glsl */`
+attribute vec4 aBug; attribute float aWing;
+varying vec2 vWuv; varying float vWing; varying float vFade; varying float vKind;
+vec3 bflyPose(vec3 p){
+  if (aWing == 0.0) return p * aBug.w;
+  float span = aBug.y < 0.5 ? 0.1 : aBug.y < 1.5 ? 0.085 : 0.075;
+  // the membrane is supple: the outer wing trails the root, cupping as it opens
+  float a = aBug.x - 0.22 * p.x * p.x * cos(aBug.x * 1.7) - 0.1 * abs(p.z) * p.x;
+  return vec3(p.x * span * aWing * cos(a), p.x * span * sin(a), p.z * span * 1.1);
+}
+`;
+function bflyMaterials(map) {
+  const mat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.78, vertexColors: true });
+  patchMaterial(mat, {
+    uniforms: { tWings: { value: map } },
+    vertexHead: bflyVertHead,
+    fragmentHead: `${commonGLSL}\nuniform sampler2D tWings; varying vec2 vWuv; varying float vWing; varying float vFade; varying float vKind;\n${filmGLSL}`,
+    vertex: {
+      beginnormal_vertex: `$
+        if (aWing != 0.0) objectNormal = normalize(vec3(-sin(aBug.x) * aWing, cos(aBug.x), 0.0));`,
+      begin_vertex: `vec3 transformed = bflyPose(position);
+        vWing = abs(aWing); vFade = aBug.z; vKind = aBug.y;
+        vWuv = vec2((${B_CELL.toFixed(1)} * aBug.y + 8.0 + uv.x * 128.0) / 512.0, uv.y);`,
+    },
+    fragment: {
+      map_fragment: /* glsl */`
+        if (vFade < 0.999 && ${DITHER} >= vFade) discard;
+        if (vWing > 0.5) {
+          vec4 tw = texture2D(tWings, vWuv);
+          if (tw.a < 0.5) discard;
+          diffuseColor.rgb = tw.rgb;
+        }`,
+      lights_physical_pars_fragment: wingLight,
+      // scales: a faint structural sheen (violet on the mourning cloak, gold on the others) at a glancing angle
+      aomap_fragment: /* glsl */`
+        if (vWing > 0.5) {
+          float nv = clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
+          vec3 sheen = mix(vec3(1.0, 0.82, 0.5), vec3(0.42, 0.36, 1.0), step(0.5, vKind) * step(vKind, 1.5)) * mix(vec3(1.0), wingFilm(nv, 0.2), 0.35);
+          float sk = pow(1.0 - nv, 2.5) * 0.2;
+          reflectedLight.directDiffuse += sheen * sk * uSunColor * uSunIntensity * 0.12 * smoothstep(0.0, 0.2, uSunDir.y);
+          reflectedLight.indirectDiffuse += sheen * sk * reflectedLight.indirectDiffuse;
+        }`,
+    },
+  }, 'bfly');
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  patchMaterial(depth, {
+    uniforms: { tWings: { value: map } },
+    vertexHead: bflyVertHead,
+    fragmentHead: 'uniform sampler2D tWings; varying vec2 vWuv; varying float vWing; varying float vFade;',
+    vertex: { begin_vertex: `vec3 transformed = bflyPose(position);
+        vWing = abs(aWing); vFade = aBug.z; vKind = aBug.y;
+        vWuv = vec2((${B_CELL.toFixed(1)} * aBug.y + 8.0 + uv.x * 128.0) / 512.0, uv.y);` },
+    fragment: { map_fragment: 'if (vFade < 0.5 || (vWing > 0.5 && texture2D(tWings, vWuv).a < 0.5)) discard;' },
+  }, 'bfly-depth');
+  return { mat, depth };
+}
+
+const shown = (o) => o.grp.visible;
+
 export class Butterflies {
   constructor(scene, ctx, flowers, count = 16) {
     this.ctx = ctx; this.flowers = flowers; this.list = [];
     this.near = []; this.nearAt = { x: Infinity, z: Infinity, n: -1, t: 0 };
     flyRocks.index(ctx && ctx.water && ctx.water.rocks);
     const rng = this.rng = new RNG(99);
-    const texs = [0, 1, 2].map(wingTexture);
+    // the three kinds' wings side by side in one texture
+    const cells = [0, 1, 2].map(wingTexture);
+    const atlas = canvasTexture(512, 128, (g) => { g.clearRect(0, 0, 512, 128); cells.forEach((t, k) => { g.drawImage(t.image, B_CELL * k + 8, 0); t.dispose(); }); });
     // the texture's top (the forewing) toward the head (+z), the hindwing and the swallowtail's tail behind
-    const wingGeo = new THREE.PlaneGeometry(1, 1).translate(0.5, 0, 0).rotateX(Math.PI / 2);
+    const wingGeo = new THREE.PlaneGeometry(1, 1, 4, 2).translate(0.5, 0, 0).rotateX(Math.PI / 2).toNonIndexed();
     // a slim body: a tapering abdomen, a furry thorax, a small head with clubbed antennae
     const dk = [0.11, 0.09, 0.07], fur = [0.2, 0.16, 0.11];
     const bodyGeo = build([
@@ -240,24 +345,31 @@ export class Butterflies {
       { p: [0.0078, 0.013, 0.05], s: [0.0016, 0.0016, 0.0026], c: dk, seg: 5 },
       { p: [-0.0078, 0.013, 0.05], s: [0.0016, 0.0016, 0.0026], c: dk, seg: 5 },
     ]);
-    const bodyMat = critterMaterial({ key: 'bfly-body' });
-    const mats = texs.map((map) => new THREE.MeshStandardMaterial({ map, side: THREE.DoubleSide, alphaTest: 0.5, roughness: 0.8 }));
+    // body and both wings in one geometry; aWing says which is which
+    const parts = [[bodyGeo, 0], [wingGeo, 1], [wingGeo, -1]], total = parts.reduce((n, [g]) => n + g.attributes.position.count, 0);
+    const geo = new THREE.BufferGeometry();
+    const at = { position: new Float32Array(total * 3), normal: new Float32Array(total * 3), color: new Float32Array(total * 3).fill(1), uv: new Float32Array(total * 2), aWing: new Float32Array(total) };
+    let o = 0;
+    for (const [g, side] of parts) {
+      const n = g.attributes.position.count;
+      at.position.set(g.attributes.position.array, o * 3); at.normal.set(g.attributes.normal.array, o * 3);
+      if (g.attributes.color) at.color.set(g.attributes.color.array, o * 3);
+      if (g.attributes.uv) at.uv.set(g.attributes.uv.array, o * 2);
+      at.aWing.fill(side, o, o + n);
+      o += n;
+    }
+    for (const [k, arr] of Object.entries(at)) geo.setAttribute(k, new THREE.BufferAttribute(arr, arr.length / total));
+    const { mat, depth } = bflyMaterials(atlas);
+    this.mesh = instanced(geo, mat, count, { aBug: 4 }, scene);
+    this.mesh.customDepthMaterial = depth; this.mesh.castShadow = true; this.mesh.name = 'butterflies';
+    this.mesh.count = 1; // (so the boot's shader warm-up has something to compile)
+    this.picks = [];
     for (let i = 0; i < count; i++) {
       const kind = i % 3;
-      const mat = mats[kind];
-      const grp = new THREE.Group();
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      const wR = new THREE.Mesh(wingGeo, mat), wL = new THREE.Mesh(wingGeo, mat);
-      const span = BUTTERFLIES[kind].span;
-      wR.scale.set(span, 1, span * 1.1); wL.scale.set(-span, 1, span * 1.1);
-      const pR = new THREE.Group(), pL = new THREE.Group();
-      pR.add(wR); pL.add(wL);
-      grp.add(body, pR, pL);
-      grp.traverse((o) => { o.castShadow = true; });
-      scene.add(grp);
+      const grp = new THREE.Object3D(); // its pose only (never in the scene): see draw()
       const f = flowers[rng.int(0, flowers.length - 1)] || { x: 0, z: 0, y: 0 };
       const b = {
-        grp, body, pR, pL, kind, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
+        grp, kind, body: 1, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
         state: 'fly', timer: rng.range(2, 8), target: null, flap: rng.range(0, 6), heading: 0, seed: rng.range(0, 100),
         wing: 0.35, glide: 0, glideCool: rng.range(3, 12), fade: 1, settling: false, settleT: 0,
         pick: { r: 0.45, label: BUTTERFLIES[kind].label, guide: BUTTERFLIES[kind].id, kind: 'butterfly' },
@@ -305,7 +417,7 @@ export class Butterflies {
     }
   }
 
-  pickables() { return this.list.filter((b) => b.grp.visible).map((b) => { b.pick.x = b.x; b.pick.y = b.y; b.pick.z = b.z; return b.pick; }); }
+  pickables() { return listPicks(this.list, this.picks, shown); }
 
   // Level of detail (TR-037): the slim body goes once the butterfly is a few pixels across (its wings hide it anyway),
   // and too far off to see it shrinks away to nothing over a few pixels, never a pop (about 70 m on High, 40 on Low)
@@ -313,7 +425,20 @@ export class Butterflies {
     const px = screenPx(b.x, b.y, b.z, BUTTERFLIES[b.kind].span * 2), k = farFade(px);
     b.grp.scale.setScalar(Math.max(k, 1e-3));
     b.grp.visible = k > 0;
-    b.body.visible = px > 10;
+    b.body = px > 10 ? 1 : 0;
+  }
+
+  draw() {
+    const im = this.mesh, M = im.instanceMatrix.array, A = im.geometry.attributes.aBug.array;
+    let n = 0;
+    for (const b of this.list) {
+      if (!b.grp.visible) continue;
+      b.grp.updateMatrix();
+      b.grp.matrix.toArray(M, n * 16);
+      A[n * 4] = b.wing; A[n * 4 + 1] = b.kind; A[n * 4 + 2] = b.fade; A[n * 4 + 3] = b.body;
+      n++;
+    }
+    flush(im, n);
   }
 
   // flowers within reach of the player, worked out once per move of the focus (not every frame)
@@ -379,7 +504,7 @@ export class Butterflies {
       // out once it has settled (or straight away if it found nowhere within 8 s), in again on waking
       const fadeT = want && (b.state === 'perch' || b.settleT <= 0) ? 0 : 1;
       b.fade += clamp(fadeT - b.fade, -dt / 1.4, dt / 1.4);
-      setFade(b.grp, b.fade);
+      b.grp.visible = b.fade > 0.004;
       if (b.fade <= 0) continue;
       this.lod(b);
       b.timer -= dt;
@@ -415,7 +540,6 @@ export class Butterflies {
           b.flap += dt * 11;
           b.wing = Math.sin(b.flap) * 0.575 + 0.35;
         }
-        b.pR.rotation.z = b.wing; b.pL.rotation.z = -b.wing;
         const hd = Math.atan2(b.vx, b.vz);
         b.heading = turnToward(b.heading, hd, Math.min(Math.abs(angleDiff(b.heading, hd)) * dt * 5, 8 * dt));
         if (d < 0.25 && (tg.flower || tg.rest)) { b.state = 'perch'; b.glide = 0; b.timer = 3 + Math.random() * 8; b.x = tg.x; b.z = tg.z; b.y = tg.y; }
@@ -429,16 +553,18 @@ export class Butterflies {
         b.flap += dt * 1.4;
         const target = b.settling ? 1.45 : (Math.sin(b.flap) * 0.5 + 0.5) * 1.3;
         b.wing += (target - b.wing) * Math.min(1, dt * (b.settling ? 3 : 8));
-        b.pR.rotation.z = b.wing; b.pL.rotation.z = -b.wing;
         b.vx = b.vy = b.vz = 0;
         if (b.settling) b.timer = Math.max(b.timer, 1);
         // the flower it sits on has gone over with the season: off to another
         else if (b.target && b.target.flower && flowerWilt(b.target.flower, season) > 0.5) b.timer = Math.min(b.timer, 0);
         if (b.timer < 0) { b.state = 'fly'; b.vy = 1; this.pickTarget(b); b.timer = 6; b.flap = Math.PI - Math.asin(clamp((b.wing - 0.35) / 0.575, -1, 1)); }
       }
-      b.grp.position.set(b.x, b.y, b.z);
-      b.grp.rotation.set(0, b.heading, 0);
+      // the body rocks against the beat, and leans into the way it is going
+      const beat = b.state === 'fly' ? (b.wing - 0.35) : 0;
+      b.grp.position.set(b.x, b.y - beat * 0.012, b.z);
+      b.grp.rotation.set(b.state === 'fly' ? -clamp(b.vy * 0.25, -0.4, 0.5) - 0.12 + beat * 0.12 : 0, b.heading, 0, 'YXZ');
     }
+    this.draw();
   }
 }
 
@@ -528,6 +654,94 @@ function dragonBody(sp) {
   return build(parts);
 }
 
+// The four wings are one geometry, hinged in the vertex shader. aHinge: the root of this vertex's wing, and whether it
+// is a hind one (0/1); aSide: left or right. aBeat: the angle of the fore pair, of the hind pair, how far they are
+// swept forward at rest, and the fade; aKind: the species, and the size (they shrink away before the body does).
+const dflyVertHead = /* glsl */`
+attribute vec4 aHinge; attribute float aSide; attribute vec4 aBeat; attribute vec2 aKind;
+varying vec2 vWuv; varying float vFade; varying float vWing;
+vec3 dflyTurn(vec3 q){
+  float hind = aHinge.w, a = mix(aBeat.x, aBeat.y, hind), y = aBeat.z * mix(0.32, 0.1, hind);
+  q = vec3(q.x * cos(a), q.y + q.x * sin(a), q.z); // hinged up and down (the left wing is this mirrored)
+  return vec3(q.x * cos(y) + q.z * sin(y), q.y, q.z * cos(y) - q.x * sin(y));
+}
+vec3 dflyPose(vec3 p){
+  // the blade twists along its length as it beats, the trailing edge lagging
+  p.y += p.z * p.x * 18.0 * mix(aBeat.x, aBeat.y, aHinge.w) * (1.0 - aBeat.z);
+  vec3 q = dflyTurn(p) * aKind.y;
+  q.x *= aSide;
+  return q + aHinge.xyz;
+}
+`;
+const dflyUv = 'vWuv = vec2(uv.x, (uv.y + 3.0 - (aKind.x * 2.0 + aHinge.w)) / 4.0); vFade = aBeat.w; vWing = 1.0;';
+function dragonWings(count, scene) {
+  const geos = [];
+  const hinge = [], side = [];
+  for (const [z, s, len, chord, hind] of [[0.017, 1, 0.043, 0.0088, 0], [0.017, -1, 0.043, 0.0088, 0], [0.0095, 1, 0.041, 0.0118, 1], [0.0095, -1, 0.041, 0.0118, 1]]) {
+    const g = new THREE.PlaneGeometry(1, 1, 4, 1).translate(0.5, 0, 0).rotateX(-Math.PI / 2).scale(len, 1, chord).translate(0, 0, -chord * 0.42);
+    for (let i = 0; i < g.attributes.position.count; i++) { hinge.push(0.0022 * s, 0.0052, z, hind); side.push(s); }
+    geos.push(g);
+  }
+  const geo = mergeGeometries(geos);
+  geo.setAttribute('aHinge', new THREE.Float32BufferAttribute(hinge, 4));
+  geo.setAttribute('aSide', new THREE.Float32BufferAttribute(side, 1));
+  // both species' fore and hind wings, one above the other in one texture
+  const map = canvasTexture(256, 256, (g) => { g.clearRect(0, 0, 256, 256); DRAGONS.forEach((sp, k) => { for (const h of [0, 1]) { const t = dragonWingTexture(!!h, sp.amber, sp.tint); g.drawImage(t.image, 0, (k * 2 + h) * 64); t.dispose(); } }); });
+  // They do write depth: without it the water, drawn later, ran right over them.
+  // (every wing is a flat blade, so one pass draws what three's back-then-front pair would: TR-038)
+  const mat = new THREE.MeshStandardMaterial({ transparent: true, side: THREE.DoubleSide, roughness: 0.18, metalness: 0.15, forceSinglePass: true });
+  patchMaterial(mat, {
+    uniforms: { tWings: { value: map } },
+    vertexHead: dflyVertHead,
+    fragmentHead: `${commonGLSL}\nuniform sampler2D tWings; varying vec2 vWuv; varying float vFade; varying float vWing;\n${filmGLSL}`,
+    vertex: {
+      beginnormal_vertex: `$
+        { vec3 up = dflyTurn(vec3(0.0, 1.0, 0.0)) ; vec3 out1 = dflyTurn(vec3(1.0, 0.0, 0.0)); vec3 fwd = dflyTurn(vec3(0.0, 0.0, 1.0)); up = normalize(cross(fwd, out1)); up.x *= aSide; objectNormal = up; }`,
+      begin_vertex: `vec3 transformed = dflyPose(position); ${dflyUv}`,
+    },
+    fragment: {
+      map_fragment: 'diffuseColor *= texture2D(tWings, vWuv); diffuseColor.a *= vFade; if (diffuseColor.a < 0.01) discard;',
+      lights_physical_pars_fragment: wingLight,
+      // a membrane a wavelength or two thick: greens and magentas slide over it as it tilts, strongest edge-on and
+      // where it throws the sun back
+      aomap_fragment: /* glsl */`{
+        float nv = clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
+        vec3 film = wingFilm(nv, 0.35 * vWuv.x + 0.1 * sin(vWuv.x * 40.0) * vWuv.y);
+        float fr = 0.12 + 0.88 * pow(1.0 - nv, 3.0);
+        reflectedLight.directDiffuse *= mix(vec3(0.8), film * 1.25, 0.4);
+        reflectedLight.directSpecular *= mix(vec3(1.0), film * 1.8, 0.7);
+        reflectedLight.indirectSpecular += film * fr * reflectedLight.indirectDiffuse * 0.9;
+        diffuseColor.a = min(1.0, diffuseColor.a * (1.0 + fr * 0.6));
+      }`,
+    },
+  }, 'dfly-wing');
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  patchMaterial(depth, {
+    uniforms: { tWings: { value: map } },
+    vertexHead: dflyVertHead,
+    fragmentHead: 'uniform sampler2D tWings; varying vec2 vWuv; varying float vFade;',
+    vertex: { begin_vertex: `vec3 transformed = dflyPose(position); ${dflyUv}` },
+    // (mostly see-through: a thin shadow, not a solid one)
+    fragment: { map_fragment: `if (texture2D(tWings, vWuv).a * vFade * 0.6 < ${DITHER}) discard;` },
+  }, 'dfly-wing-depth');
+  const im = instanced(geo, mat, count, { aBeat: 4, aKind: 2 }, scene);
+  im.customDepthMaterial = depth; im.castShadow = true; im.name = 'dragonfly-wings'; im.count = 1;
+  return im;
+}
+// the bodies: one instanced mesh for each species at each level of detail, fading by the same dither
+function dragonBodies(count, scene) {
+  const mat = critterMaterial({
+    key: 'dfly', rough: 0.35, coat: 'shell',
+    vertexHead: 'attribute float aFade; varying float vFade;', vertex: { begin_vertex: '$ vFade = aFade;' },
+    fragment: { common: '$\nvarying float vFade;', clipping_planes_fragment: `$ if (vFade < 0.999 && ${DITHER} >= vFade) discard;` },
+  });
+  return DRAGONS.map((sp) => LOD_DETAIL.map((dd) => {
+    const im = instanced(withDetail(dd, () => dragonBody(sp)), mat, count, { aFade: 1 }, scene);
+    im.castShadow = true; im.count = 1; im.name = 'dragonfly-bodies';
+    return im;
+  }));
+}
+
 const D_CLEAR = 0.12, D_ROCK = 0.18; // over the ground, over a stone
 
 export class Dragonflies {
@@ -535,37 +749,18 @@ export class Dragonflies {
     this.ctx = ctx; this.list = [];
     flyRocks.index(ctx && ctx.water && ctx.water.rocks);
     const rng = this.rng = new RNG(1212);
-    const wingGeo = new THREE.PlaneGeometry(1, 1).translate(0.5, 0, 0).rotateX(-Math.PI / 2);
-    const mats = DRAGONS.map((sp) => [false, true].map((hind) => new THREE.MeshStandardMaterial({
-      map: dragonWingTexture(hind, sp.amber, sp.tint), transparent: true, side: THREE.DoubleSide, roughness: 0.18, metalness: 0.15, depthWrite: false,
-      // a wing is one flat quad, so three's back-then-front double pass draws exactly what one pass does, but it flips
-      // material.side with needsUpdate on every draw and re-resolves the program each time (TR-038)
-      forceSinglePass: true,
-    })));
-    const bodyMat = critterMaterial({ key: 'dfly', rough: 0.35 });
-    // each body at the three levels of detail (TR-037)
-    const bodies = this.bodies = DRAGONS.map((sp) => LOD_DETAIL.map((dd) => withDetail(dd, () => dragonBody(sp))));
+    // each body at the three levels of detail (TR-037), and all the wings in one mesh
+    this.bodies = dragonBodies(count, scene);
+    this.wings = dragonWings(count, scene);
+    this.picks = [];
     // dry reed stalks along the banks to perch on
     const stalkGeo = build([{ type: 'cyl', p: [0, 0.45, 0], s: [0.0028, 0.9, 0.0028], c: [0.3, 0.22, 0.12], seg: 5 }, { type: 'cyl', p: [0.012, 0.8, 0], s: [0.002, 0.12, 0.002], r: [0, 0, -0.35], c: [0.26, 0.19, 0.1], seg: 4 }]);
-    const stalkMat = critterMaterial({ key: 'dfly-stalk', rough: 0.9 });
+    const stalkMat = critterMaterial({ rough: 0.9, coat: 'hide' });
     // (they never move: all of them are merged into one mesh below, one draw instead of one each, TR-037)
     const stalks = new THREE.Group();
     for (let i = 0; i < count; i++) {
       const si = i % 2, sp = DRAGONS[si];
-      const grp = new THREE.Group();
-      const body = new THREE.Mesh(bodies[si][0], bodyMat);
-      grp.add(body);
-      const wings = [];
-      for (const [z, side, len, chord, hind] of [[0.017, 1, 0.043, 0.0088, 0], [0.017, -1, 0.043, 0.0088, 0], [0.0095, 1, 0.041, 0.0118, 1], [0.0095, -1, 0.041, 0.0118, 1]]) {
-        const w = new THREE.Mesh(wingGeo, mats[si][hind]);
-        w.scale.set(len * side, 1, chord);
-        w.position.z = -chord * 0.42;
-        const p = new THREE.Group(); p.position.set(0.0022 * side, 0.0052, z); p.add(w);
-        grp.add(p); wings.push({ p, side, hind });
-      }
-      grp.scale.setScalar(sp.scale);
-      grp.traverse((o) => { o.castShadow = true; });
-      scene.add(grp);
+      const grp = new THREE.Object3D(); // its pose only (never in the scene): see draw()
       const z = rng.range(-BOUNDS + 10, BOUNDS - 10);
       const x = streamCenter(z) + rng.range(-1, 1) * streamHalfW(z);
       // the perch: a dead reed stalk standing at the edge of the water near home
@@ -587,9 +782,9 @@ export class Dragonflies {
       stalk.updateMatrixWorld();
       const tip = new THREE.Vector3(0, 0.9, 0).applyMatrix4(stalk.matrixWorld);
       const d = {
-        sp, grp, body, wings, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
+        sp, si, grp, wing: 1, fore: 0, hind: 0, sweep: 0, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
         timer: rng.range(0.5, 2), heading: 0, pitch: 0, seed: rng.range(0, 100), state: 'fly', perch: { tip, side: stalk.rotation.y }, toPerch: rng.range(6, 20), stalk,
-        fade: 1, sleepT: 0,
+        fade: 1, sleepT: 0, vh: 0, roll: 0,
         pick: { r: 0.4, label: sp.label, guide: sp.id, kind: 'dragonfly' },
       };
       d.pick.obj = d;
@@ -606,13 +801,30 @@ export class Dragonflies {
     const sc = d.sp.scale, px = screenPx(d.x, d.y, d.z, 0.07 * sc), k = farFade(px);
     d.grp.scale.setScalar(sc * Math.max(k, 1e-3));
     d.grp.visible = k > 0;
-    const geo = this.bodies[DRAGONS.indexOf(d.sp)][lodLevel(d, px)];
-    if (d.body.geometry !== geo) d.body.geometry = geo;
-    const kw = farFade(px * 1.25, 4, 7);
-    for (const w of d.wings) { w.p.visible = kw > 0; if (kw > 0) w.p.scale.setScalar(kw); }
+    lodLevel(d, px); // (sets d.lod)
+    d.wing = farFade(px * 1.25, 4, 7);
+  }
+  draw() {
+    const W = this.wings, WM = W.instanceMatrix.array, WB = W.geometry.attributes.aBeat.array, WK = W.geometry.attributes.aKind.array;
+    let w = 0;
+    for (const lods of this.bodies) for (const im of lods) im.count = 0;
+    for (const d of this.list) {
+      if (!d.grp.visible) continue;
+      d.grp.updateMatrix();
+      const im = this.bodies[d.si][d.lod || 0], n = im.count++;
+      d.grp.matrix.toArray(im.instanceMatrix.array, n * 16);
+      im.geometry.attributes.aFade.array[n] = d.fade;
+      if (d.wing <= 0) continue;
+      d.grp.matrix.toArray(WM, w * 16);
+      WB[w * 4] = d.fore; WB[w * 4 + 1] = d.hind; WB[w * 4 + 2] = d.sweep; WB[w * 4 + 3] = d.fade;
+      WK[w * 2] = d.si; WK[w * 2 + 1] = d.wing;
+      w++;
+    }
+    for (const lods of this.bodies) for (const im of lods) flush(im, im.count);
+    flush(W, w);
   }
   scare(x, z, r) { for (const d of this.list) if (Math.hypot(d.x - x, d.z - z) < r) { d.timer = 0; d.flee = 1; if (d.state !== 'fly') { d.state = 'fly'; d.vy = 1.2; } d.toPerch = 8 + Math.random() * 8; } }
-  pickables() { return this.list.filter((d) => d.grp.visible).map((d) => { d.pick.x = d.x; d.pick.y = d.y; d.pick.z = d.z; return d.pick; }); }
+  pickables() { return listPicks(this.list, this.picks, shown); }
   // the landing spot on its stalk: meadowhawks sit on the tip; darners hang off the side of it, a little below
   perchSpot(d) {
     const darner = d.sp.id === 'darner', o = darner ? 0.006 * d.sp.scale : 0, hd = d.heading, back = darner ? 0 : 0.017 * d.sp.scale;
@@ -644,7 +856,7 @@ export class Dragonflies {
       // out once on the stalk (or after 8 s on the way, if it hasn't made it), in again on waking
       const fadeT = want && (d.state === 'perch' || d.sleepT > 8) ? 0 : 1;
       d.fade += clamp(fadeT - d.fade, -dt / 1.4, dt / 1.4);
-      setFade(d.grp, d.fade);
+      d.grp.visible = d.fade > 0.004;
       if (d.fade <= 0) continue;
       this.lod(d);
       d.timer -= dt; d.toPerch -= dt;
@@ -702,20 +914,20 @@ export class Dragonflies {
       // flying: body level, nose dipping into a dart; perched: the darner hangs nearly vertical (eased into)
       const pitchT = perched ? (darner ? -1.35 : -0.08) : -clamp(sp * 0.08, 0, 0.4);
       d.pitch += clamp(pitchT - d.pitch, -3.5 * dt, 3.5 * dt);
-      d.grp.rotation.set(d.pitch, d.heading, 0, 'YXZ');
+      // it banks into a turn, and rolls back level as it comes out
+      const turn = perched || !(dt > 0) ? 0 : clamp(angleDiff(d.vh, d.heading) / dt * -0.12, -0.7, 0.7);
+      d.vh = d.heading; d.roll += (turn - d.roll) * Math.min(1, dt * 9);
+      d.grp.rotation.set(d.pitch, d.heading, d.roll, 'YXZ');
       if (perched) {
         // wings at rest: the meadowhawk sweeps them forward and down, the darner holds them flat out
         const tw = Math.sin(t * 0.9 + d.seed) > 0.97 ? Math.sin(t * 40) * 0.08 : 0;
-        for (const w of d.wings) {
-          w.p.rotation.set(0, darner ? 0 : w.side * (w.hind ? 0.1 : 0.32), w.side * ((darner ? -0.02 : -0.22) + tw));
-        }
+        d.fore = d.hind = (darner ? -0.02 : -0.22) + tw; d.sweep = darner ? 0 : 1;
       } else {
         // a blur of wingbeats; fore and hind pairs out of phase
-        for (const w of d.wings) {
-          const ph = t * 2 * Math.PI * 27 + d.seed + (w.hind ? Math.PI / 2 : 0);
-          w.p.rotation.set(0, 0, w.side * Math.sin(ph) * 0.6);
-        }
+        const ph = t * 2 * Math.PI * 27 + d.seed;
+        d.fore = Math.sin(ph) * 0.6; d.hind = Math.sin(ph + Math.PI / 2) * 0.6; d.sweep = 0;
       }
     }
+    this.draw();
   }
 }

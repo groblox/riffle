@@ -64,9 +64,7 @@ function makeTubeGeo(n) {
 
 // the fish's swimming wave, set after Fishes has set its hooked thrash (Fishing updates after Fishes each frame)
 function swimAs(f, amp, freq, dt) {
-  const u = f.mat && f.mat.userData && f.mat.userData.u;
-  if (!u) return;
-  u.uAmp.value = amp; u.uPhase.value += (freq - 22) * dt;
+  f.amp = amp; f.phase += (freq - 22) * dt;
 }
 
 export class Fishing {
@@ -236,7 +234,6 @@ export class Fishing {
       const h = f.tarn;
       f.x = h.x; f.y = h.y; f.z = h.z; f.tarn = null;
       f.state = 'hold'; f.timer = 2; f.target.x = f.home.x; f.target.z = f.home.z; f.pitch = 0; f.spookT = this.now() + 8;
-      f.mesh.position.set(f.x, f.y, f.z);
       this.divers.splice(i, 1);
     }
   }

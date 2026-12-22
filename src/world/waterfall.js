@@ -123,11 +123,14 @@ vec3 skyCol(vec3 R){
   return c;
 }
 
-float ropes(float X, float s, float spd){
-  // multi-octave aerated water ropes drawn out along the accelerating fall
+// aerated water ropes drawn out along the accelerating fall: the two broad octaves (enough for the shape of the
+// surface), and the fine one on top of them
+float ropesLo(float X, float s, float spd){
   return texture2D(uNoise, vec2(X * 1.25, (s - uTime * 2.2 * spd) * 0.07)).b * 0.44
-       + texture2D(uNoise, vec2(X * 3.1 + 0.31, (s - uTime * 2.75 * spd) * 0.145)).g * 0.33
-       + texture2D(uNoise, vec2(X * 7.8 + 0.71, (s - uTime * 3.4 * spd) * 0.31)).b * 0.23;
+       + texture2D(uNoise, vec2(X * 3.1 + 0.31, (s - uTime * 2.75 * spd) * 0.145)).g * 0.33;
+}
+float ropesHi(float X, float s, float spd){
+  return texture2D(uNoise, vec2(X * 7.8 + 0.71, (s - uTime * 3.4 * spd) * 0.31)).b * 0.23;
 }
 
 void main(){
@@ -153,13 +156,15 @@ void main(){
   seasonSpd = mix(seasonSpd, 0.86, uSnow);
 
   // ---- aeration: glassy emerald lip -> ragged onset -> streaky 3D aerated whitewater ----
-  float streak = ropes(X, s, seasonSpd * (isVeil > 0.5 ? 0.72 : 1.0));
+  float ropeSpd = seasonSpd * (isVeil > 0.5 ? 0.72 : 1.0);
+  float broad = ropesLo(X, s, ropeSpd);
+  float streak = broad + ropesHi(X, s, ropeSpd);
   float pulse = texture2D(uNoise, vec2(seed * 0.37 + X * 0.08, (s - uTime * 2.4 * seasonSpd) * 0.14)).r;
   float edgeK = 1.0 - smoothstep(0.0, 0.24, edge);
   float onset = texture2D(uNoise, vec2(X * 0.75 + seed * 0.37, 0.31)).r;
 
   // keep the curving lip glassy and coherent before breaking into white ropes organically partway down
-  float brinkGlass = 1.0 - smoothstep(0.02, 0.26, fall);
+  float brinkGlass = 1.0 - smoothstep(0.03, 0.30 + (onset - 0.5) * 0.3, fall);
   float cov = mix(0.02, 0.88, pow(clamp((fall - 0.05) / 0.95, 0.0, 1.0), 0.92));
   cov += edgeK * 0.38 * smoothstep(0.02, 0.22, fall);
   cov += (pulse - 0.48) * 0.36 * smoothstep(0.06, 0.32, fall);
@@ -173,13 +178,16 @@ void main(){
   cov *= 1.0 - thin * 0.45;
   cov *= mix(1.04, 0.92, uSnow * 0.5);       // slightly crisper, more translucent in winter
   float white = smoothstep(1.0 - cov, 1.0 - cov + 0.22, streak);
-  white *= 1.0 - brinkGlass * 0.78 * (1.0 - impact) * (1.0 - isDefl);
+  white *= 1.0 - brinkGlass * 0.94 * (1.0 - impact) * (1.0 - isDefl);
   if (isVeil > 0.5) white *= 0.35;
 
   // ---- normal: fine cross-rope profile + longitudinal lip ridges ----
   float e = 0.024;
-  float dX = (ropes(X + e, s, seasonSpd) - streak) / e;
-  float dS = (ropes(X, s + e * 1.8, seasonSpd) - streak) / (e * 1.8);
+  float dX = 0.0, dS = 0.0;
+  if (isCore < 0.5) { // (the core only shows through the sheets in front of it: no relief of its own)
+    dX = (ropesLo(X + e, s, ropeSpd) - broad) / e * 1.25;
+    dS = (ropesLo(X, s + e * 1.8, ropeSpd) - broad) / (e * 1.8) * 1.25;
+  }
   vec3 N = normalize(vN);
   N = gl_FrontFacing ? N : -N;
   // smooth glassy longitudinal ridges over the rolling crest, sharper rope relief below
@@ -214,7 +222,8 @@ void main(){
   float sd0 = texture2D(tDepth, suv).r;
   vec3 sp0 = recon(suv, sd0);
   float sceneDist = sd0 >= 1.0 ? 20.0 : (length(sp0 - cameraPosition) - viewDist);
-  vec2 rOff = (N.xy * 0.034 + vec2(dX * 0.013, (streak - 0.5) * 0.028)) * (1.0 - white * 0.85) / max(viewDist * 0.18, 0.65);
+  // (bent by the broad folds of the sheet only: the fine ropes would shatter the wet rock behind into glitter)
+  vec2 rOff = vec2((broad - 0.38) * 0.09 + lipWave * 0.05, (broad - 0.38) * 0.05) * (1.0 - white * 0.85) / max(viewDist * 0.18, 0.65);
   vec2 ruv = clamp(suv + rOff, vec2(0.001), vec2(0.999));
   float sd = texture2D(tDepth, ruv).r;
   vec3 sp = recon(ruv, sd);
@@ -222,6 +231,12 @@ void main(){
     ruv = suv; sd = sd0; sp = sp0;
   }
   vec3 refr = texture2D(tScene, ruv).rgb;
+  if (isVeil < 0.5) {
+    // moving water smears what is behind it down its fall: a few taps along the flow, no sharp grain of the rock
+    vec2 sm = vec2(0.0022, 0.011) / max(viewDist * 0.16, 0.5);
+    refr = refr * 0.28 + 0.18 * (texture2D(tScene, clamp(ruv + sm, 0.001, 0.999)).rgb + texture2D(tScene, clamp(ruv - sm, 0.001, 0.999)).rgb
+         + texture2D(tScene, clamp(ruv + sm * vec2(-0.6, 1.9), 0.001, 0.999)).rgb + texture2D(tScene, clamp(ruv - sm * vec2(-0.6, 1.9), 0.001, 0.999)).rgb);
+  }
 
   // glassy water tint: lush emerald-turquoise in summer/autumn, cooler glacial blue-teal in winter
   vec3 glassTint = mix(vec3(0.50, 0.74, 0.69), vec3(0.44, 0.68, 0.76), uSnow);
@@ -243,6 +258,7 @@ void main(){
   float backScatter = pow(max(dot(-V, L), 0.0), 3.5);
   vec3 foamLight = uSunColor * uSunIntensity * wrapDiff * sunVis * 0.25 + uSkyAmb * 0.94;
   foamLight += uSunColor * uSunIntensity * backScatter * sunVis * (0.20 + 0.14 * isOuter);
+  foamLight += uSkyAmb * uNight * 0.55; // white water gathers what light a night has
   // rope crests bright, valleys and inner core cooler/deeper turquoise-grey for genuine 3D thickness
   float relief = (0.44 + 0.56 * streak) * (0.84 + 0.32 * vSurge);
   vec3 foamTint = mix(vec3(0.90, 0.94, 0.95), vec3(0.86, 0.92, 0.98), uSnow * 0.5);
@@ -287,34 +303,45 @@ void main(){
     alpha *= smoothstep(-0.04, softDist, sceneDist);
   }
 
+  // in the hard frost the trickles over the rock shoulders stop where they ran: verglas, a glaze of ribbed ice
+  if (isVeil > 0.5 && uSnow > 0.02) {
+    float rib = texture2D(uNoise, vec2(X * 1.9 + seed, s * 0.21)).g * 0.65 + texture2D(uNoise, vec2(X * 5.3 + 0.2, s * 0.9)).b * 0.35;
+    vec3 iceN = normalize(vN * (gl_FrontFacing ? 1.0 : -1.0) + vTan * (rib - 0.5) * 1.1);
+    float iF = 0.04 + 0.96 * pow(1.0 - clamp(dot(iceN, V), 0.0, 1.0), 5.0);
+    vec3 lit = uSkyAmb * 0.95 + uSunColor * uSunIntensity * (0.06 + 0.2 * clamp(dot(iceN, L), 0.0, 1.0)) * sunVis;
+    vec3 iced = mix(refr * vec3(0.72, 0.86, 0.93), vec3(0.72, 0.84, 0.92) * lit, 0.28 + 0.5 * smoothstep(0.4, 0.75, rib));
+    iced = mix(iced, skyCol(reflect(-V, iceN)), iF * 0.6);
+    iced += uSunColor * uSunIntensity * pow(max(dot(iceN, H), 0.0), 160.0) * 1.6 * sunVis;
+    iced = applyFog(iced, cameraPosition, wp, uSunDir);
+    float ia = a0 * smoothstep(0.0, 0.05, edge - (rib - 0.42) * 0.12) * smoothstep(1.0, 0.55 + 0.3 * rib, fall) * 0.92;
+    col = mix(col, iced, uSnow); alpha = mix(alpha, ia, uSnow);
+  }
+
   if (alpha < 0.004) discard;
   gl_FragColor = vec4(col, alpha);
 }`;
 
-// ---- winter sculpted icicles & rim-ice crusts along waterfall ledges ----
+// ---- winter icicles: solid ice, lit through its thickness ----
 const iceVert = /* glsl */`
-attribute vec3 aAnchor; // world-space root attachment point on the granite ledge
-attribute float aSeed;
+attribute vec3 aAnchor;  // where it hangs from the rock
+attribute vec4 aIce;     // seed, radius here (m), how far down (0 root .. 1 tip), the angle round it
 uniform float uSnow;
-varying vec2 vUv;
+varying vec4 vIce;
 varying vec3 vWorldPos;
 varying vec3 vN;
-varying float vSeed;
 varying float vGrow;
 
 void main(){
-  vUv = uv;
-  vSeed = aSeed;
-  // staggered smooth winter growth (zero harsh pop-in as seasons shift)
-  float grow = smoothstep(0.08 + aSeed * 0.18, 0.78 + aSeed * 0.20, uSnow);
+  vIce = aIce;
+  // each one starts at its own moment, thickens first and then draws out downward
+  float grow = smoothstep(0.08 + aIce.x * 0.18, 0.78 + aIce.x * 0.20, uSnow);
   vGrow = grow;
-  // scale downward from anchor: thickness grows first, length extends downward naturally
   vec3 rel = position - aAnchor;
   float radScale = smoothstep(0.0, 0.45, grow) * (0.45 + 0.55 * grow);
-  vec3 pos = aAnchor + vec3(rel.x * radScale, rel.y * grow, rel.z * radScale);
-  vec4 w = modelMatrix * vec4(pos, 1.0);
+  vIce.y *= radScale;
+  vec4 w = modelMatrix * vec4(aAnchor + vec3(rel.x * radScale, rel.y * grow, rel.z * radScale), 1.0);
   vWorldPos = w.xyz;
-  vN = normalize(mat3(modelMatrix) * normal);
+  vN = normal;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
@@ -338,10 +365,9 @@ uniform sampler2D uNoise;
 uniform float uNight;
 uniform float uSnow;
 ${fogGLSL}
-varying vec2 vUv;
+varying vec4 vIce;
 varying vec3 vWorldPos;
 varying vec3 vN;
-varying float vSeed;
 varying float vGrow;
 
 vec3 recon(vec2 uv, float d){
@@ -360,16 +386,18 @@ vec3 skyCol(vec3 R){
 void main(){
   if (vGrow < 0.01) discard;
   vec3 wp = vWorldPos;
+  float seed = vIce.x, r = vIce.y, v = vIce.z;
   vec3 N = normalize(vN);
-  N = gl_FrontFacing ? N : -N;
-  // subtle vertical fluted freeze ribs
-  float flute = texture2D(uNoise, vec2(vUv.x * 3.5 + vSeed * 5.1, vUv.y * 2.2)).g - 0.5;
-  N = normalize(N + vec3(flute * 0.14, 0.0, flute * 0.14));
+  // the freezing ripples round it (about a centimetre apart, whatever its size) and the faint flutes down it
+  float yy = wp.y * 100.0;
+  float ripN = texture2D(uNoise, vec2(vIce.w * 0.6 + seed, wp.y * 1.7)).g - 0.5;
+  N = normalize(N + vec3(0.0, (sin(yy * 5.2 + seed * 40.0 + ripN * 5.0) * 0.16 + ripN * 0.5) * (1.0 - v * 0.6), 0.0)
+                  + vec3(cos(vIce.w * 6.2832), 0.0, sin(vIce.w * 6.2832)).zyx * vec3(-1.0, 0.0, 1.0) * ripN * 0.55);
 
   vec3 V = normalize(cameraPosition - wp);
   float viewDist = length(cameraPosition - wp);
-  float NdV = clamp(abs(dot(N, V)), 0.0, 1.0);
-  float F = clamp(0.04 + 0.96 * pow(1.0 - NdV, 4.2), 0.0, 0.95);
+  float NdV = clamp(dot(N, V), 0.0, 1.0);
+  float F = 0.03 + 0.97 * pow(1.0 - NdV, 5.0);
 
   // 4-tap PCF shadow
   float shadow = 1.0;
@@ -389,31 +417,39 @@ void main(){
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
   vec3 L = normalize(uSunDir);
 
-  // depth-checked glassy ice refraction
+  // what is behind, turned over by the round rod: a strong lens, so the edges gather the bright sky and the dark rock
   vec2 suv = gl_FragCoord.xy / uResolution;
-  vec2 ruv = clamp(suv + N.xy * 0.028 / max(viewDist * 0.22, 0.5), vec2(0.001), vec2(0.999));
+  vec2 nv = (viewMatrix * vec4(N, 0.0)).xy;
+  vec2 ruv = clamp(suv - nv * (0.03 + r * 1.6) / max(viewDist * 0.55, 0.5) * vec2(uResolution.y / uResolution.x, 1.0), vec2(0.001), vec2(0.999));
   float sd = texture2D(tDepth, ruv).r;
-  if (sd < 1.0 && length(recon(ruv, sd) - cameraPosition) < viewDist - 0.03) ruv = suv;
+  if (sd < 1.0 && length(recon(ruv, sd) - cameraPosition) < viewDist - 0.05) ruv = suv;
   vec3 refr = texture2D(tScene, ruv).rgb;
 
-  // frosted snowy collar near rock root (vUv.y = 0 at root -> 1 at tip), crystal-clear glass toward tip
-  float frost = (1.0 - smoothstep(0.04, 0.46, vUv.y)) * 0.58 + texture2D(uNoise, vec2(vUv.x * 2.0 + vSeed, vUv.y * 4.0)).r * 0.18;
-  frost = clamp(frost, 0.0, 1.0);
-  vec3 R = reflect(-V, N); R.y = abs(R.y);
-  vec3 iceLight = uSunColor * uSunIntensity * (0.35 + 0.65 * max(dot(N, L), 0.0)) * sunVis * 0.34 + uSkyAmb * 1.05;
-  float backGlow = pow(max(dot(-V, L), 0.0), 3.0) * sunVis;
+  // the way through it at this pixel, longest up the middle: clear blue-green ice swallows red over centimetres, and
+  // the trapped air (a white thread up the core, more of it toward the root, where it froze fast) scatters
+  float chord = 2.0 * r * NdV;
+  vec3 through = exp(-vec3(9.0, 3.4, 2.0) * chord);
+  float air = texture2D(uNoise, vec2(seed * 7.0 + vIce.w * 0.3, wp.y * 0.9)).r;
+  float core = smoothstep(0.45, 1.0, NdV) * smoothstep(0.25, 0.7, air + 0.25 * (1.0 - v));
+  float milk = clamp(core * 0.5 * smoothstep(0.0, 0.02, r) + (1.0 - smoothstep(0.0, 0.34, v)) * (0.35 + 0.5 * air), 0.0, 0.92);
 
-  vec3 clearIce = refr * vec3(0.68, 0.85, 0.96) + vec3(0.06, 0.14, 0.20) * uSkyAmb + vec3(0.45, 0.76, 0.94) * uSunColor * uSunIntensity * backGlow * 0.28;
-  clearIce = mix(clearIce, skyCol(R), F * 0.90);
-  vec3 frostIce = vec3(0.76, 0.86, 0.95) * iceLight + skyCol(R) * F * 0.25;
-  vec3 col = mix(clearIce, frostIce, frost * 0.68);
+  // daylight inside it: wrapped, shadowed sun, and the low sun shining through from behind
+  float wrap = clamp((dot(N, L) + 0.6) / 1.6, 0.0, 1.0);
+  float behind = pow(max(dot(-V, L), 0.0), 3.0);
+  vec3 lit = uSkyAmb * 0.92 + uSunColor * uSunIntensity * sunVis * (0.17 * wrap + 0.22 * behind);
+  vec3 col = refr * through + vec3(0.05, 0.13, 0.17) * lit * (1.0 - through.r) * 1.6;
+  col = mix(col, vec3(0.80, 0.89, 0.95) * lit, milk);
 
-  // crisp sunlit crystal glint
+  // the skin: sky on the near face, and a second, softer glint off the far side seen through the ice
+  vec3 R = reflect(-V, N);
+  col = mix(col, skyCol(vec3(R.x, abs(R.y) + 0.05, R.z)), F * 0.8);
   vec3 H = normalize(L + V);
-  col += uSunColor * uSunIntensity * (pow(max(dot(N, H), 0.0), 420.0) * 4.5 + pow(max(dot(N, H), 0.0), 48.0) * 0.22) * sunVis * (0.4 + F);
+  float nh = max(dot(N, H), 0.0), bh = max(dot(normalize(vec3(-N.x, N.y, -N.z)), H), 0.0);
+  col += uSunColor * uSunIntensity * sunVis * (pow(nh, 260.0) * 2.2 + pow(nh, 30.0) * 0.07 + pow(bh, 60.0) * 0.3 * (1.0 - milk));
   col = applyFog(col, cameraPosition, wp, uSunDir);
 
-  float alpha = mix(0.68 + F * 0.28, 0.94, frost) * smoothstep(0.0, 0.22, vGrow);
+  // solid, but thinning to a glaze where the root spreads up over the rock it grew from
+  float alpha = smoothstep(0.0, 0.2, vGrow) * mix(0.86, 1.0, max(milk, F)) * smoothstep(0.02, 0.24, v + (air - 0.5) * 0.12);
   if (alpha < 0.005) discard;
   gl_FragColor = vec4(col, alpha);
 }`;
@@ -428,11 +464,38 @@ function smoothFallT(t, tStart, eps) {
   return Math.max(0, f - f0);
 }
 
+// The line a wet rock drips from, as points in order round it: where it stands furthest out from its middle (cx, cz) in
+// each direction, for there water runs off and falls clear (what hangs from it is never inside the rock). hull: xyz
+// triples, index (or null), m: the 4x4 matrix that places it; r: about how big it is, step: the spacing, in metres.
+export function dripLine(hull, index, m, cx, cz, r, step = 0.042) {
+  const n = Math.max(12, Math.round(Math.PI * 2 * r / step)), bins = new Array(n).fill(null), count = index ? index.length : hull.length / 3;
+  const P = [0, 1, 2].map(() => [0, 0, 0]);
+  for (let t = 0; t + 2 < count; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = (index ? index[t + k] : t + k) * 3, x = hull[i], y = hull[i + 1], z = hull[i + 2], p = P[k];
+      p[0] = m[0] * x + m[4] * y + m[8] * z + m[12]; p[1] = m[1] * x + m[5] * y + m[9] * z + m[13]; p[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = P[k], b = P[(k + 1) % 3], q = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[2] - a[2]) / (step * 0.4)));
+      for (let i = 0; i <= q; i++) {
+        const f = i / q, x = a[0] + (b[0] - a[0]) * f, z = a[2] + (b[2] - a[2]) * f, d = Math.hypot(x - cx, z - cz);
+        const c = Math.min(n - 1, Math.floor((Math.atan2(x - cx, z - cz) / (Math.PI * 2) + 0.5) * n));
+        if (d > 1e-6 && (!bins[c] || d > bins[c].d)) bins[c] = { x, y: a[1] + (b[1] - a[1]) * f, z, nx: (x - cx) / d, nz: (z - cz) / d, d };
+      }
+    }
+  }
+  return bins.filter(Boolean);
+}
+// An icicle's radius at v (0 root .. 1 tip), as a fraction of its girth: a rounded boss where it grips the rock and runs
+// into its neighbours, a neck, then a long even taper to a needle.
+export const icicleRadius = (v) => Math.sqrt(Math.min(1, Math.max(0, v) / 0.05)) * (1 + 0.4 * Math.exp(-v * 7)) * Math.pow(Math.max(0, 1 - v), 0.72) * (1 - 0.3 * v);
+
 export class Waterfall {
   constructor(water, rocks) {
     this.water = water;
     this.rocks = rocks;
     this.hitPoints = [];
+    this.icicles = [];
     const wu = water.uniforms;
     this.uniforms = {
       tScene: wu.tScene, tDepth: wu.tDepth,
@@ -450,7 +513,7 @@ export class Waterfall {
     });
     this.iceMaterial = new THREE.ShaderMaterial({
       vertexShader: iceVert, fragmentShader: iceFrag, uniforms: this.uniforms,
-      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      transparent: true, depthWrite: true, // (it sorts against itself by depth; blended only to thin away at the tips)
     });
     this.chuteMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.material);
     this.chuteMesh.frustumCulled = false;
@@ -458,7 +521,7 @@ export class Waterfall {
 
     this.iceMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.iceMaterial);
     this.iceMesh.frustumCulled = false;
-    this.iceMesh.renderOrder = 2;
+    this.iceMesh.renderOrder = 3; // over the falls behind them
 
     this.mesh = new THREE.Group();
     this.mesh.add(this.chuteMesh, this.iceMesh);
@@ -476,7 +539,7 @@ export class Waterfall {
 
   // called each frame so winter icicles cost zero draw calls in summer/autumn
   update() {
-    this.iceMesh.visible = U.uSnow.value > 0.02;
+    this.iceMesh.visible = U.uSnow.value > 0.02 && this.icicles.length > 0;
   }
 
   // open stretches of the lip between emergent rocks and the banks
@@ -526,7 +589,7 @@ export class Waterfall {
   }
 
   rebuild() {
-    const { chutes, open, hw, dl, N } = this.findChutes();
+    const { chutes } = this.findChutes();
     this.chutes = chutes;
     const rng = new RNG(77);
     const pos = [], uv = [], ch = [], tan = [], meta = [], idx = [];
@@ -802,85 +865,66 @@ export class Waterfall {
     this.totalW = chutes.reduce((s, c) => s + c.w, 0);
 
     // ---- 5) Winter sculpted icicles & rim ice along granite ledges and flanking wet boulders ----
-    this.buildIcicles(chutes, open, hw, dl, N, nearRocks, wlLip, poolBase);
+    this.buildIcicles(chutes, nearRocks, poolBase);
   }
 
-  buildIcicles(chutes, open, hw, dl, N, nearRocks, wlLip, poolBase) {
-    const rng = new RNG(314);
-    const pos = [], uv = [], anc = [], seeds = [], idx = [];
-    const addIcicle = (ax, ay, az, len, rTop) => {
-      const segs = 6, rings = 5;
-      const base = pos.length / 3;
-      const seed = rng.next();
-      const tiltX = rng.range(-0.04, 0.04), tiltZ = rng.range(0.01, 0.06);
-      for (let j = 0; j <= rings; j++) {
-        const v = j / rings;
-        // organic ringed icicle taper: bulbous frozen collar at root, wavy freeze ridges, needle tip
-        const wave = 1 + 0.14 * Math.sin(v * 15.0 + seed * 6.28) * (1 - v);
-        const rad = rTop * Math.pow(1 - v, 1.35) * (j === 0 ? 1.35 : wave);
-        const y = ay - len * v;
-        const cx = ax + tiltX * v, cz = az + tiltZ * v;
-        for (let i = 0; i <= segs; i++) {
-          const u = i / segs;
-          const a = u * Math.PI * 2 + seed * 6.28;
-          const rib = 1 + 0.12 * Math.sin(a * 3 + seed * 9);
-          pos.push(cx + Math.cos(a) * rad * rib, y, cz + Math.sin(a) * rad * rib);
-          uv.push(u, v);
-          anc.push(ax, ay, az);
-          seeds.push(seed);
+  // Icicles grow where the spray runs down a rock and off it: along the drip edges of the boulders round the lip and in
+  // the splash at its foot, thickest beside the falling water. Never in it, and never out of thin air.
+  buildIcicles(chutes, nearRocks, poolBase) {
+    const rng = new RNG(314), SEG = 9, RING = 13;
+    const pos = [], nor = [], anc = [], ice = [], idx = [];
+    const add = (x, y, z, len, rad, lean) => {
+      const base = pos.length / 3, seed = rng.next(), twist = rng.range(-0.8, 0.8), ph = seed * 40;
+      for (let j = 0; j <= RING; j++) {
+        const v = Math.pow(j / RING, 1.7), dv = 0.01;
+        const r = rad * icicleRadius(v) * (1 + 0.1 * Math.sin(v * 21 + ph) * (1 - v));
+        const slope = rad * (icicleRadius(Math.min(1, v + dv)) - icicleRadius(Math.max(0, v - dv))) / (2 * dv * len);
+        const cx = x + lean[0] * v * len + Math.sin(v * 5 + ph) * rad * 0.3 * v, cz = z + lean[1] * v * len + Math.cos(v * 4 + ph) * rad * 0.3 * v;
+        for (let i = 0; i <= SEG; i++) {
+          const a = i / SEG * Math.PI * 2, w = a + twist * v;
+          const lobe = 1 + (0.14 * Math.sin(a * 2 + ph) + 0.09 * Math.sin(a * 3 + ph * 1.7)) * (1 - v);
+          pos.push(cx + Math.cos(w) * r * lobe, y - len * v, cz + Math.sin(w) * r * lobe);
+          const nl = Math.hypot(1, slope);
+          nor.push(Math.cos(w) / nl, clamp(slope, -1.6, 2.5) / nl, Math.sin(w) / nl);
+          anc.push(x, y, z); ice.push(seed, r, v, i / SEG);
         }
       }
-      const stride = segs + 1;
-      for (let j = 0; j < rings; j++) for (let i = 0; i < segs; i++) {
-        const a = base + j * stride + i, b = a + 1, c = a + stride, d = c + 1;
-        idx.push(a, c, b, b, c, d);
-      }
+      const st = SEG + 1;
+      for (let j = 0; j < RING; j++) for (let i = 0; i < SEG; i++) { const a = base + j * st + i; idx.push(a, a + 1, a + st, a + 1, a + st + 1, a + st); }
+      this.icicles.push({ x, y, z, len, rad });
     };
-
-    // clusters hanging off the granite lip shoulders right beside active chutes & along the flanking ledges
-    const nearChuteDist = (lat) => {
-      let best = 99;
-      for (const cu of chutes) {
-        if (lat >= cu.a + 0.08 && lat <= cu.b - 0.08) return -1; // inside fast active jet -> stays open
-        best = Math.min(best, Math.abs(lat - cu.a), Math.abs(lat - cu.b));
-      }
-      return best;
-    };
-
-    const zStep = 0.18;
-    for (let lat = -hw * 1.02; lat <= hw * 1.02; lat += zStep) {
-      const dChute = nearChuteDist(lat);
-      if (dChute < 0) continue; // active fast chute stays ice-free
-      // richest icicle curtains hang along the granite lip ledges right beside the spraying chutes
-      const sprayChance = dChute < 0.65 ? 0.94 : (dChute < 1.9 ? 0.72 : 0.32);
-      if (!rng.chance(sprayChance)) continue;
-      const z0 = WF_Z + brinkWobble(lat) + rng.range(0.14, 0.26);
-      const sl = Math.sqrt(1 + streamSlope(z0) ** 2);
-      const x0 = streamCenter(z0) + lat * sl;
-      const rk = this.maxRockTop(nearRocks, x0, z0 - 0.18);
-      // anchor right on the granite lip overhang (not high up on the convex front of flanking bank boulders)
-      const ledgeY = rk.top > wlLip - 0.18 && rk.top < wlLip + 0.45 ? rk.top - 0.02 : wlLip + 0.02;
-      const maxDrop = Math.max(0.24, ledgeY - poolBase - 0.28);
-      const count = dChute < 0.75 ? rng.int(3, 5) : rng.int(2, 4);
-      for (let k = 0; k < count; k++) {
-        const ox = x0 + rng.range(-0.10, 0.10);
-        const oz = z0 + rng.range(-0.02, 0.07);
-        const oy = ledgeY + rng.range(-0.05, 0.03);
-        const baseLen = dChute < 0.75 ? rng.range(0.38, 0.88) : rng.range(0.22, 0.58);
-        const len = Math.min(baseLen, maxDrop);
-        const rTop = clamp(len * rng.range(0.052, 0.084), 0.020, 0.054);
-        addIcicle(ox, oy, oz, len, rTop);
+    this.icicles = [];
+    // how far (across the creek) the nearest falling water is: negative inside it
+    const fromWater = (lat) => { let d = 99; for (const cu of chutes) d = Math.min(d, lat < cu.a ? cu.a - lat : lat > cu.b ? lat - cu.b : -Math.min(lat - cu.a, cu.b - lat)); return d; };
+    for (const rk of nearRocks) {
+      if (!rk.hull || !rk.matrix) continue;
+      const cx = rk.cx ?? rk.x, cz = rk.cz ?? rk.z;
+      for (const e of dripLine(rk.hull, rk.hullIndex, rk.matrix.elements, cx, cz, rk.r)) {
+        const { x, y, z } = e, dz = z - WF_Z;
+        if (e.nz < -0.3 || dz < -0.6 || dz > 2.6) continue; // round the back, or out of the splash
+        const d = fromWater((x - streamCenter(z)) / Math.sqrt(1 + streamSlope(z) ** 2));
+        if (d < 0.02 || d > 4.5) continue;
+        // they come in runs along the ledge, long in the middle and short at the ends, with bare rock between
+        const run = 0.5 + 0.5 * Math.sin(x * 4.1 + z * 2.3 + rk.r * 9) * Math.sin(x * 1.7 - z * 3.7 + 1.3);
+        const wet = (1 - smoothstep(0.8, 4.5, d)) * smoothstep(0.12, 0.6, run);
+        if (wet < 0.04 || !rng.chance(0.55 + wet * 0.45)) continue;
+        let below = Math.max(poolBase, groundAt(x + e.nx * 0.03, z + e.nz * 0.03));
+        for (const o of nearRocks) if (o !== rk) { const t = rockTopAt(o, x + e.nx * 0.03, z + e.nz * 0.03); if (t > below) below = t; }
+        const room = y - below - 0.05;
+        if (room < 0.07) continue;
+        const len = Math.min(room, (0.07 + 0.8 * wet * Math.pow(rng.next(), 1.6)) * (0.6 + 0.4 * wet));
+        const rad = clamp(0.012 + len * rng.range(0.032, 0.05), 0.013, 0.042), sink = rad * 0.7;
+        // the root is sunk in the rock, a little above the edge
+        add(x - e.nx * sink, y + rad * 1.4, z - e.nz * sink, len + rad * 1.4, rad, [e.nx * rng.range(0, 0.04) + rng.range(-0.02, 0.02), e.nz * rng.range(0, 0.04)]);
       }
     }
-
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     g.setAttribute('aAnchor', new THREE.Float32BufferAttribute(anc, 3));
-    g.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+    g.setAttribute('aIce', new THREE.Float32BufferAttribute(ice, 4));
     g.setIndex(idx);
-    g.computeVertexNormals();
-    g.computeBoundingSphere();
+    if (pos.length) g.computeBoundingSphere();
     this.iceMesh.geometry.dispose();
     this.iceMesh.geometry = g;
   }

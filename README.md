@@ -42,7 +42,7 @@ GitHub Actions runs on every pull request and on pushes to `main`: it runs the N
 To run the same checks locally (the smoke check takes two to three minutes and uses port 5240):
 
 ```bash
-npm test             # creek, waterfall and fern logic in plain Node, about a second
+npm test             # creek, waterfall, land, animal and plant logic in plain Node, about a second
 npx playwright-core install --only-shell chromium   # once
 npm run build
 npm run smoke        # PNGs go to smoke-artifacts/
@@ -172,10 +172,11 @@ The panel in the lower right sets the time of day, weather (clear, cloudy, rain)
 ```
 src/
   main.js       boot, frame loop, ambient effects
-  core/         shared uniforms + GLSL, camera controls, picking & interactions
+  core/         shared uniforms + GLSL, camera controls, picking & interactions, worker jobs
   gfx/          render pipeline (MSAA → fog composite → water → bloom/shafts → grade),
                 procedural textures, foliage materials
-  world/        shape (stream path, terrain, mountain, trail, campsites), terrain, sky & lighting,
+  world/        shape (stream path, terrain, mountain, trail, campsites), terrain, the far land and woods,
+                sky & lighting,
                 water, waterfall, lake, rocks (generator, layout, carry/stack/flip physics),
                 vegetation, camp, fossils
   critters/     fish, bugs, birds, ground critters, life under stones
