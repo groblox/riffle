@@ -1434,7 +1434,7 @@ export class Deer {
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const { x, z } = homes[i], heading = rng.range(0, 6.28);
-      const d = { grp, rig, dip: uDip, neck: neckG, headJ, legs, ears: earJ, parts: { whole, split }, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
+      const d = { grp, rig, stuck: 0, dip: uDip, neck: neckG, headJ, legs, ears: earJ, parts: { whole, split }, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
         bound: false, stance: false, stanceT: 0, stanceN: 0, airS: 0, chew: 0, chewing: false, chewT: rng.range(1, 4), earT: rng.range(3, 10), earF: [0, 0],
           ...temper(rng), yawV: 0, amp: 0, crouch: 0, lookT: heading, lookIn: 0, hy: 0, hyN: 0, watch: 0, wx: 0, wz: 0, ears2: 0, bite: 1, biteT: 0, thirst: rng.range(25, 90), drink: false, tail: 0, ripT: 0, alarmed: 0,
         pick: { r: 0.9, label: 'Mule Deer', guide: 'deer', kind: 'deer', sys: this } };
@@ -1579,7 +1579,7 @@ export class Deer {
       const h0 = d.heading;
       if (mid > 0) {
         // (walking, the turn comes as it steps: it goes round in a curve, never on the spot like a turntable)
-        const h = steerYaw(d, d.heading, d.headT, fleeing ? 4.5 * mid : want === null ? 0.7 : 0.35 + 0.9 * Math.min(1, d.speed / 0.6), fleeing ? 40 : 2.6, dt);
+        const h = steerYaw(d, d.heading, d.headT, fleeing ? 4.5 * mid : want === null ? 0.7 : 0.35 + 0.9 * Math.min(1, Math.max(d.speed, d.stuck) / 0.6), fleeing ? 40 : 2.6, dt);
         if (h !== d.heading) { if (this.pen(d.x, d.z, h) <= Math.max(0, this.pen(d.x, d.z, d.heading))) d.heading = h; else d.yawV = 0; }
       } else d.yawV = 0;
       let hop = 0;
@@ -1620,6 +1620,11 @@ export class Deer {
           const step = d.speed * dt, nx = d.x + Math.sin(d.heading) * step, nz = d.z + Math.cos(d.heading) * step;
           if (mayMove(this.ok, this.pen, d.x, d.z, d.heading, nx, nz, d.heading)) { d.x = nx; d.z = nz; moved = step; } else { d.speed *= 0.5; d.avoidT = 0; }
         }
+        // no way through: it steps round to face elsewhere, and soon gives up and goes back to its grazing
+        if (d.state === 'walk' && speedT > 0.1) {
+          if (moved > 0.15 * dt) d.stuck = Math.max(0, d.stuck - dt);
+          else if ((d.stuck += dt) > 1.5) { d.stuck = 0; d.state = 'browse'; d.drink = false; d.bite = 1; d.biteT = 2; d.timer = rng.range(4, 11); d.headT = d.heading; }
+        } else d.stuck = 0;
         // the walk: each hoof set down ahead and left where it is while the body goes over it (motion.js), the knees and
         // hocks folding to reach it; it steps round, too, when it turns where it stands
         const k = d.grp.scale.x, round = Math.abs(wrapAngle(d.heading - h0)) * 0.4, v = (moved + round) / Math.max(dt, 1e-4) / k, G = strideOf(DEER_GAIT, v, gaitNow);

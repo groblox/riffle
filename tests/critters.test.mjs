@@ -178,10 +178,13 @@ test('no two frogs or toads ever share a spot, however often they are sent into 
 });
 
 test('deer amble with their weight on their feet, and stay off the creek bed\'s deep water', () => {
-  const sys = new Deer(scene, ctx, 4);
+  const sys = new Deer(scene, ctx, 4), held = new Map();
   live(sys, 150, (o, s) => {
     assert.ok(s.v < 10.3 && s.w < 4.6, `${s.v} m/s, ${s.w} rad/s`);
     if (o.state === 'walk') assert.ok(s.v < 1.6);
+    // (one that finds its way barred gives up: it never goes on walking on the spot)
+    held.set(o, o.state === 'walk' && s.v < 0.05 && !(o.watch > 0) ? (held.get(o) || 0) + s.dt : 0);
+    assert.ok(held.get(o) < 3, 'walking on the spot');
     assert.ok(shape.waterDepthAt(o.x, o.z) < 0.35, `wading ${shape.waterDepthAt(o.x, o.z)} m deep`);
   });
 });
