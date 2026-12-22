@@ -183,6 +183,9 @@ vec3 applyFog(vec3 col, vec3 camPos, vec3 wp, vec3 sunDir){
   float ry = rd.y * b;
   float fogAmt = abs(ry) > 1e-4 ? a * (1.0 - exp(-dist * ry)) / ry : a * dist;
   fogAmt = 1.0 - exp(-max(fogAmt, 0.0) - dist * 0.00014);
+  // the valley holds its own air: a haze lying low between the walls, so each bend of the canyon stands a tone paler
+  // than the one before it, well before the open distance turns blue
+  fogAmt += 0.17 * smoothstep(80.0, 520.0, dist) * exp(-max(wp.y - 4.0, 0.0) * 0.016) * (1.0 - fogAmt);
   float sunAmt = pow(max(dot(rd, sunDir), 0.0), 6.0);
   vec3 fc = mix(uFogColor, uFogSunColor, sunAmt);
   // distant ridges sit in a deeper blue haze instead of washing out white (which reads as snow);

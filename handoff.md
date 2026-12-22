@@ -61,7 +61,7 @@ npm run preview
 ```
 
 - **Windows:** `Launch Riffle.bat` checks for Node, installs dependencies on the first run, reuses a server that's already running, and opens the browser.
-- **Network:** the owner's LAN address has been `http://192.168.1.202:5199/`.
+- **Network:** other devices on the same network can use the "Network" address Vite prints at startup.
 - **Debug URL parameters** (parsed in `main.js` / `controls.js`):
 
   | Parameter | Effect |
@@ -134,18 +134,20 @@ This is the single source of truth for the land, and everything else samples it.
 
 | Area | Files | Notes |
 |---|---|---|
-| Water | `world/water.js` | ribbon mesh in 8 m pieces (coarse, plus fine ones near the eye), planar reflection (`renderReflection(scene, cam, focusZ, planeY)`) with a screen-space fallback, shading, buoyant plunge-pool bubble plumes, vorticity foam, and winter shelf ice |
+| Water | `world/water.js` | ribbon mesh in 8 m pieces (coarse, plus fine ones near the eye), planar reflection (`renderReflection(scene, cam, focusZ, planeY)`) with a screen-space fallback, shading, buoyant plunge-pool bubble plumes, vorticity foam, and winter ice: shelves along the banks and thin clear collars round the stones. `Rocks.detail` draws the boulders a level coarser in the mirror, and a new shadow map always waits for the main pass (the mirror leaves small animals out) |
 | Creek solver | `world/hydro.js` | shallow-water (virtual pipes) solver with vorticity confinement, plunge-pool chute jets, seasonal flow scaling, bed / boulder-distance / rock-top field, caustic map, CPU readback behind `flowAt` (see *The creek solver* below) |
-| Waterfall | `world/waterfall.js` | volumetric multi-layer chutes with smooth rolling crest, 3D surge displacement, rock-clinging trickle veils, rock-deflected secondary cascades, 4-tap PCF shadows, depth-checked refraction, and winter ledge icicles |
+| Waterfall | `world/waterfall.js` | volumetric multi-layer chutes with smooth rolling crest, 3D surge displacement, rock-clinging trickle veils, rock-deflected secondary cascades, 4-tap PCF shadows, depth-checked refraction, and winter icicles hung from each rock's widest edge (`dripLine`) as solid tapered ice |
 | Particles | `fx/particles.js` | depth-softened, shadow-sampled, Henyey-Greenstein sun-backlit mist/spray (`Particles`) and instanced velocity-stretched rock-bouncing droplet arcs (`DropletStreaks`) |
 | Tarn | `world/lake.js` | its own mesh and shader, but shares the creek's uniforms (`tScene`, `tDepth`, the reflection) |
-| Terrain | `world/terrain.js` | terrain mesh and shading: rock strata, varnish, trail tread, snow, lake bed |
+| Terrain | `world/terrain.js` | terrain mesh (near land in 5×5 tiles, far land in 8 sectors, all sharing one vertex buffer; drawn after everything opaque that covers it) and shading: rock strata, varnish, trail tread, snow, lake bed. Near and far are two programs (`FAR_LAND`): the far one has the relief of the great walls (`wallRelief`) and the painted woods, the near one the trail, the falls' rock and the tarn |
+| Beyond the play area | `world/farland.js`, `world/fartrees.js`, `world/distance.js` | heights and biomes of the far grid and the creek strips; where the far trees stand (`farTreePlan`) and the pictures of them, painted from the real tree models; the four instanced draws that show them |
+| Worker jobs | `core/jobs.js`, `core/jobs.worker.js` | `job(name, fallback, args)` runs a plain function on a worker, or here if there is none: noise textures, half of the height grid, the far land, the far trees, the bubble loops |
 | Rocks | `world/rockgen.js`, `world/rocks.js` | fractured-boulder generator; layout; carry, stack, throw and flip physics |
 | Vegetation | `world/vegetation.js` (the largest file) | aspens, spruce variants, shrubs, desert plants, about 190k grass tufts (instanced), flowers |
 | Sky | `world/sky.js` | sun and moon, time-of-day key frames with separate morning and evening tints, clouds, rain, stars |
 | Camp | `world/camp.js` | placement ghost and validity check (`camp.check`), tent, chairs, fire, lantern, sitting and tent views |
 | Fossils | `world/fossils.js` | six fossil types under about 3% of liftable stones; collected via `riffle.fossils` |
-| Critters | `critters/*.js` | `kit.js` has shared helpers; `model.js` builds the bodies (`loft` sweeps a painted skin along a spine, with a `color(q)` callback that gets the angle `q.a` around the body, 0 on the spine; `limb`, `pair`, `eyes`, `wingGeo` for feathered wings with separated primaries). Thin markings need a high `rad` (30–40) or they fall between vertices; `under.js` is life under turned stones (about 50%); see *Critter specs* below |
+| Critters | `critters/*.js` | `kit.js` has shared helpers and the coats (`critterMaterial({ coat })`: fur, down, plume, scales…; shade from cliffs and trees is looked up 1.2 m sunward, see `takeShade`); fish, butterflies and dragonflies are instanced and posed in their vertex shaders; `contact.js` draws the soft patch under each standing animal in one call; `model.js` builds the bodies (`loft` sweeps a painted skin along a spine, with a `color(q)` callback that gets the angle `q.a` around the body, 0 on the spine; `limb`, `pair`, `eyes`, `wingGeo` for feathered wings with separated primaries). Thin markings need a high `rad` (30–40) or they fall between vertices; `under.js` is life under turned stones (about 50%); see *Critter specs* below |
 | Fly fishing | `core/fishing.js` | armed as the `fish` tool (`Interaction.setTool`). Input: `Interaction.pressDown/pressUp` call `Fishing.press/release` (hold to load, `FULL` s for full power), and taps go to `Fishing.click` (set the hook, mend, net). States idle → cast → drift → take → fight → net. Interest and takes depend on `KIND` (each species' taste for dry fly / nymph, pull and leaping), `hatch()` (hour and season), distance, coming from upstream, drag and size. A hooked trout gets `state = 'hooked'` and `Fishes.update` leaves it to `Fishing`; `spookT` on a fish keeps it off the fly for a while. The angler stands at the camera's focus (`placeGrip`). Rod and line are tubes rebuilt each frame. While loading or fighting, `controls.noPan` stops a finger from panning, so it can aim and steer |
 | Interaction | `core/interact.js` | picking, hover tooltips, clicks, drags, stone skipping, planting, leaf boats |
 | Camera | `core/controls.js` | orbit and walk, Shift for fine movement, soft bounds (`VIEW`), `sit(eye, yaw, pitch)` / `stand()`, touch gestures (see §5), `setAspect` widens the FOV on portrait screens (`baseFov`) |
@@ -185,7 +187,7 @@ All of these go through `core/storage.js` (`loadJSON` / `saveJSON` / `removeKey`
   - **Mute** sets `master` to 0.
   - `skipTrack()` jumps to the next piece now (the skip button in the Music row).
 - **Samples:** `public/audio/sfx/*.mp3` are decoded at start (the `files` map in `loadSamples()`). `onsets()` finds individual hits inside the rock recordings, and `knock()` plays a single onset pitched by the stone's size (large stones drop to 0.4×; only `large-rocks-1` is used).
-- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), frog, whistle, wren, chickadee, woodpecker. The raven, great horned owl, coyote and red-tailed hawk are the owner's own recordings (`G:\PD\My files\_temp\sounds`, phone videos), cut and loudness-normalised to about −14 LUFS. Synthesized only: the kingfisher's `rattle`, the `toad` and the `elk` bugle. `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: `G:\Music\Sounds of Nature` (frogs, owl, wolves, cardinal whistles, woodpecker-like drum), `D:\sfx` (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
+- **Recorded calls and impacts** (added 10.22.26): thuds (`thudS`/`thudL`, from the Warner Bros. cartoon library), the stoke (`stoke`, a real wood-fire recording), frog, whistle, wren, chickadee, woodpecker. The raven, great horned owl, coyote and red-tailed hawk are the owner's own recordings (phone videos), cut and loudness-normalised to about −14 LUFS. Synthesized only: the kingfisher's `rattle`, the `toad` and the `elk` bugle. `voice()` plays a recording at a world position. Every one keeps its synthesized version as a fallback until the file loads. Sources: the owner's local nature-sound collection (frogs, owl, wolves, cardinal whistles, woodpecker-like drum) and sound-effects folder (rookery, wood fire), and the Warner Bros. library. Several are stand-ins (the collection has no canyon wren or chickadee, and the “coyote” is wolves); swap the files in `public/audio/sfx/` to improve them.
 - **Creek bed:** two recorded creek takes play as an equal-power crossfade loop (`updateBed`), under the synthesized bubble model.
 - **Music:**
   - Tracks stream through an `HTMLAudioElement` into `createMediaElementSource`. The list is `tracks` in `setupMusic()`.
@@ -326,7 +328,7 @@ These are inferred from many rounds of feedback.
   - **Do not deploy the site publicly (Netlify, GitHub Pages, …) without the owner's explicit go-ahead.** If a deploy happens, consider replacing the music with licensed or CC0 tracks first. Swapping music means dropping files into `public/audio/music/` and editing `tracks` in `audio.js`.
 - **Sound-effect recordings** in `public/audio/sfx/` came from the owner's own sfx folder, and their source and licence aren't recorded. Ask before any public deploy.
 - **No license:** the repo has none, so it is all-rights-reserved by default. Adding one (e.g. MIT for the code only) is the owner's call.
-- **Commit identity:** commits are authored as Ben Heine <rbheine@gmail.com>, set repo-locally. The GitHub account is `groblox`, and the `gh` CLI is installed on the owner's Windows PC.
+- **Commit identity:** use the name and email already set repo-locally; never put an email address in a tracked file. The GitHub account is `groblox`, and the `gh` CLI is installed on the owner's Windows PC.
 
 ---
 

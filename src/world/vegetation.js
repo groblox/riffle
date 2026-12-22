@@ -13,6 +13,7 @@ import {
   makeFoliageMaterial, makeFoliageDepthMaterial, makeBarkMaterial,
 } from '../gfx/foliage.js';
 import { canvasTexture } from '../gfx/textures.js';
+import { kdClusters } from './rocks.js';
 
 const noise = new Simplex(777);
 
@@ -109,7 +110,7 @@ function treeChunks(list, triPer, maxExt = TREE_CHUNK, minTris = TREE_CHUNK_TRIS
 // Quaking aspen: a tall clean white stem, self-pruned below; short ascending limbs from about half height up, each
 // with fine upturned twigs, carrying a narrow oval crown (TR-026). Leaves are held along the limbs' shoots, so the
 // crown is ragged and see-through rather than a ball on a pole, and the bare winter tree is a fine twig network.
-function buildAspen(seed) {
+export function buildAspen(seed) {
   const rng = new RNG(seed);
   const H = rng.range(9, 12.5);
   const trunk = new GeoBuilder(), leaves = new GeoBuilder();
@@ -182,7 +183,7 @@ function buildAspen(seed) {
 // Engelmann spruce, in several forms so the skyline of tops isn't one shape repeated: a fine spire leader,
 // a leader bent by snow or wind, a forked double top, a blunt top that lost its leader, a dead spike-top
 // standing out of a living crown, and a narrow columnar tree of the high slopes.
-function buildSpruce(seed, form = 'spire') {
+export function buildSpruce(seed, form = 'spire') {
   const rng = new RNG(seed);
   const H = rng.range(11, 16) * (form === 'blunt' ? 0.85 : form === 'column' ? 1.05 : 1);
   const trunk = new GeoBuilder(), leaves = new GeoBuilder();
@@ -277,7 +278,7 @@ function buildSpruce(seed, form = 'spire') {
 // Utah juniper: two to four twisted, shreddy stems leaning out from one base, forking into crooked limbs; the
 // scale foliage sits in dense flattened tufts at the limb ends with sky through the gaps between them, and an old
 // tree often carries a dead silver limb (TR-027). A ragged, open, flat-topped crown, not a round broadleaf ball.
-function buildJuniper(seed) {
+export function buildJuniper(seed) {
   const rng = new RNG(seed);
   const H = rng.range(3.0, 4.8);
   const trunk = new GeoBuilder(), leaves = new GeoBuilder();
@@ -441,7 +442,7 @@ function buildKrummholz(seed) {
   return { trunk: trunk.build(), leaves: leaves.build(), H };
 }
 
-function buildShrub(seed, kind) {
+export function buildShrub(seed, kind) {
   const rng = new RNG(seed);
   const leaves = new GeoBuilder(), trunk = new GeoBuilder();
   let R = 0.7, Hh = 0.8, n = 26, cs = 0.5;
@@ -1495,16 +1496,21 @@ export class Vegetation {
       set.builders.forEach((f, vi) => {
         const list = pl.filter((_, i) => i % set.builders.length === vi);
         if (!list.length) return;
-        const im = new THREE.InstancedMesh(f(), mat, list.length);
-        list.forEach((p, i) => {
+        const items = list.map((p) => {
           const k = rng.range(...set.s);
           q.setFromAxisAngle(up, rng.range(0, 6.28));
-          m4.compose(v.set(p.x, p.y - 0.03, p.z), q, sc.set(k, k * rng.range(0.85, 1.15), k));
-          im.setMatrixAt(i, m4);
           this.shrubs.push({ kind: set.kind, x: p.x, z: p.z, y: p.y, r: 0.4 * k });
+          return { x: p.x, z: p.z, m: new THREE.Matrix4().compose(v.set(p.x, p.y - 0.03, p.z), q, sc.set(k, k * rng.range(0.85, 1.15), k)) };
         });
-        im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere();
-        this.scene.add(im);
+        // (batched by place, so the ones behind the eye are dropped: they are the densest little plants there are)
+        const geo = f();
+        for (const batch of kdClusters(items, 12, 70)) {
+          const im = new THREE.InstancedMesh(geo, mat, batch.length);
+          batch.forEach((it, i) => im.setMatrixAt(i, it.m));
+          im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere();
+          im.layers.set(1); // the main camera's only: up on the dry bench they never show in the creek's mirror
+          this.scene.add(im);
+        }
       });
     }
   }

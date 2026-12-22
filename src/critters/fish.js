@@ -5,7 +5,7 @@ import { RNG, clamp } from '../noise.js';
 import { flowAt, waterLevel, waterDepthAt, groundAt, isWater, streamCenter, streamHalfW, streamSlope, BOUNDS } from '../world/shape.js';
 import { rockTopAt } from '../world/rocks.js';
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
-import { lerpAngle } from './kit.js';
+import { lerpAngle, lowTier, listPicks } from './kit.js';
 import { splashFx } from '../fx/particles.js';
 
 // Trout (blunt head, deepest behind gill, slim wrist before a broad shallow-forked tail) or mountain whitefish
@@ -119,26 +119,51 @@ function fishGeometry(whitefish = false) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aFin', new THREE.Float32BufferAttribute(fin, 3));
   g.setIndex(idx);
-  // drawn twice, back faces (material 0) then front faces (material 1): see fishMaterial
-  g.addGroup(0, idx.length, 0);
-  g.addGroup(0, idx.length, 1);
   g.computeVertexNormals();
   g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
 }
 
-// Transparent and double-sided, the fish was drawn by three.js in two passes (back faces, then front) by flipping
-// material.side and setting needsUpdate on every draw, which re-resolved its shader program twice per fish per
-// frame (TR-038). A fixed-side pair over two geometry groups (see fishGeometry) keeps that back-then-front order
-// with stable programs. Both share one uniforms object; the front one is the fish's `mat`.
-function fishMaterial(species) {
-  const uniforms = { uAmp: { value: 0.05 }, uFreq: { value: 9 }, uPhase: { value: Math.random() * 10 }, uSpecies: { value: species } };
+// ---- the swimming body ----
+// A trout swims as a carangiform: the head barely yaws, the bend grows toward the tail, about one wave to the body. It
+// also bows as a whole into a turn, nose and tail to the inside. bodyWave() is the lateral offset (body lengths) at
+// s = 0 at the snout .. 1 at the tail's tip; the shader's fishWave() is the same sum.
+const WAVE_K = 6.6; // radians of wave along the body
+export const swimEnvelope = (s) => 0.16 - 0.62 * s + 1.46 * s * s;
+export function bodyWave(s, phase, amp, bend) {
+  const c = s - 0.42;
+  return amp * swimEnvelope(s) * Math.sin(phase - WAVE_K * s) + bend * (c * c - 0.09);
+}
+
+const fishVertHead = /* glsl */`
+attribute vec4 aSwim;    // phase, amplitude, bend, species
+attribute vec3 aFin;
+varying vec3 vObj; varying vec3 vObjN; varying vec3 vFin; varying vec3 vWorldPos; varying float vSpecies;
+float fishWave(float s){
+  float c = s - 0.42;
+  return aSwim.y * (0.16 - 0.62 * s + 1.46 * s * s) * sin(aSwim.x - ${WAVE_K.toFixed(2)} * s) + aSwim.z * (c * c - 0.09);
+}
+// the paired fins low on the body scull slowly while it holds, and fold back as it drives
+vec3 fishPose(vec3 p){
+  float s = clamp(0.5 - p.z, 0.0, 1.0);
+  if (aFin.x > 3.5 && abs(p.x) > 0.012 && p.z > 0.05) p.y += aFin.y * sin(aSwim.x * 0.42 + aFin.z * 1.6 + sign(p.x) * 0.7) * 0.03 * (1.0 - smoothstep(0.06, 0.1, aSwim.y));
+  p.x += fishWave(s);
+  return p;
+}
+`;
+
+// One instanced mesh per body shape draws every fish: the species, the beat and the bend travel per instance. The fins
+// are thin membranes, dithered by coverage rather than blended, so nothing has to be sorted and the fish stay in the
+// opaque pass that the water refracts and tints.
+function fishMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.36, metalness: 0.0, side: THREE.DoubleSide, alphaToCoverage: true });
   const hooks = {
-    uniforms,
-    vertexHead: `${commonGLSL}\nuniform float uAmp, uFreq, uPhase; attribute vec3 aFin; varying vec3 vObj; varying vec3 vObjN; varying vec3 vFin;`,
+    uniforms: {},
+    vertexHead: fishVertHead,
     fragmentHead: `${commonGLSL}
-uniform float uSpecies; varying vec3 vObj; varying vec3 vObjN; varying vec3 vFin;
+#define uSpecies vSpecies
+varying vec3 vObj; varying vec3 vObjN; varying vec3 vFin; varying vec3 vWorldPos; varying float vSpecies;
 vec2 fishHash2(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
   p3 += dot(p3, p3.yzx + 33.33);
@@ -160,12 +185,18 @@ vec2 fishCellSpot(vec2 p, float prob) {
   return vec2(md, id);
 }`,
     vertex: {
+      // the normals lean with the bend of the body, so light runs along the flank as it flexes
+      beginnormal_vertex: `$
+        {
+          float fs = clamp(0.5 - position.z, 0.0, 1.0);
+          float slope = (fishWave(fs - 0.02) - fishWave(fs + 0.02)) / 0.04;
+          objectNormal = normalize(vec3(objectNormal.xy, objectNormal.z - slope * objectNormal.x));
+        }`,
       begin_vertex: `$
-        float ft = clamp(position.z + 0.5, 0.0, 1.0);
-        float sw = sin(ft * 6.5 - uPhase);
-        transformed.x += sw * uAmp * pow(1.0 - ft, 1.5);
-        transformed.x += sin(uPhase * 0.5) * uAmp * 0.15;
-        vObj = position; vObjN = normal; vFin = aFin;`,
+        transformed = fishPose(transformed);
+        vObj = position; vObjN = normal; vFin = aFin; vSpecies = aSwim.w;`,
+      project_vertex: `$
+        vWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;`,
     },
     fragment: {
       map_fragment: /* glsl */`
@@ -207,17 +238,19 @@ vec2 fishCellSpot(vec2 p, float prob) {
 
         // species field marks on the body
         vec3 spotCol = vec3(0.035, 0.028, 0.02);
+        // the spots, looked up once here for whichever species it is (frequency, offset, share of cells with a spot): a
+        // search of nine cells written out in every branch made this the slowest creature shader to link
+        vec4 s1 = uSpecies < 0.5 ? vec4(38.0, 1.3, 2.1, 0.62) : uSpecies < 1.5 ? vec4(26.0, 3.7, 0.9, 0.54) : uSpecies < 2.5 ? vec4(33.0, 5.1, 1.7, 0.66) : vec4(34.0, 2.3, 6.1, 0.50);
+        vec4 s2 = uSpecies < 1.5 ? vec4(20.0, 7.4, 4.1, 0.46) : vec4(22.0, 8.1, 3.3, 0.45);
+        vec2 cs = fishCellSpot(bodyUV * s1.x + s1.yz, s1.w), rs = fishCellSpot(bodyUV * s2.x + s2.yz, s2.w);
         if (uSpecies < 0.5) { // rainbow: small crisp round black spots across back and upper flanks
-          vec2 cs = fishCellSpot(bodyUV * 38.0 + vec2(1.3, 2.1), 0.62);
           float rLim = 0.19 + cs.y * 0.09;
           float sp = smoothstep(rLim, rLim - 0.07, cs.x) * smoothstep(-0.18, 0.25, shadeUp) * smoothstep(0.93, 0.84, t);
           col = mix(col, spotCol, sp * 0.86);
         } else if (uSpecies < 1.5) { // brown: larger dark spots + distinct red spots ringed with pale halos
-          vec2 cs = fishCellSpot(bodyUV * 26.0 + vec2(3.7, 0.9), 0.54);
           float rLim = 0.20 + cs.y * 0.08;
           float blk = smoothstep(rLim, rLim - 0.07, cs.x) * smoothstep(-0.12, 0.28, shadeUp) * smoothstep(0.92, 0.82, t);
           col = mix(col, vec3(0.06, 0.038, 0.018), blk * 0.88);
-          vec2 rs = fishCellSpot(bodyUV * 20.0 + vec2(7.4, 4.1), 0.46);
           float rSz = 0.82 + rs.y * 0.34;
           float flankBand = smoothstep(0.56, 0.14, abs(n.y)) * smoothstep(-0.32, -0.15, o.z) * smoothstep(0.34, 0.24, o.z);
           float halo = smoothstep(0.29 * rSz, 0.19 * rSz, rs.x) * flankBand;
@@ -225,7 +258,6 @@ vec2 fishCellSpot(vec2 p, float prob) {
           col = mix(col, vec3(0.88, 0.84, 0.64), halo * 0.64);
           col = mix(col, vec3(0.75, 0.14, 0.07), rCore * 0.90);
         } else if (uSpecies < 2.5) { // cutthroat: round black spots denser toward tail + crimson throat slash under jaw
-          vec2 cs = fishCellSpot(bodyUV * 33.0 + vec2(5.1, 1.7), 0.66);
           float rLim = 0.19 + cs.y * 0.09;
           float tailBias = smoothstep(0.80, 0.28, t);
           float sp = smoothstep(rLim, rLim - 0.07, cs.x) * smoothstep(-0.22, 0.22, shadeUp) * tailBias;
@@ -243,15 +275,13 @@ vec2 fishCellSpot(vec2 p, float prob) {
           float verm = smoothstep(0.38, 0.76, worm) * smoothstep(0.20, 0.58, n.y) * smoothstep(0.93, 0.82, t);
           col = mix(col, vec3(0.64, 0.63, 0.34), verm * 0.72);
           // pale yellow spots along upper-mid flank below the worm tracks
-          vec2 ys = fishCellSpot(bodyUV * 34.0 + vec2(2.3, 6.1), 0.50);
           float yMask = smoothstep(0.42, 0.10, n.y) * smoothstep(-0.22, 0.08, n.y) * smoothstep(0.86, 0.72, t);
-          col = mix(col, vec3(0.76, 0.74, 0.44), smoothstep(0.16, 0.09, ys.x) * yMask * 0.70);
+          col = mix(col, vec3(0.76, 0.74, 0.44), smoothstep(0.16, 0.09, cs.x) * yMask * 0.70);
           // crimson red spots ringed with soft slate-blue halos on mid-lower flank
-          vec2 bs = fishCellSpot(bodyUV * 22.0 + vec2(8.1, 3.3), 0.45);
-          float bSz = 0.85 + bs.y * 0.3;
+          float bSz = 0.85 + rs.y * 0.3;
           float bMask = smoothstep(0.30, -0.05, n.y) * smoothstep(-0.52, -0.18, n.y) * smoothstep(-0.32, -0.14, o.z) * smoothstep(0.32, 0.20, o.z);
-          float bHalo = smoothstep(0.29 * bSz, 0.19 * bSz, bs.x) * bMask;
-          float bCore = smoothstep(0.155 * bSz, 0.095 * bSz, bs.x) * bMask;
+          float bHalo = smoothstep(0.29 * bSz, 0.19 * bSz, rs.x) * bMask;
+          float bCore = smoothstep(0.155 * bSz, 0.095 * bSz, rs.x) * bMask;
           col = mix(col, vec3(0.26, 0.48, 0.74), bHalo * 0.76);
           col = mix(col, vec3(0.84, 0.14, 0.09), bCore * 0.92);
         } else { // mountain whitefish: large overlapping silver diamond scales along flank & upper sides
@@ -354,16 +384,37 @@ vec2 fishCellSpot(vec2 p, float prob) {
           col = fc;
         }
         diffuseColor.rgb = col;
+        // coverage comes in steps of a few samples: a little ordered noise keeps the steps from showing as bands
+        if (alpha < 0.999) alpha += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.3;
         diffuseColor.a = clamp(alpha, 0.0, 1.0);
       `,
+      // The flank is plated with guanine: it mirrors whatever light is about it, sliding from rose to green-gold with
+      // the angle, so a trout is a dark back until it turns and flashes. The creek's caustics net the sunlight on it.
+      aomap_fragment: /* glsl */`
+        {
+          vec3 fv = normalize(vViewPosition);
+          float nv = clamp(abs(dot(normal, fv)), 0.0, 1.0);
+          float flank = (1.0 - smoothstep(0.35, 0.8, abs(normalize(vObjN).y))) * step(vFin.x, 0.5) * smoothstep(0.02, 0.12, clamp(vObj.z + 0.5, 0.0, 1.0));
+          float plates = 0.75 + 0.25 * sin(vObj.z * 260.0 + sin(vObj.y * 420.0) * 1.4);
+          vec3 film = 0.5 + 0.5 * cos(6.2832 * (nv * 1.15 + vObj.y * 2.2 + vec3(0.02, 0.36, 0.62)));
+          float shine = flank * plates * (0.16 + 0.55 * pow(1.0 - nv, 2.0)) * mix(0.75, 1.35, step(3.5, vSpecies));
+          vec3 lit = reflectedLight.directDiffuse / max(diffuseColor.rgb, vec3(0.05));
+          reflectedLight.directDiffuse += min(lit, vec3(2.0)) * mix(vec3(0.75), film, 0.45) * shine * 0.42;
+          reflectedLight.indirectDiffuse += reflectedLight.indirectDiffuse / max(diffuseColor.rgb, vec3(0.05)) * mix(vec3(0.8), film, 0.35) * shine * 0.4;
+          float cau = 1.0 + caustics(vWorldPos) * 1.15;
+          reflectedLight.directDiffuse *= cau; reflectedLight.directSpecular *= cau;
+          // light passes through the fins' membranes
+          if (vFin.x > 0.5 && (vFin.x < 2.5 || vFin.x > 3.5)) reflectedLight.indirectDiffuse += diffuseColor.rgb * uSunColor * uSunIntensity * 0.035 * vFin.y * smoothstep(0.0, 0.2, uSunDir.y);
+        }`,
     },
   };
-  return [THREE.BackSide, THREE.FrontSide].map((side) => {
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.34, metalness: 0.12, side, transparent: true, depthWrite: true });
-    patchMaterial(mat, hooks, 'fish');
-    mat.userData.u = uniforms;
-    return mat;
-  });
+  return patchMaterial(mat, hooks, 'fish');
+}
+// the same pose in the shadow map, so each fish lays a swimming shadow on the bed under it
+function fishDepthMaterial() {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+  return patchMaterial(mat, { vertexHead: fishVertHead, vertex: { begin_vertex: `$
+        transformed = fishPose(transformed);` } }, 'fish-depth');
 }
 
 const SPECIES = [
@@ -373,6 +424,11 @@ const SPECIES = [
   { id: 'brook', label: 'Brook Trout' },
   { id: 'whitefish', label: 'Mountain Whitefish' },
 ];
+
+// past this far from the eye (m; High, Low) a fish under water can't be made out: it isn't drawn, and past FISH_SLOW it is
+// only moved every FISH_SKIP-th frame
+const FISH_FAR = 70, FISH_FAR_LOW = 45, FISH_SLOW = 34, FISH_SKIP = 4;
+const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 
 const ROCK_CELL = 4;
 const rockCellKey = (cx, cz) => ((cx + 1024) << 12) | (cz + 1024);
@@ -384,8 +440,6 @@ export class Fishes {
     this.list = [];
     this.rockGrid = new Map();
     this.buildRockGrid(ctx?.water?.rocks || []);
-    const troutGeo = fishGeometry(false);
-    const whitefishGeo = fishGeometry(true);
     const rng = this.rng;
     let tries = 0;
     while (this.list.length < count && tries++ < 8000) {
@@ -407,20 +461,34 @@ export class Fishes {
       }
       if (crowded) continue;
       const r = rng.next(), sp = r < 0.13 ? 2 : r < 0.36 ? 1 : r < 0.5 ? 3 : r < 0.62 ? 4 : 0;
-      const mats = fishMaterial(sp), mat = mats[1];
-      const mesh = new THREE.Mesh(sp === 4 ? whitefishGeo : troutGeo, mats);
       const L = rng.range(0.26, 0.48) * (sp === 1 ? 1.15 : sp === 3 ? 0.85 : 1);
-      mesh.scale.setScalar(L);
-      mesh.castShadow = false; mesh.receiveShadow = true;
-      scene.add(mesh);
       const f = {
-        mesh, mat, x, z, y: y0, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
+        phase: rng.next() * 10, amp: 0.05, bend: 0, bank: 0, wait: 0, wake: 0, x, z, y: y0, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
         target: { x, z }, len: L, species: sp, vy: 0, pitch: 0, nextRise: rng.range(8, 40), nextJump: rng.range(100, 400), flee: 0,
         pick: { r: Math.max(0.35, L), label: SPECIES[sp].label, guide: SPECIES[sp].id, kind: 'fish', sys: this },
       };
       f.pick.obj = f;
       this.list.push(f);
     }
+    // the trout in one mesh, the whitefish in another
+    const mat = fishMaterial(), depth = fishDepthMaterial();
+    this.meshes = [false, true].map((wf) => {
+      const n = this.list.reduce((c, f) => c + ((f.species === 4) === wf ? 1 : 0), 0);
+      const geo = fishGeometry(wf);
+      const im = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
+      const swim = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, n) * 4), 4);
+      swim.setUsage(THREE.DynamicDrawUsage); im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('aSwim', swim);
+      im.customDepthMaterial = depth;
+      im.castShadow = true; im.receiveShadow = true;
+      im.frustumCulled = false; // (only the fish near enough and in front are dealt out: see sync)
+      im.matrixAutoUpdate = false;
+      im.userData.wf = wf; im.name = 'fish';
+      scene.add(im);
+      return im;
+    });
+    this.frame = 0; this.picks = [];
+    this.sync(null, null);
     this.flow = { x: 0, z: 0 };
     this._av = { x: 0, z: 0 };
     this._push = { x: 0, z: 0, hit: false };
@@ -579,18 +647,59 @@ export class Fishes {
     }
   }
 
-  pickables() { return this.list.map((f) => { f.pick.x = f.x; f.pick.y = f.y; f.pick.z = f.z; return f.pick; }); }
+  pickables() { return listPicks(this.list, this.picks, null, 0); }
 
-  update(dt) {
-    const { water, parts, audio } = this.ctx;
-    const rng = this.rng;
-    for (const f of this.list) {
+  // Deal the fish worth drawing out to the instanced meshes. Called once everything that moves them has run (Fishing
+  // plays a hooked one after update). Without a camera every fish is dealt (the shader warm-up at boot).
+  sync(cam, fwd) {
+    const far = lowTier() ? FISH_FAR_LOW : FISH_FAR;
+    for (const im of this.meshes) {
+      const M = im.instanceMatrix, S = im.geometry.attributes.aSwim;
+      let n = 0;
+      for (const f of this.list) {
+        if ((f.species === 4) !== im.userData.wf) continue;
+        if (cam) {
+          const dx = f.x - cam.x, dy = f.y - cam.y, dz = f.z - cam.z;
+          if (dx * dx + dy * dy + dz * dz > far * far || dx * fwd.x + dy * fwd.y + dz * fwd.z < -3) continue;
+        }
+        _q.setFromEuler(_e.set(-(f.pitch || 0), f.heading, f.bank));
+        _m4.compose(_p.set(f.x, f.y, f.z), _q, _s.setScalar(f.len));
+        _m4.toArray(M.array, n * 16);
+        const k = n * 4;
+        S.array[k] = f.phase; S.array[k + 1] = f.amp; S.array[k + 2] = f.bend; S.array[k + 3] = f.species;
+        n++;
+      }
+      im.count = n; im.visible = n > 0;
+      if (n) { M.needsUpdate = true; S.needsUpdate = true; }
+    }
+  }
+
+  update(dt, cam = null) {
+    this.frame++;
+    for (let i = 0; i < this.list.length; i++) {
+      const f = this.list[i];
       if (f.state === 'hooked') {
         // on the line: Fishing moves it; here it only thrashes
-        f.mat.userData.u.uAmp.value = 0.12; f.mat.userData.u.uPhase.value += 22 * dt;
-        f.mesh.position.set(f.x, f.y, f.z); f.mesh.rotation.set(-(f.pitch || 0), f.heading, 0, 'YXZ');
+        f.amp = 0.12; f.phase += 22 * dt; f.bend *= Math.exp(-dt * 4); f.bank *= Math.exp(-dt * 4); f.wait = 0;
         continue;
       }
+      // far-off fish swim on, but in longer strides (their turns are spread over the frames, not all on one)
+      f.wait += dt;
+      if (cam && f.state !== 'jump') {
+        const dx = f.x - cam.x, dz = f.z - cam.z;
+        if (dx * dx + dz * dz > FISH_SLOW * FISH_SLOW && (this.frame + i) % FISH_SKIP) continue;
+      }
+      const step = Math.min(f.wait, 0.1);
+      f.wait = 0;
+      this.swim(f, step);
+    }
+  }
+
+  swim(f, dt) {
+    const { water, parts, audio } = this.ctx;
+    const rng = this.rng;
+    {
+      const h0 = f.heading;
       const fl = flowAt(f.x, f.z, this.flow);
       const flowSp = Math.hypot(fl.x, fl.z);
       const wl = waterLevel(f.z);
@@ -753,11 +862,17 @@ export class Fishes {
         }
         f.pitch *= Math.exp(-dt * 4);
       }
-      f.mat.userData.u.uAmp.value += (amp - f.mat.userData.u.uAmp.value) * Math.min(1, dt * 4);
-      f.mat.userData.u.uFreq.value = freq;
-      f.mat.userData.u.uPhase.value += freq * dt;
-      f.mesh.position.set(f.x, f.y, f.z);
-      f.mesh.rotation.set(-f.pitch, f.heading, 0, 'YXZ');
+      f.amp += (amp - f.amp) * Math.min(1, dt * 4);
+      f.phase = (f.phase + freq * dt) % (Math.PI * 200);
+      // it bows into its turns and leans with them
+      const turn = Math.atan2(Math.sin(f.heading - h0), Math.cos(f.heading - h0)) / Math.max(dt, 1e-3);
+      f.bend += (clamp(turn * 0.32, -0.9, 0.9) - f.bend) * Math.min(1, dt * 7);
+      f.bank += (clamp(-turn * 0.09, -0.35, 0.35) - f.bank) * Math.min(1, dt * 5);
+      // a fish driving along just under the surface pushes a wake up over its back
+      if (f.state === 'flee' && wl - f.y < 0.34 && (f.wake -= dt) < 0) {
+        f.wake = 0.09;
+        water.disturb(f.x + Math.sin(f.heading) * f.len * 0.4, f.z + Math.cos(f.heading) * f.len * 0.4, 0.2, 0.012);
+      }
     }
   }
 }

@@ -395,16 +395,16 @@ export function rockTopAt(rk, x, z) {
 // ---- spatial batches: each variant's instances split into compact clusters (k-d: halve the longest side at the
 // median) so every InstancedMesh has a tight bounding sphere and frustum culling drops what is out of view ----
 const CL_MIN = 24, CL_EXT = 120;
-function kdClusters(items, out = []) {
-  if (items.length >= CL_MIN * 2) {
+export function kdClusters(items, min = CL_MIN, ext = CL_EXT, out = []) {
+  if (items.length >= min * 2) {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const it of items) { if (it.x < x0) x0 = it.x; if (it.x > x1) x1 = it.x; if (it.z < z0) z0 = it.z; if (it.z > z1) z1 = it.z; }
-    if (Math.max(x1 - x0, z1 - z0) > CL_EXT) {
+    if (Math.max(x1 - x0, z1 - z0) > ext) {
       const byX = x1 - x0 >= z1 - z0;
       items.sort(byX ? (a, b) => a.x - b.x : (a, b) => a.z - b.z);
       const m = items.length >> 1;
-      kdClusters(items.slice(0, m), out);
-      kdClusters(items.slice(m), out);
+      kdClusters(items.slice(0, m), min, ext, out);
+      kdClusters(items.slice(m), min, ext, out);
       return out;
     }
   }
@@ -423,6 +423,7 @@ function shareGeometry(base) {
 }
 // wobbling stones tip a few centimetres about their base: the culling spheres allow for it
 const CULL_PAD = 0.3;
+const LITE_FROM = 24; // m
 // pebbles: grid chunks, each dropped beyond a distance (an LOD), and left out of the creek's reflection on Low
 const PEB_CH = 56, PEB_FAR = 60, PEB_FAR_LOW = 45;
 
@@ -536,6 +537,12 @@ export class Rocks {
         geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
         geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
         geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
+        // the same stones a level of detail down, for the mirror and for when the whole batch is far off (see detail)
+        if (v.li < LODS.length - 1) {
+          const lite = shareGeometry(variants[vi + 1].geo);
+          for (const k of ['aRock', 'aRockColor', 'aRockB']) lite.setAttribute(k, geo.attributes[k]);
+          im.userData.full = geo; im.userData.lite = lite;
+        }
         im.castShadow = true; im.receiveShadow = true;
         this.refit(im);
         im.frustumCulled = true;
@@ -561,6 +568,18 @@ export class Rocks {
     rk.radius = Math.max(rk.r, rk.h) * 1.05;
     rk.tf = null;
     if (rk.pick) { rk.pick.x = c.x; rk.pick.y = c.y; rk.pick.z = c.z; }
+  }
+
+  // Which tessellation each batch is drawn with this pass: fine near the eye, a level coarser once all of it is past
+  // LITE_FROM metres, and coarser everywhere in the creek's mirror (all = true), whose ripples hide the difference
+  detail(eye, all = false) {
+    for (const im of this.meshes) {
+      const u = im.userData;
+      if (!u.lite) continue;
+      const S = im.boundingSphere, far = all || im.frustumCulled && S.center.distanceTo(eye) - S.radius > LITE_FROM;
+      const g = far ? u.lite : u.full;
+      if (im.geometry !== g) im.geometry = g;
+    }
   }
 
   // ---- culling bounds: a batch holding a stone in the hand or in the air draws regardless; when the stone comes

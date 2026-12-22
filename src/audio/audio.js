@@ -3,6 +3,8 @@
 // until then; the rest is synthesized. The music is a playlist of recorded flute (public/audio/music), streamed.
 import { clamp, smoothstep, lerp } from '../noise.js';
 import { streamCenter, waterLevel, streamHalfW, lateral, WF_Z, bioAt } from '../world/shape.js';
+import { job } from '../core/jobs.js';
+import { bubbleLoop } from './bubbles.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 // a non-finite number (NaN, ±Infinity) must never reach an AudioParam: it throws, or poisons the param for good
@@ -851,12 +853,16 @@ export class AudioEngine {
       const p = ctx.createStereoPanner();
       g.connect(p).connect(this.waterBus);
       const n = { g, p, w: 1, wT: 1 };
-      // rendering takes a moment, so each loop fades in when it's ready rather than holding up the start
-      setTimeout(() => {
-        const s = ctx.createBufferSource(); s.buffer = this.renderBubbles(o); s.loop = true;
+      // rendering takes a moment (elsewhere: it is a worker's job), so each loop fades in when it's ready
+      setTimeout(async () => {
+        const { left, right } = await job('bubbles', bubbleLoop, { sr: this.sr, ...o });
+        if (this.ctx !== ctx) return;
+        const buf = ctx.createBuffer(2, left.length, this.sr);
+        buf.copyToChannel(left, 0); buf.copyToChannel(right, 1);
+        const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true;
         s.playbackRate.value = rand(0.97, 1.03); s.connect(g); s.start();
       }, delay);
-      delay += 350; // one at a time, so no single frame takes the whole hit
+      delay += 350; // one at a time, so no single frame takes the whole hit where there is no worker
       return n;
     };
     this.amb.brook = loop({ secs: 10.3, rate: 20, fLo: 260, fHi: 1700, cluster: 6, xi: 0.12 });
@@ -905,44 +911,6 @@ export class AudioEngine {
       return;
     }
     b.next = t + len - X;
-  }
-
-  // bubbles summed offline into a seamless stereo loop (each channel its own bubbles, so it's wide).
-  // They arrive in clusters, the way water gurgles in pockets, and bigger bubbles ring louder.
-  renderBubbles({ secs, rate, fLo, fHi, cluster, xi }) {
-    const sr = this.sr, n = Math.floor(sr * secs);
-    const buf = this.ctx.createBuffer(2, n, sr);
-    const lo = Math.log(fLo), hi = Math.log(fHi);
-    let ss = 0;
-    for (let ch = 0; ch < 2; ch++) {
-      const d = buf.getChannelData(ch);
-      const nc = Math.round(rate * secs);
-      for (let c = 0; c < nc; c++) {
-        const tc = Math.floor(Math.random() * n), fc = Math.exp(lo + (hi - lo) * Math.random() ** 1.4);
-        const m = 1 + Math.floor(Math.random() * cluster);
-        for (let j = 0; j < m; j++) {
-          const t0 = tc + Math.floor(Math.random() * 0.09 * sr);
-          const f0 = fc * rand(0.8, 1.25);
-          const dd = 0.043 * f0 + 0.0014 * Math.pow(f0, 1.5), sg = xi * dd * rand(0.6, 1.6);
-          const a = rand(0.3, 1) * Math.sqrt(600 / f0);
-          // rung until it has died to ~2%, decaying by a constant factor per sample
-          const len = Math.floor(Math.min(3.9 / dd, 0.12) * sr), w = 2 * Math.PI * f0 / sr, dw = w * sg / sr;
-          const att = Math.floor(sr * 0.0015), tail = Math.floor(len * 0.8), r = Math.exp(-dd / sr);
-          let ph = 0, e = a;
-          for (let i = 0; i < len; i++) {
-            ph += w + dw * i;
-            const fade = i < att ? i / att : i > tail ? (len - i) / (len - tail) : 1;
-            d[(t0 + i) % n] += e * Math.sin(ph) * fade;
-            e *= r;
-          }
-        }
-      }
-      for (let i = 0; i < n; i++) ss += d[i] * d[i];
-    }
-    // normalise to a known loudness so the mix levels below mean something
-    const k = 0.1 / Math.sqrt(ss / (2 * n) || 1);
-    for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < n; i++) d[i] *= k; }
-    return buf;
   }
 
   // ---- music: recorded Native American flute, a few pieces shuffled, with long quiet spells between ----

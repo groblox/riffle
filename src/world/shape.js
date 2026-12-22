@@ -564,12 +564,20 @@ export function buildGrid() {
   gridRows(0, GRID_N + 1);
   gridBuilt = true;
 }
-// the same grid in slices, handing the main thread back between them (boot only)
-export async function buildGridAsync(breathe) {
-  for (let j = 0; j <= GRID_N && !gridBuilt; j += 50) {
-    gridRows(j, Math.min(j + 50, GRID_N + 1));
-    await breathe();
-  }
+// rows j0..j1 of the grid on their own (a job for a worker: core/jobs.js)
+export function gridPart({ j0, j1 }) {
+  gridRows(j0, j1);
+  const N = GRID_N + 1;
+  return { heights: heightGrid.slice(j0 * N, j1 * N), bio: bioGrid.slice(j0 * N * 4, j1 * N * 4) };
+}
+// the same grid with a worker taking the second half (`job`: core/jobs.js), and the first in slices, handing the main
+// thread back between them (boot only)
+export async function buildGridAsync(breathe, job) {
+  if (gridBuilt) return;
+  const half = 200, N = GRID_N + 1, rest = job('gridPart', gridPart, { j0: half, j1: N });
+  for (let j = 0; j < half; j += 50) { gridRows(j, j + 50); await breathe(); }
+  const { heights, bio } = await rest;
+  heightGrid.set(heights, half * N); bioGrid.set(bio, half * N * 4);
   gridBuilt = true;
 }
 export function groundAt(x, z) {

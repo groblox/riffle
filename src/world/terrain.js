@@ -1,6 +1,7 @@
 // Terrain meshes (near detailed + far mountains) with a procedural material.
 import * as THREE from 'three';
-import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, farHeight, WF_Z, WF_LEN, TRAIL, UTAH_PATH, stepOffset, streamCenter, streamSlope } from './shape.js';
+import { WORLD, GRID_N, heightGrid, bioGrid, buildGrid, WF_Z, WF_LEN, TRAIL, UTAH_PATH, stepOffset } from './shape.js';
+import { FAR, STRIP, farLand } from './farland.js';
 import { smoothstep } from '../noise.js';
 import { U, commonGLSL, contactGLSL, patchMaterial } from '../core/env.js';
 
@@ -18,11 +19,13 @@ uniform sampler2D uPebbles;
 uniform sampler2D uStrata;
 uniform sampler2D uTrail;
 uniform sampler2D uStepOff;
-uniform float uFar;
+// (the near and the far land are two programs: each leaves out what only the other can show)
+const float uFar = float(FAR_LAND);
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
 varying vec4 vBio;
 float tBump;
+vec3 tWall; // slope of the relief on the far walls
 vec2 tGrad;
 float tRough;
 float tWet;
@@ -45,6 +48,19 @@ vec4 triNoise(vec3 p, vec3 n, float s){
   return texture2D(uNoise, p.yz*s) * w.x + texture2D(uNoise, p.xz*s) * w.y + texture2D(uNoise, p.xy*s) * w.z;
 }
 
+#if FAR_LAND
+// Relief of the great walls beyond the play area (m): buttresses, chimneys down the face, ledges across it. Sandstone
+// weathers rounder: broad flutes and few ledges. cut = how deep in a chimney, how near a ledge's foot
+float wallRelief(vec3 p, float ax, float granite, out vec2 cut){
+  vec2 a = vec2(p.z, p.y), b = vec2(p.x + 37.0, p.y), s1 = vec2(0.021, mix(0.0022, 0.0048, granite)), s2 = vec2(0.0063, 0.0028);
+  vec4 w1 = mix(texture2D(uNoise, b * s1), texture2D(uNoise, a * s1), ax);
+  vec4 w2 = mix(texture2D(uNoise, b * s2), texture2D(uNoise, a * s2), ax);
+  float bed = abs(fract(p.y * 0.052 + (w2.r - 0.5) * 1.7 + (w1.r - 0.5) * 0.45) - 0.5) * 2.0;
+  cut = vec2(smoothstep(0.78, 0.99, 1.0 - abs(w1.g * 2.0 - 1.0)), smoothstep(0.72, 0.98, bed) * granite);
+  return w2.b * mix(9.0, 7.0, granite) + w1.b * mix(2.4, 1.15, granite) - cut.x * mix(0.8, 1.6, granite) - cut.y * 0.9;
+}
+
+#endif
 void terrainSurface(){
   vec3 p = vWorldPos;
   vec3 n = normalize(vWorldNormal);
@@ -57,6 +73,14 @@ void terrainSurface(){
 
   vec4 n1 = texture2D(uNoise, p.xz * 0.013);
   vec4 n2 = texture2D(uNoise, p.xz * 0.11);
+#if FAR_LAND
+  // (a nine-metre tile seen from half a kilometre is a weave: out there broader noise, turned off the axes, takes over)
+  float farD = smoothstep(170.0, 420.0, distance(p, cameraPosition));
+  vec2 pr = mat2(0.82, 0.57, -0.57, 0.82) * p.xz;
+  if (farD > 0.0) n2 = mix(n2, texture2D(uNoise, pr * 0.029 + 0.37), farD);
+#else
+  const float farD = 0.0;
+#endif
   vec4 n3 = texture2D(uNoise, p.xz * 0.6);
   vec4 tn = triNoise(p, n, 0.09);
   vec4 tn2 = triNoise(p, n, 0.45);
@@ -103,7 +127,27 @@ void terrainSurface(){
   float gCrack = (smoothstep(0.955, 0.99, 1.0 - abs(fj.g * 2.0 - 1.0)) + smoothstep(0.97, 0.995, 1.0 - abs(fj.r * 2.0 - 1.0)) * 0.7) * steepF;
   float gDetail = (tn3.r - 0.5) * 0.5 + (tn3.a - 0.5) * 0.3;
   granite *= (1.0 + gDetail * 0.45 * steepF) * (1.0 - clamp(gCrack, 0.0, 1.0) * 0.4);
+  // the great walls beyond the play area: chimneys and buttresses down the face, ledges across it, warm and cold stone,
+  // dark tongues where the snowmelt runs, all metres across so they still read half a kilometre off
   float graniteW = clamp(vBio.y * (1.0 - vBio.x) + vBio.z * 0.85, 0.0, 1.0);
+  tWall = vec3(0.0);
+#if FAR_LAND
+  if (steepF > 0.01) {
+    // (the slope of the relief is measured over a metre or more: the derivative of an 8-bit noise from one pixel to the
+    // next is mostly its rounding, and shows as a rash of little squares)
+    vec3 up = normalize(cross(n, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+    vec3 vt = cross(up, n);
+    float ax = smoothstep(0.3, 0.7, abs(n.x) / (abs(n.x) + abs(n.z) + 1e-4)), e = 1.1 + length(p - cameraPosition) * 0.004;
+    vec2 cut, cu, cv;
+    float h0 = wallRelief(p, ax, graniteW, cut), h1 = wallRelief(p + up * e, ax, graniteW, cu), h2 = wallRelief(p + vt * e, ax, graniteW, cv);
+    tWall = (up * (h1 - h0) + vt * (h2 - h0)) / e * steepF;
+    vec4 w2 = triNoise(p * vec3(1.0, 0.45, 1.0), n, 0.0063);
+    granite *= mix(vec3(0.74, 0.77, 0.84), vec3(1.26, 1.12, 0.94), smoothstep(0.32, 0.68, w2.g));
+    granite *= 1.0 - (cut.x * 0.42 + cut.y * 0.26) * steepF;
+    granite *= 1.0 - 0.38 * steepF * smoothstep(0.54, 0.72, texture2D(uNoise, vec2((p.x - p.z) * 0.011, p.y * 0.0016)).b);
+    rock *= 1.0 - cut.x * 0.22 * steepF;
+  }
+#endif
   rock = mix(rock, granite, graniteW);
 
   // ---- ground covers ----
@@ -162,6 +206,7 @@ void terrainSurface(){
   turf = mix(turf, scree, screeW * mix(0.65, 1.0, stone));
   ground = mix(ground, turf, alp);
   screeW *= alp;
+#if !FAR_LAND
   // the trail: a faint line of packed, pale soil, grit and a few roots, patchy where grass creeps back in
   vec2 tuv = (p.xz + ${WORLD.toFixed(1)}) / ${(WORLD * 2).toFixed(1)};
   float trail = texture2D(uTrail, tuv).r * (1.0 - uFar);
@@ -169,6 +214,7 @@ void terrainSurface(){
   vec3 tread = mix(vec3(0.3, 0.24, 0.17), vec3(0.4, 0.33, 0.25), n3.r) * (0.88 + 0.24 * texture2D(uPebbles, p.xz * 1.3).a);
   tread = mix(tread, forestFloor * 1.15, vBio.y * smoothstep(0.4, 0.8, n2.g) * 0.5);
   ground = mix(ground, tread, trail * 0.45);
+#endif
   // gravel bars / banks
   float gravelW = 1.0 - smoothstep(1.05, 1.45 + n2.r * 0.6, u);
   gravelW = max(gravelW, (1.0 - smoothstep(0.2, 0.9, above)) * 0.8 * (1.0 - smoothstep(1.2, 2.2, u)));
@@ -183,6 +229,7 @@ void terrainSurface(){
   rockW = max(rockW, bankRock * 0.9);
   vec3 col = mix(ground, rock, rockW);
 
+#if !FAR_LAND
   // the granite step and the walls of the plunge pool: spray-darkened rock, slick with algae near the water,
   // thick bright moss on every ledge the spray keeps damp
   // the step's line in plan (it zig-zags along the joints out into the banks; see stepOffset)
@@ -227,6 +274,10 @@ void terrainSurface(){
   col *= mix(1.0, 0.7, inLk * (1.0 - smoothstep(0.0, 0.35, -lakeD)) * (1.0 - lakeBed));
   rockW *= 1.0 - lakeBed * 0.5;
 
+#else
+  float outc = 0.0, lakeBed = 0.0;
+  fallFace = 0.0;
+#endif
   // underwater: pebbles + algae, darker
   float under = smoothstep(0.02, -0.08, above) * (1.0 - smoothstep(1.6, 2.4, u));
   vec3 bed = mix(gravel, gravel * vec3(0.55, 0.75, 0.45), smoothstep(0.4, 1.6, -above) * 0.6 * n2.g);
@@ -246,12 +297,30 @@ void terrainSurface(){
   float farW = max(uFar, smoothstep(146.0, 158.0, max(abs(p.x), abs(p.z))));
   farW *= smoothstep(110.0, 240.0, camDist);
   float treeLine = 1.0 - smoothstep(380.0, 520.0, p.y + (n1.r - 0.5) * 60.0);
-  float forestMask = farW * vBio.y * smoothstep(0.7, 0.35, slope) * treeLine;
+  float forestMask = farW * smoothstep(0.0, mix(1.0, 0.6, farD), vBio.y) * smoothstep(0.7, 0.35, slope) * treeLine;
   vec4 tc = texture2D(uNoise, p.xz * 0.085);
+#if FAR_LAND
+  // far out, whole woods with ragged edges and clearings between, running down the draws
+  float wood = 0.0;
+  if (farD > 0.0) {
+    vec4 wa = texture2D(uNoise, pr * 0.0042 + 0.23), wb = texture2D(uNoise, pr * 0.017 + 0.61);
+    wood = wa.r * 0.55 + wb.r * 0.33 + n2.r * 0.12;
+    tc.g = mix(tc.g, wb.g * 0.7 + n2.g * 0.3, farD);
+  }
+#endif
   float clump = smoothstep(0.3, 0.62, tc.a + (n2.r - 0.5) * 0.4) * smoothstep(0.25, 0.55, n1.b + 0.2);
+#if FAR_LAND
+  clump = mix(clump, smoothstep(0.455, 0.525, wood) * (0.8 + 0.2 * n3.g), farD);
+#endif
   vec3 treeCol = mix(vec3(0.03, 0.06, 0.035), mix(vec3(0.06, 0.1, 0.03), vec3(0.6, 0.38, 0.05), clamp(uSeason, 0.0, 1.0) * (1.0 - smoothstep(1.3, 1.8, uSeason))), smoothstep(0.55, 0.75, tc.g));
   col = mix(col, treeCol, clump * forestMask);
+#if FAR_LAND
+  // the desert side's own cover: pinyon and juniper, scattered thinly over the benches and in the draws
+  float pj = farW * uFar * (1.0 - vBio.y) * smoothstep(0.75, 0.4, slope) * smoothstep(0.49, 0.55, wood) * smoothstep(0.35, 0.6, n2.g + 0.1);
+  col = mix(col, vec3(0.10, 0.125, 0.06) * (0.8 + 0.5 * tc.g), pj * 0.72);
+#endif
   // alpine: rock & snow on the high peaks
+#if FAR_LAND
   // the high Rockies: dark blue-grey rock faces, above the tree line, and snow only in the summit couloirs
   vec3 farRock = mix(vec3(0.12, 0.12, 0.13), vec3(0.22, 0.21, 0.21), tn2.b) * (0.8 + 0.4 * tn.r);
   // (only well out: closer in, the far land's crags keep the same jointed granite as the near ones)
@@ -259,6 +328,7 @@ void terrainSurface(){
   float alpine = uFar * smoothstep(620.0, 760.0, p.y + (n1.r - 0.5) * 90.0) * smoothstep(0.4, 0.8, vBio.y);
   col = mix(col, vec3(0.9, 0.92, 0.96), alpine * smoothstep(0.5, 0.75, n.y + (n2.r - 0.5) * 0.4));
 
+#endif
   // snow
   // winter snow slides off anything steep; the old high snowfields cling to steeper ground, bare only on the crags
   float aSnow = alpineSnow(p) * smoothstep(0.3, 0.55, n.y + (n2.r - 0.5) * 0.3) * (1.0 - lakeBed);
@@ -271,19 +341,28 @@ void terrainSurface(){
   col = mix(col, snowCol, snowW);
 
   // the ground darkens and turns to damp soil right at the foot of a stone
-  float occ = contactAO(p) * (1.0 - uFar);
+#if FAR_LAND
+  float occ = 0.0;
+#else
+  float occ = contactAO(p);
+#endif
   col = mix(col, mix(col, vec3(0.16, 0.13, 0.09), 0.5 * (1.0 - snowW)) * 0.82, occ * 0.65);
   tOcc = occ;
 
   tAlbedo = col;
   // ground micro-relief: texture-space gradient (no screen-derivative blockiness)
+#if !FAR_LAND
   float e = 0.04;
   float h0 = texture2D(uNoise, p.xz * 0.6).b * 0.25 + peb.a * 0.35 * gravelW;
   float hx = texture2D(uNoise, (p.xz + vec2(e, 0.0)) * 0.6).b * 0.25 + texture2D(uPebbles, (p.xz + vec2(e, 0.0)) * 0.55).a * 0.35 * gravelW;
   float hz = texture2D(uNoise, (p.xz + vec2(0.0, e)) * 0.6).b * 0.25 + texture2D(uPebbles, (p.xz + vec2(0.0, e)) * 0.55).a * 0.35 * gravelW;
   tGrad = vec2(hx - h0, hz - h0) / e * 0.06 * (1.0 - rockW) * (1.0 - snowW * 0.8) * (1.0 - uFar);
+#else
+  tGrad = vec2(0.0);
+#endif
   tBump = (tn2.b * 1.2 + tn.a * 0.5 + xb * 0.08 + (tn3.r * 0.9 + tn3.a * 0.4 - gCrack * 0.8) * graniteW * steepF) * rockW
         + clump * forestMask * 2.0 + tn3.g * 0.35 * snowW * (1.0 - uFar) + stone * 1.4 * screeW * (1.0 - rockW) * (1.0 - snowW) * (1.0 - uFar);
+  tWall *= rockW * (1.0 - snowW * 0.7);
   tRough = mix(mix(0.95, 0.85, rockW), 0.38, wet * (1.0 - snowW));
   tRough = mix(tRough, 0.7, snowW * (1.0 - uFar));
   tRough = mix(tRough, 0.5, fallFace); // any glossier and the derivative bump sparkles into speckle at night
@@ -339,9 +418,9 @@ function stepTexture() {
 function makeTerrainMaterial(far = false) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0 });
   patchMaterial(mat, {
-    uniforms: { uFar: { value: far ? 1 : 0 }, uTrail: { value: trailTexture() }, uStepOff: { value: stepTexture() } },
+    uniforms: { uTrail: { value: trailTexture() }, uStepOff: { value: stepTexture() } },
     vertexHead: terrainVertexHead,
-    fragmentHead: terrainFragHead,
+    fragmentHead: `#define FAR_LAND ${far ? 1 : 0}\n${terrainFragHead}`,
     vertex: {
       project_vertex: `$
         vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -352,9 +431,9 @@ function makeTerrainMaterial(far = false) {
       map_fragment: `terrainSurface(); diffuseColor.rgb = tAlbedo;`,
       roughnessmap_fragment: `float roughnessFactor = tRough;`,
       normal_fragment_maps: `
-        vec3 nW = normalize(vWorldNormal - vec3(tGrad.x, 0.0, tGrad.y));
+        vec3 nW = normalize(vWorldNormal - vec3(tGrad.x, 0.0, tGrad.y) - tWall);
         normal = normalize(mat3(viewMatrix) * nW);
-        normal = bumpNormal(-vViewPosition, normal, tBump, ${far ? '0.03 * (1.0 - smoothstep(150.0, 400.0, length(vViewPosition)))' : '0.03'});`,
+        normal = bumpNormal(-vViewPosition, normal, ${far ? 'tBump * 0.03 * (1.0 - smoothstep(150.0, 400.0, length(vViewPosition)))' : 'tBump * 0.03'}, 1.0);`,
       // (the caustics scale the direct light after the sun's shadow has been taken: none shows in a shaded stretch)
       aomap_fragment: `reflectedLight.indirectDiffuse *= 1.0 - tOcc * 0.75; reflectedLight.directDiffuse *= (1.0 - tOcc * 0.3) * (1.0 + caustics(vWorldPos));`,
     },
@@ -362,21 +441,60 @@ function makeTerrainMaterial(far = false) {
   return mat;
 }
 
-export function buildTerrain(scene) {
-  const it = terrainSteps(scene);
+export function buildTerrain(scene, far = farLand()) {
+  const it = terrainSteps(scene, far);
   let s;
   while (!(s = it.next()).done) { /* all at once */ }
   return s.value;
 }
 // the same build with a pause (e.g. a frame) between its steps, so the boot never holds the main thread long (TR-090)
-export async function buildTerrainAsync(scene, pause) {
-  const it = terrainSteps(scene);
+export async function buildTerrainAsync(scene, pause, far = farLand()) {
+  const it = terrainSteps(scene, far);
   let s;
   while (!(s = it.next()).done) await pause();
   return s.value;
 }
 
-function* terrainSteps(scene) {
+// The land's shader is by far the dearest in the scene, and trees, stones and grass cover much of it: it is drawn after
+// them, so the depth test throws the hidden ground away before it is shaded (the sky goes last of all, sky.js).
+export const LAND_ORDER = 10;
+const NEAR_TILES = 5, FAR_SECTORS = 8;
+
+// Split an indexed geometry into meshes sharing its vertex buffers, each triangle going to the tile its first vertex is
+// in (tileOf(vertex)), with a bounding sphere of its own so the frustum can drop it. Tiles with no triangles are left out.
+export function splitIndex(position, idx, tileOf, count) {
+  const lists = Array.from({ length: count }, () => []);
+  for (let t = 0; t < idx.length; t += 3) lists[tileOf(idx[t])].push(idx[t], idx[t + 1], idx[t + 2]);
+  const out = [];
+  for (const list of lists) {
+    if (!list.length) continue;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (const k of list) {
+      const x = position[k * 3], y = position[k * 3 + 1], z = position[k * 3 + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    out.push({ index: list, x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: (z0 + z1) / 2, r: Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 0.01 });
+  }
+  return out;
+}
+function tiles(geo, idx, tileOf, count, mat, name) {
+  const group = new THREE.Group();
+  group.name = name;
+  for (const t of splitIndex(geo.attributes.position.array, idx, tileOf, count)) {
+    const g = new THREE.BufferGeometry();
+    for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]);
+    g.setIndex(t.index);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(t.x, t.y, t.z), t.r);
+    const m = new THREE.Mesh(g, mat);
+    m.receiveShadow = true;
+    m.renderOrder = LAND_ORDER;
+    group.add(m);
+  }
+  return group;
+}
+
+// far = the numbers from farland.js
+function* terrainSteps(scene, far) {
   buildGrid();
   const N = GRID_N + 1;
   const step = (WORLD * 2) / GRID_N;
@@ -419,81 +537,44 @@ function* terrainSteps(scene) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setAttribute('aBio', new THREE.BufferAttribute(bio, 4));
-  geo.setIndex(idx);
-  geo.computeBoundingSphere();
-  const near = new THREE.Mesh(geo, makeTerrainMaterial(false));
-  near.receiveShadow = true; near.castShadow = true;
-  near.name = 'terrain';
+  // one vertex buffer, drawn as square tiles so each camera (the eye, the sun, the mirror) only transforms the land in
+  // front of it. The skirt's triangles go with the tile they hang from.
+  const near = tiles(geo, idx, (a) => {
+    const col = (k) => Math.min(NEAR_TILES - 1, Math.floor((pos[k * 3] + WORLD) / (WORLD * 2) * NEAR_TILES));
+    const row = (k) => Math.min(NEAR_TILES - 1, Math.floor((pos[k * 3 + 2] + WORLD) / (WORLD * 2) * NEAR_TILES));
+    return row(a) * NEAR_TILES + col(a);
+  }, NEAR_TILES * NEAR_TILES, makeTerrainMaterial(false), 'terrain');
+  for (const m of near.children) m.castShadow = true;
   scene.add(near);
   yield;
 
   // far mesh: polar grid, dense near the play area, sparse toward the horizon
   // (fine enough near the seam with the near mesh that canyon terraces don't step visibly)
-  const RA = 400, RR = 170, R0 = 120, R1 = 3200;
-  const sb = { canyon: 0, forest: 0, riparian: 0, bank: 0, arid: 0 };
-  // the same biomes as the near land continue out into the haze, giving way to the broad
-  // forest-west / plateau-east split far out
-  // (`sb` holds the biomes farHeight(x, z, sb) sampled for this same vertex)
-  const farBio = (x, z, out, o) => {
-    const west = Math.min(1, Math.max(0, (-(x + 0.35 * z) + 220) / 480));
-    const f = smoothstep(260, 620, Math.hypot(x, z));
-    out[o] = sb.canyon + (1 - west - sb.canyon) * f; out[o + 1] = sb.forest + (west - sb.forest) * f;
-    out[o + 2] = sb.riparian * (1 - f); out[o + 3] = sb.arid + (1 - west - sb.arid) * f;
-  };
-  const FNv = (RA + 1) * (RR + 1);
-  const fpos = new Float32Array(FNv * 3), fbio = new Float32Array(FNv * 4);
-  for (let j = 0; j <= RR; j++) {
-    if (j && j % 60 === 0) yield;
-    const rr = R0 + (R1 - R0) * Math.pow(j / RR, 2.2);
-    for (let i = 0; i <= RA; i++) {
-      const a = i / RA * Math.PI * 2;
-      const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      let h = farHeight(x, z, sb);
-      // hidden under the near mesh (or the creek strip): sink it, but only a little right at the seam so no
-      // triangle tilts into view
-      const inside = Math.max(WORLD - Math.max(Math.abs(x), Math.abs(z)), insideStrip(x, z));
-      if (inside > 0) h -= Math.min(14, 0.15 + inside * 0.5);
-      const k = j * (RA + 1) + i;
-      fpos[k * 3] = x; fpos[k * 3 + 1] = h; fpos[k * 3 + 2] = z;
-      farBio(x, z, fbio, k * 4);
-    }
-  }
+  const RA = FAR.spokes, RR = FAR.rings;
   const fidx = [];
   for (let j = 0; j < RR; j++) for (let i = 0; i < RA; i++) {
     const a = j * (RA + 1) + i, b = a + 1, c = a + RA + 1, d = c + 1;
     fidx.push(a, b, c, b, d, c);
   }
   const fgeo = new THREE.BufferGeometry();
-  fgeo.setAttribute('position', new THREE.BufferAttribute(fpos, 3));
-  fgeo.setAttribute('aBio', new THREE.BufferAttribute(fbio, 4));
+  fgeo.setAttribute('position', new THREE.BufferAttribute(far.pos, 3));
+  fgeo.setAttribute('aBio', new THREE.BufferAttribute(far.bio, 4));
   fgeo.setIndex(fidx);
   fgeo.computeVertexNormals();
   const farMat = makeTerrainMaterial(true);
-  const farMesh = new THREE.Mesh(fgeo, farMat);
-  farMesh.receiveShadow = true;
-  farMesh.name = 'farTerrain';
+  // (in sectors round the compass: looking up the canyon, the mountains behind you cost nothing)
+  const farMesh = tiles(fgeo, fidx, (a) => Math.floor((a % (RA + 1)) / RA * FAR_SECTORS) % FAR_SECTORS, FAR_SECTORS, farMat, 'farTerrain');
   scene.add(farMesh);
   yield;
 
   // Where the creek runs on past the near terrain and swings round out of sight, the far ring's rings are
   // metres apart and would saw its banks and the water's edge into teeth: carry a fine strip of the same
   // (far-shaded) land along the channel, rows square across z like the water ribbon, with a skirt all round.
-  for (const sgn of [-1, 1]) {
-    const zs = [];
-    for (let z = STRIP.z0; z < STRIP.z1; z += z < 360 ? 1 : 2) zs.push(z * sgn);
-    zs.push(STRIP.z1 * sgn);
-    if (sgn < 0) zs.reverse();
-    const C = STRIP.cols, W = C + 1, R = zs.length;
+  for (const [land, landBio] of [[far.up, far.upBio], [far.down, far.downBio]]) {
+    const C = STRIP.cols, W = C + 1, R = land.length / 3 / W;
     const sp = new Float32Array((R * W + 2 * (R + W)) * 3), sbio = new Float32Array((R * W + 2 * (R + W)) * 4);
+    sp.set(land); sbio.set(landBio);
     const sidx = [];
-    for (let j = 0; j < R; j++) {
-      const z = zs[j], c = streamCenter(z), kk = Math.sqrt(1 + streamSlope(z) ** 2);
-      for (let i = 0; i < W; i++) {
-        const lat = (i / C * 2 - 1) * STRIP.half, x = c + lat * kk, q = j * W + i;
-        sp[q * 3] = x; sp[q * 3 + 1] = farHeight(x, z, sb); sp[q * 3 + 2] = z;
-        farBio(x, z, sbio, q * 4);
-      }
-    }
     for (let j = 0; j < R - 1; j++) for (let i = 0; i < C; i++) {
       const a = j * W + i, b = a + 1, c2 = a + W, d = c2 + 1;
       sidx.push(a, c2, b, c2, d, b);
@@ -525,20 +606,10 @@ function* terrainSteps(scene) {
     sgeo.setIndex(sidx);
     const strip = new THREE.Mesh(sgeo, farMat);
     strip.receiveShadow = true;
+    strip.renderOrder = LAND_ORDER;
     strip.name = 'creekStrip';
     scene.add(strip);
     yield;
   }
   return { near, far: farMesh };
-}
-
-// the fine strip along the creek beyond the near terrain: |z| from the near mesh's edge out past the bends,
-// `half` metres either side of the centreline (measured square to the creek)
-const STRIP = { z0: WORLD, z1: 470, half: 36, cols: 72 };
-// how far inside that strip a point lies (m; <= 0 outside)
-function insideStrip(x, z) {
-  const az = Math.abs(z);
-  if (az < STRIP.z0 || az > STRIP.z1) return 0;
-  const lat = (x - streamCenter(z)) / Math.sqrt(1 + streamSlope(z) ** 2);
-  return Math.min(STRIP.half - Math.abs(lat), az - STRIP.z0, STRIP.z1 - az);
 }

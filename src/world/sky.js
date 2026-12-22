@@ -179,7 +179,8 @@ export class Sky {
     this.mat = new THREE.ShaderMaterial({ vertexShader: skyVert, fragmentShader: skyFrag, uniforms: this.uniforms, side: THREE.BackSide, depthWrite: false });
     this.mesh = new THREE.Mesh(geo, this.mat);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -1000;
+    // last of the solid things: it sits at the far plane, so only the pixels nothing else covered are shaded
+    this.mesh.renderOrder = 1000;
     scene.add(this.mesh);
 
     this.sun = new THREE.DirectionalLight(0xffffff, 4);
