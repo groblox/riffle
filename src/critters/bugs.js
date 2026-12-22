@@ -1,13 +1,14 @@
 // Butterflies (swallowtail, mourning cloak, painted lady) and dragonflies.
 import * as THREE from 'three';
-import { RNG, clamp, smoothstep, fract } from '../noise.js';
+import { RNG, clamp, smoothstep, lerp, fract } from '../noise.js';
 import { groundAt, waterLevel, streamCenter, streamHalfW, BOUNDS } from '../world/shape.js';
 import { rockTopAt } from '../world/rocks.js';
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { canvasTexture } from '../gfx/textures.js';
 import { build, bake, critterMaterial, withDetail, detail, LOD_DETAIL, screenPx, lodLevel, farFade, listPicks } from './kit.js';
-import { turnToward, angleDiff, loft } from './model.js';
+import { loft } from './model.js';
+import { follow, smooth, steerYaw, temper, wingbeat, wrapAngle } from './motion.js';
 
 // ---------------- which flowers are in bloom ----------------
 // The flower meshes go over with the season in their vertex shader (vegetation.js, makeFlowerMaterial): each plant
@@ -256,10 +257,11 @@ const B_CELL = 168; // the wing atlas: a 128-px cell for each kind, this far apa
 
 // span: half the wingspan (one wing) in metres. About 2.3x life size (owner Q7: small animals at 1.5-2.5x) so
 // they still read at a comfortable distance: swallowtail ~8.5 cm, mourning cloak ~7 cm, painted lady ~6 cm.
+// beat: strokes a second; glides: how readily it sails between them (the big ones often, the small one hardly ever).
 const BUTTERFLIES = [
-  { id: 'swallowtail', label: 'Western Tiger Swallowtail', span: 0.1 },
-  { id: 'mourningcloak', label: 'Mourning Cloak', span: 0.085 },
-  { id: 'paintedlady', label: 'Painted Lady', span: 0.075 },
+  { id: 'swallowtail', label: 'Western Tiger Swallowtail', span: 0.1, beat: 5.2, glides: 2.2 },
+  { id: 'mourningcloak', label: 'Mourning Cloak', span: 0.085, beat: 6, glides: 1.6 },
+  { id: 'paintedlady', label: 'Painted Lady', span: 0.075, beat: 7.4, glides: 0.6 },
 ];
 const B_CLEAR = 0.2, B_ROCK = 0.3; // over the ground, over a stone
 
@@ -372,6 +374,7 @@ export class Butterflies {
         grp, kind, body: 1, x: f.x + rng.range(-5, 5), z: f.z + rng.range(-5, 5), y: 0, vx: 0, vy: 0, vz: 0,
         state: 'fly', timer: rng.range(2, 8), target: null, flap: rng.range(0, 6), heading: 0, seed: rng.range(0, 100),
         wing: 0.35, glide: 0, glideCool: rng.range(3, 12), fade: 1, settling: false, settleT: 0,
+        ...temper(rng), yawV: 0, roll: 0, pitch: 0, veer: 0, dip: 0, kickT: 0, pace: 1.3, soft: 1, bask: 1, baskT: 0, sit: 0,
         pick: { r: 0.45, label: BUTTERFLIES[kind].label, guide: BUTTERFLIES[kind].id, kind: 'butterfly' },
       };
       b.y = flyRocks.floor(b.x, b.z) + 1;
@@ -399,6 +402,13 @@ export class Butterflies {
       }
       if (best) { b.target = this.flowerTarget(best.f, best.w); return; }
     }
+    // now and then a rest in the sun, flat on a warm stone or the damp gravel by the creek
+    if (rng.chance(0.4)) for (let k = 0; k < 8; k++) {
+      const x = b.x + rng.range(-7, 7), z = b.z + rng.range(-7, 7), g = groundAt(x, z), fl = flyRocks.floor(x, z), wl = waterLevel(z);
+      if (fl < wl + 0.03 || fl > b.y + 1 || (fl < g + 0.05 && g > wl + 0.5)) continue; // (not in the water, not up a cliff, not lost in the grass)
+      b.target = { x, z, y: fl + 0.012, flower: null, rest: true };
+      return;
+    }
     let x = b.x, z = b.z, fl = 0;
     for (let k = 0; k < 6; k++) {
       x = b.x + rng.range(-10, 10); z = b.z + rng.range(-10, 10);
@@ -411,9 +421,18 @@ export class Butterflies {
   scare(x, z, r) {
     for (const b of this.list) {
       if (Math.hypot(b.x - x, b.z - z) < r) {
-        b.state = 'fly'; b.vy = 1.8; b.timer = 2; b.glide = 0;
+        b.state = 'fly'; b.vy = 1.6; b.timer = 2; b.glide = 0; b.soft = 0; b.flap = 0; b.kickT = 0.1; b.dip = 1; b.veer = 0;
         b.target = { x: b.x + (b.x - x) * 3, z: b.z + (b.z - z) * 3, y: b.y + 2.5, flower: null };
       }
+    }
+  }
+
+  // a splash, a slap of line, a boat going by: one sitting close is up and away; further off it only shuts its wings
+  notice(x, z, r, k = 0.5) {
+    for (const b of this.list) {
+      if (b.state !== 'perch' || b.settling) continue;
+      const d = Math.hypot(b.x - x, b.z - z) * b.bold;
+      if (d < r * 0.4 * k) b.timer = Math.min(b.timer, this.rng.range(0, 0.25)); else if (d < r * 0.7) { b.bask = 0; b.baskT = this.rng.range(1, 2.5); }
     }
   }
 
@@ -465,7 +484,7 @@ export class Butterflies {
     if (best) return this.flowerTarget(best, flowerWilt(best, season));
     const g = groundAt(b.x, b.z), fl = flyRocks.floor(b.x, b.z);
     if (fl <= g + 0.05 && g < waterLevel(b.z)) return null;
-    return { x: b.x, z: b.z, y: fl + (fl > g + 0.05 ? B_ROCK : B_CLEAR) + 0.02, flower: null, rest: true };
+    return { x: b.x, z: b.z, y: fl + (fl > g + 0.05 ? 0.012 : B_CLEAR * 0.6), flower: null, rest: true };
   }
 
   update(dt, focus) {
@@ -512,57 +531,81 @@ export class Butterflies {
         const tg = b.target;
         const dx = tg.x - b.x, dy = tg.y - b.y, dz = tg.z - b.z;
         const d = Math.hypot(dx, dy, dz);
-        const sp = 1.4;
-        // now and then a short, calm glide on open wings (TR-126)
-        b.glideCool -= dt;
-        if (!b.settling && b.glide <= 0 && b.glideCool < 0 && d > 1.5 && b.vy > -0.4 && b.y > flyRocks.floor(b.x, b.z) + 0.6 && this.rng.chance(dt * 0.2)) {
-          b.glide = this.rng.range(0.3, 0.8); b.glideCool = this.rng.range(8, 20);
+        const kind = BUTTERFLIES[b.kind], rng = this.rng, near = (tg.flower || tg.rest) && d < 1.1 ? smooth((d - 0.15) / 0.95) : 1;
+        // now and then a calm glide on open wings (TR-126); the big ones sail between nearly every few strokes
+        b.glideCool -= dt * kind.glides;
+        if (!b.settling && b.glide <= 0 && b.glideCool < 0 && d > 1.5 && b.vy > -0.4 && b.y > flyRocks.floor(b.x, b.z) + 0.6) {
+          b.glide = rng.range(0.25, 0.75); b.glideCool = rng.range(2, 9);
         }
         const gliding = b.glide > 0;
-        const wob = gliding ? 0.15 : 1;
-        const ax = dx / (d + 0.01) * sp - b.vx + Math.sin(t * 4.1 + b.seed) * 1.6 * wob;
-        const az = dz / (d + 0.01) * sp - b.vz + Math.cos(t * 3.7 + b.seed) * 1.6 * wob;
-        const ay = gliding ? (-0.18 - b.vy) : dy / (d + 0.01) * sp - b.vy + Math.sin(t * 6.3 + b.seed * 2) * 2.2;
-        const k = gliding ? 0.8 : 2;
-        b.vx += ax * dt * k; b.vy += ay * dt * k; b.vz += az * dt * k;
-        if (steerClear(b, 0.7, B_ROCK, dt) && !b.settling && tg && !tg.flower && flyRocks.floor(tg.x, tg.z) > groundAt(tg.x, tg.z) + 1) this.pickTarget(b);
+        // It never flies straight at anything: every stroke or two throws it off to a new side, up or down, and it
+        // makes its way along by correcting that (the same thing that makes it so hard to catch)
+        b.kickT -= dt;
+        if (b.kickT < 0) {
+          b.kickT = rng.range(0.12, 0.42) / b.brisk;
+          b.veer = rng.range(-1.35, 1.35); b.dip = rng.range(-0.75, 0.85); b.pace = rng.range(0.7, 2.0) * b.brisk;
+        }
+        const wander = near * (gliding ? 0.1 : 1), dir = Math.atan2(dx, dz) + b.veer * wander, flat = Math.hypot(dx, dz);
+        const pace = (gliding ? 1.5 : b.pace) * Math.min(1, 0.12 + flat * 1.3), k = gliding ? 1.2 : 4.5;
+        // the beat: each downstroke throws it up, and it falls back as the wings come up again
+        const w0 = wingbeat(b.flap), down = !gliding && wingbeat(b.flap + 0.05) < w0 ? 1 : 0;
+        const vyT = gliding ? -0.22 : clamp(dy * 1.4, -0.8, 0.8) + b.dip * wander;
+        b.vx += (Math.sin(dir) * pace - b.vx) * Math.min(1, dt * k); b.vz += (Math.cos(dir) * pace - b.vz) * Math.min(1, dt * k);
+        b.vy += (vyT - b.vy) * Math.min(1, dt * k) + (gliding ? 0 : (down ? 5.5 : -7.6) * (0.35 + 0.65 * near) * dt);
+        const landing = near < 0.45;
+        if (!landing && steerClear(b, 0.7, B_ROCK, dt) && !b.settling && tg && !tg.flower && flyRocks.floor(tg.x, tg.z) > groundAt(tg.x, tg.z) + 1) this.pickTarget(b);
         const px = b.x, pz = b.z;
         b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
-        const g = groundAt(b.x, b.z);
-        if (b.y < g + B_CLEAR) { b.y = g + B_CLEAR; b.vy = Math.abs(b.vy); }
-        keepClear(b, px, pz, flyRocks.top(b.x, b.z) > g ? B_ROCK : B_CLEAR);
-        if (gliding) {
-          // wings held open, nearly flat; the flap picks up again from where they are
-          b.glide -= dt;
-          b.wing += (0.12 - b.wing) * Math.min(1, dt * 14);
-          if (b.glide <= 0) b.flap = Math.PI - Math.asin(clamp((b.wing - 0.35) / 0.575, -1, 1));
-        } else {
-          b.flap += dt * 11;
-          b.wing = Math.sin(b.flap) * 0.575 + 0.35;
+        if (landing) { const fl = flyRocks.floor(b.x, b.z) + 0.01; if (b.y < fl) { b.y = fl; b.vy = Math.abs(b.vy) * 0.4; } } // (the last of the way down is exact)
+        else {
+          const g = groundAt(b.x, b.z);
+          if (b.y < g + B_CLEAR) { b.y = g + B_CLEAR; b.vy = Math.abs(b.vy); }
+          keepClear(b, px, pz, flyRocks.top(b.x, b.z) > g ? B_ROCK : B_CLEAR);
         }
-        const hd = Math.atan2(b.vx, b.vz);
-        b.heading = turnToward(b.heading, hd, Math.min(Math.abs(angleDiff(b.heading, hd)) * dt * 5, 8 * dt));
-        if (d < 0.25 && (tg.flower || tg.rest)) { b.state = 'perch'; b.glide = 0; b.timer = 3 + Math.random() * 8; b.x = tg.x; b.z = tg.z; b.y = tg.y; }
-        else if (d < 0.6 || b.timer < 0) {
+        if (gliding) {
+          // wings held open, a little up; the flap picks up again from the top of the stroke
+          b.glide -= dt;
+          b.wing = follow(b.wing, 0.24, 0.05, dt);
+          b.flap = 0; b.soft = 0;
+        } else {
+          b.soft = Math.min(1, b.soft + dt * 9); // (eased in after a glide, or on taking off)
+          b.flap += dt * Math.PI * 2 * kind.beat * b.brisk * (0.85 + 0.3 * smooth(b.vy + 0.5)); if (b.flap > 1e4) b.flap -= Math.PI * 2 * 1591;
+          b.wing += (wingbeat(b.flap) * 0.72 + 0.42 - b.wing) * (0.25 + 0.75 * b.soft);
+        }
+        const h0 = b.heading;
+        if (Math.hypot(b.vx, b.vz) > 0.12) b.heading = steerYaw(b, b.heading, Math.atan2(b.vx, b.vz), 7, 60, dt);
+        b.roll = follow(b.roll, clamp(-wrapAngle(b.heading - h0) / Math.max(dt, 1e-4) * 0.09, -0.6, 0.6), 0.09, dt);
+        if (d < 0.07 && (tg.flower || tg.rest)) { b.state = 'perch'; b.glide = 0; b.timer = 3 + Math.random() * 9; b.sit = 0; b.bask = 0; b.baskT = 0.4 + Math.random(); b.yawV = 0; }
+        else if ((d < 0.6 && !tg.flower && !tg.rest) || b.timer < 0) {
           b.timer = 4 + Math.random() * 6;
           if (!b.settling) this.pickTarget(b);
           else if (b.settleT > 0) { const tg2 = this.settleTarget(b); if (tg2) b.target = tg2; else b.settleT = 0; }
         }
       } else {
-        // perched: wings slowly open & close, basking; folded shut over its back for the night
-        b.flap += dt * 1.4;
-        const target = b.settling ? 1.45 : (Math.sin(b.flap) * 0.5 + 0.5) * 1.3;
-        b.wing += (target - b.wing) * Math.min(1, dt * (b.settling ? 3 : 8));
+        // perched: it closes up as it lands; then opens to the sun and lies there, shuts, half opens, each for as long
+        // as it likes, and creeps round to put its back to the light; folded shut for the night
+        b.sit += dt;
+        b.x = follow(b.x, b.target.x, 0.05, dt); b.y = follow(b.y, b.target.y, 0.05, dt); b.z = follow(b.z, b.target.z, 0.05, dt);
+        if ((b.baskT -= dt) < 0) {
+          const q = Math.random();
+          b.bask = q < 0.5 ? 1 : q < 0.72 ? 0 : 0.35 + Math.random() * 0.4; b.baskT = 0.6 + Math.random() * (b.bask === 1 ? 3.6 : 1.4);
+          b.faceT = Math.random() < 0.35 ? Math.atan2(-U.uSunDir.value.x, -U.uSunDir.value.z) + (Math.random() - 0.5) : b.heading + (Math.random() - 0.5) * 0.5;
+        }
+        if (b.faceT !== undefined && !b.settling) b.heading = steerYaw(b, b.heading, b.faceT, 1.2, 6, dt);
+        const target = b.settling ? 1.45 : 1.42 - 1.3 * b.bask;
+        // (shut in a snap, opened slowly)
+        b.wing = follow(b.wing, target, b.settling ? 0.3 : target > b.wing ? 0.07 : 0.32, dt); b.roll = follow(b.roll, 0, 0.08, dt);
         b.vx = b.vy = b.vz = 0;
         if (b.settling) b.timer = Math.max(b.timer, 1);
         // the flower it sits on has gone over with the season: off to another
         else if (b.target && b.target.flower && flowerWilt(b.target.flower, season) > 0.5) b.timer = Math.min(b.timer, 0);
-        if (b.timer < 0) { b.state = 'fly'; b.vy = 1; this.pickTarget(b); b.timer = 6; b.flap = Math.PI - Math.asin(clamp((b.wing - 0.35) / 0.575, -1, 1)); }
+        if (b.timer < 0) { b.state = 'fly'; b.vy = 1.1; this.pickTarget(b); b.timer = 9; b.flap = 0; b.soft = 0; b.kickT = 0.15; b.veer = 0; b.dip = 0.8; }
       }
       // the body rocks against the beat, and leans into the way it is going
-      const beat = b.state === 'fly' ? (b.wing - 0.35) : 0;
-      b.grp.position.set(b.x, b.y - beat * 0.012, b.z);
-      b.grp.rotation.set(b.state === 'fly' ? -clamp(b.vy * 0.25, -0.4, 0.5) - 0.12 + beat * 0.12 : 0, b.heading, 0, 'YXZ');
+      const fly = b.state === 'fly', beat = fly && b.glide <= 0 ? wingbeat(b.flap) * b.soft : 0;
+      b.pitch = follow(b.pitch, fly ? clamp(b.vy * 0.28, -0.45, 0.55) + 0.18 : 0, 0.07, dt);
+      b.grp.position.set(b.x, b.y - beat * 0.008, b.z);
+      b.grp.rotation.set(-b.pitch + beat * 0.14, b.heading, b.roll, 'YXZ');
     }
     this.draw();
   }
@@ -783,10 +826,11 @@ export class Dragonflies {
       const tip = new THREE.Vector3(0, 0.9, 0).applyMatrix4(stalk.matrixWorld);
       const d = {
         sp, si, grp, wing: 1, fore: 0, hind: 0, sweep: 0, x, z, y: waterLevel(z) + 0.6, vx: 0, vy: 0, vz: 0, home: { x, z }, target: { x, z, y: waterLevel(z) + 0.6 },
-        timer: rng.range(0.5, 2), heading: 0, pitch: 0, seed: rng.range(0, 100), state: 'fly', perch: { tip, side: stalk.rotation.y }, toPerch: rng.range(6, 20), stalk,
+        timer: rng.range(0.5, 2), heading: 0, pitch: 0, seed: rng.range(0, 100), state: 'fly', perch: { tip, side: stalk.rotation.y }, toPerch: rng.range(6, 20), stalk, reed: null, face: rng.range(0, 6.28), faceT: 0, yawV: 0, ax: 0, dir: rng.chance(0.5) ? 1 : -1, lead: 0, sat: 0, ph: rng.range(0, 6), ...temper(rng),
         fade: 1, sleepT: 0, vh: 0, roll: 0,
         pick: { r: 0.4, label: sp.label, guide: sp.id, kind: 'dragonfly' },
       };
+      d.reed = d.perch;
       d.pick.obj = d;
       this.list.push(d);
     }
@@ -825,8 +869,26 @@ export class Dragonflies {
   }
   scare(x, z, r) { for (const d of this.list) if (Math.hypot(d.x - x, d.z - z) < r) { d.timer = 0; d.flee = 1; if (d.state !== 'fly') { d.state = 'fly'; d.vy = 1.2; } d.toPerch = 8 + Math.random() * 8; } }
   pickables() { return listPicks(this.list, this.picks, shown); }
+  notice(x, z, r, k = 0.5) { for (const d of this.list) if (d.state === 'perch' && d.sleepT <= 0 && Math.hypot(d.x - x, d.z - z) * d.bold < r * 0.6 * k) d.timer = Math.min(d.timer, this.rng.range(0, 0.2)); }
+  // where to sit this time: mostly its own reed; sometimes a sunny stone close to home, standing clear of the water
+  choosePerch(d) {
+    const L = flyRocks.list;
+    d.perch = d.reed;
+    if (!L || !this.rng.chance(0.35)) return;
+    for (let k = 0; k < 40; k++) {
+      const rk = L[this.rng.int(0, L.length - 1)];
+      if (!rk.stream || rk.r < 0.15 || rk.moving) continue;
+      const x = rk.cx ?? rk.x, z = rk.cz ?? rk.z;
+      if (Math.hypot(x - d.home.x, z - d.home.z) > 9) continue;
+      const y = flyRocks.top(x, z);
+      if (y < waterLevel(z) + 0.05 || y > waterLevel(z) + 1.4 || this.list.some((o) => o !== d && Math.hypot(o.perch.tip.x - x, o.perch.tip.z - z) < 0.25)) continue;
+      d.perch = { tip: { x, y, z }, side: 0, flat: true };
+      return;
+    }
+  }
   // the landing spot on its stalk: meadowhawks sit on the tip; darners hang off the side of it, a little below
   perchSpot(d) {
+    if (d.perch.flat) return { x: d.perch.tip.x, y: d.perch.tip.y + 0.0075 * d.sp.scale, z: d.perch.tip.z };
     const darner = d.sp.id === 'darner', o = darner ? 0.006 * d.sp.scale : 0, hd = d.heading, back = darner ? 0 : 0.017 * d.sp.scale;
     return { x: d.perch.tip.x + Math.cos(d.perch.side) * o - Math.sin(hd) * back, y: d.perch.tip.y + (darner ? -0.02 : 0.0075 * d.sp.scale), z: d.perch.tip.z + Math.sin(d.perch.side) * o - Math.cos(hd) * back };
   }
@@ -863,33 +925,46 @@ export class Dragonflies {
       const darner = d.sp.id === 'darner';
       if (d.state === 'fly' && d.toPerch < 0) {
         d.state = 'land';
+        if (want) d.perch = d.reed; else this.choosePerch(d);
         d.target = this.perchSpot(d);
       }
       if (d.state === 'fly' && d.timer < 0) {
+        // on along its beat, a dart at a time, and back again at the end of it
         const r = d.flee ? 10 : 6;
-        const z = clamp(d.home.z + this.rng.range(-r, r), -BOUNDS, BOUNDS);
+        if (Math.abs(d.z - d.home.z) > r * 0.8) d.dir = Math.sign(d.home.z - d.z); else if (this.rng.chance(0.25)) d.dir = -d.dir;
+        const z = clamp(d.z + d.dir * this.rng.range(0.6, d.flee ? 6 : 3.6), -BOUNDS, BOUNDS);
         const hw = streamHalfW(z);
         const x = streamCenter(z) + this.rng.range(-1.1, 1.1) * hw;
         // over the water, the bank or a stream boulder, never down inside one
         const g = Math.max(waterLevel(z), groundAt(x, z)), top = flyRocks.top(x, z);
         const base = top > g ? top + D_ROCK : g;
         d.target = top > g + 1.2 ? d.target : { x, z, y: base + this.rng.range(0.25, 1.3) };
-        d.timer = this.rng.range(0.6, 2.8);
+        // (short stops mostly, and a long look now and then); it swings to face the way first, and is gone
+        d.timer = this.rng.chance(0.3) ? this.rng.range(1.6, 3.4) : this.rng.range(0.55, 1.4);
+        d.lead = 0.07; d.face = Math.atan2(d.target.x - d.x, d.target.z - d.z); d.faceT = this.rng.range(0.7, 1.2);
         d.flee = 0;
       }
       if (d.state === 'perch') {
         // perched: still, the odd twitch of the head and wings
-        d.vx = d.vy = d.vz = 0;
-        if (d.timer < 0) { d.state = 'fly'; d.timer = 0; d.toPerch = this.rng.range(10, 26); d.vy = 0.8; }
+        d.ax = 0; d.sat += dt; d.vx = d.vy = d.vz = 0;
+        if (d.timer < 0) { d.state = 'fly'; d.timer = 0; d.toPerch = this.rng.chance(0.45) ? this.rng.range(1.2, 2.6) : this.rng.range(8, 24); d.vy = 0.9; } // (often just out after something, and straight back)
+        // (a stone turned over under it)
+        else if (d.perch.flat && Math.abs(flyRocks.top(d.x, d.z) - d.perch.tip.y) > 0.06) d.timer = 0;
       } else {
         const landing = d.state === 'land';
         // the meadowhawk sits with its thorax over the tip: keep its landing spot behind the tip as it turns
-        if (landing && !darner) { const back = 0.017 * d.sp.scale; d.target.x = d.perch.tip.x - Math.sin(d.heading) * back; d.target.z = d.perch.tip.z - Math.cos(d.heading) * back; }
+        if (landing && !darner && !d.perch.flat) { const back = 0.017 * d.sp.scale; d.target.x = d.perch.tip.x - Math.sin(d.heading) * back; d.target.z = d.perch.tip.z - Math.cos(d.heading) * back; }
         const dx = d.target.x - d.x, dy = d.target.y - d.y, dz = d.target.z - d.z;
         const dist = Math.hypot(dx, dy, dz);
         // critically damped spring toward target -> darting then hovering
-        const k = landing ? 5 : 9, c = 2 * Math.sqrt(k);
-        d.vx += (dx * k - d.vx * c) * dt; d.vy += (dy * k - d.vy * c) * dt; d.vz += (dz * k - d.vz * c) * dt;
+        const k = landing ? 7 : 30, c = 2 * Math.sqrt(k), go = (d.lead -= dt) > 0 ? 0 : 1;
+        let ax = dx * k * go - d.vx * c, ay = dy * k * go - d.vy * c, az = dz * k * go - d.vz * c;
+        // it can only pull so hard: away like a shot, flat out across the middle, stopped dead at the far end
+        const pull = Math.hypot(ax, ay, az), most = 24 * d.brisk, kk = pull > most ? most / pull : 1;
+        ax *= kk; ay *= kk; az *= kk;
+        const v = Math.hypot(d.vx, d.vz), vmax = 5.5; if (v > vmax) { ax -= d.vx * 6 * (1 - vmax / v); az -= d.vz * 6 * (1 - vmax / v); }
+        d.vx += ax * dt; d.vy += ay * dt; d.vz += az * dt;
+        d.ax = follow(d.ax, ax * Math.sin(d.heading) + az * Math.cos(d.heading), 0.05, dt); // (how hard it is pulling ahead)
         // the last few centimetres onto the stalk are exact; everywhere else, keep clear of the stones (TR-116)
         if (!landing || dist > 0.3) {
           if (steerClear(d, 0.35, D_ROCK, dt) && !landing) d.timer = Math.min(d.timer, 0.15);
@@ -898,7 +973,7 @@ export class Dragonflies {
         d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
         if (!landing || dist > 0.3) keepClear(d, px, pz, flyRocks.top(d.x, d.z) > groundAt(d.x, d.z) ? D_ROCK : D_CLEAR);
         if (landing && dist < 0.012) {
-          d.state = 'perch'; d.timer = this.rng.range(5, 14);
+          d.state = 'perch'; d.timer = this.rng.range(4, 14); d.sat = 0;
           d.x = d.target.x; d.y = d.target.y; d.z = d.target.z;
         }
       }
@@ -906,25 +981,33 @@ export class Dragonflies {
       const sp = Math.hypot(d.vx, d.vz);
       // turn at a bounded rate (no single-frame snaps, TR-125); the darner swings round to hang along its stalk
       // as it comes in, and finishes the turn if it lands before it is square
-      const hang = darner && (perched || (d.state === 'land' && Math.hypot(d.target.x - d.x, d.target.z - d.z) < 0.5));
-      if (hang) d.heading = turnToward(d.heading, d.perch.side + Math.PI / 2, 5 * dt);
-      else if (sp > 0.3) d.heading = turnToward(d.heading, Math.atan2(d.vx, d.vz), 7 * dt);
-      const hover = perched ? 0 : Math.sin(t * 3 + d.seed) * 0.02;
-      d.grp.position.set(d.x, d.y + hover, d.z);
-      // flying: body level, nose dipping into a dart; perched: the darner hangs nearly vertical (eased into)
-      const pitchT = perched ? (darner ? -1.35 : -0.08) : -clamp(sp * 0.08, 0, 0.4);
-      d.pitch += clamp(pitchT - d.pitch, -3.5 * dt, 3.5 * dt);
+      const hang = darner && !d.perch.flat && (perched || (d.state === 'land' && Math.hypot(d.target.x - d.x, d.target.z - d.z) < 0.5));
+      if (hang) d.heading = steerYaw(d, d.heading, d.perch.side + Math.PI / 2, 5, 50, dt);
+      else if (!perched) {
+        // hanging in the air it holds its aim, then flicks round to a new one; on the move it looks where it goes
+        d.faceT -= dt;
+        if (sp > 0.9) d.face = Math.atan2(d.vx, d.vz);
+        else if (d.faceT < 0 && d.state === 'fly') { d.faceT = this.rng.range(0.35, 1.5); d.face = d.heading + this.rng.range(-1.3, 1.3); }
+        d.heading = steerYaw(d, d.heading, d.face, 13, 260, dt);
+      }
+      // the air moves it about a little as it hovers, each differently
+      const q = t + d.beat, hov = perched ? 0 : smooth(1 - sp) * (d.state === 'land' ? clamp(Math.hypot(d.target.x - d.x, d.target.z - d.z) * 2, 0, 1) : 1);
+      d.grp.position.set(d.x + hov * 0.018 * Math.sin(q * 2.3), d.y + hov * (0.016 * Math.sin(q * 3.7 * d.brisk) + 0.008 * Math.sin(q * 9.1)), d.z + hov * 0.018 * Math.sin(q * 1.9 + 2));
+      // nose down as it pulls away, up as it brakes; perched on a reed the darner hangs nearly vertical (eased into)
+      const pitchT = perched ? (hang ? -1.35 : -0.08) : clamp(d.ax * 0.028, -0.45, 0.5);
+      d.pitch = perched || d.state === 'land' ? d.pitch + clamp(pitchT - d.pitch, -3.5 * dt, 3.5 * dt) : follow(d.pitch, pitchT, 0.05, dt);
       // it banks into a turn, and rolls back level as it comes out
-      const turn = perched || !(dt > 0) ? 0 : clamp(angleDiff(d.vh, d.heading) / dt * -0.12, -0.7, 0.7);
-      d.vh = d.heading; d.roll += (turn - d.roll) * Math.min(1, dt * 9);
+      const turn = perched || !(dt > 0) ? 0 : clamp(wrapAngle(d.heading - d.vh) / dt * -0.12, -0.8, 0.8);
+      d.vh = d.heading; d.roll = follow(d.roll, turn, 0.07, dt);
       d.grp.rotation.set(d.pitch, d.heading, d.roll, 'YXZ');
       if (perched) {
         // wings at rest: the meadowhawk sweeps them forward and down, the darner holds them flat out
-        const tw = Math.sin(t * 0.9 + d.seed) > 0.97 ? Math.sin(t * 40) * 0.08 : 0;
-        d.fore = d.hind = (darner ? -0.02 : -0.22) + tw; d.sweep = darner ? 0 : 1;
+        // (not all at once: held flat as it lands, then let down in a notch or two)
+        const tw = Math.sin(t * 0.9 + d.seed) > 0.97 ? Math.sin(t * 40) * 0.08 : 0, n = darner ? 0 : smooth((d.sat - 0.5) / 0.15) * 0.5 + smooth((d.sat - 1.7) / 0.15) * 0.5;
+        d.fore = d.hind = lerp(-0.02, -0.22, n) + tw; d.sweep = n;
       } else {
         // a blur of wingbeats; fore and hind pairs out of phase
-        const ph = t * 2 * Math.PI * 27 + d.seed;
+        const ph = d.ph = (d.ph + dt * 2 * Math.PI * 27 * d.brisk) % (Math.PI * 2);
         d.fore = Math.sin(ph) * 0.6; d.hind = Math.sin(ph + Math.PI / 2) * 0.6; d.sweep = 0;
       }
     }

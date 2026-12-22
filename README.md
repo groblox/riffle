@@ -42,7 +42,7 @@ GitHub Actions runs on every pull request and on pushes to `main`: it runs the N
 To run the same checks locally (the smoke check takes two to three minutes and uses port 5240):
 
 ```bash
-npm test             # creek, waterfall, land, animal and plant logic in plain Node, about a second
+npm test             # creek, waterfall, land, animal and plant logic in plain Node, about ten seconds
 npx playwright-core install --only-shell chromium   # once
 npm run build
 npm run smoke        # PNGs go to smoke-artifacts/
@@ -179,7 +179,7 @@ src/
                 sky & lighting,
                 water, waterfall, lake, rocks (generator, layout, carry/stack/flip physics),
                 vegetation, camp, fossils
-  critters/     fish, bugs, birds, ground critters, life under stones
+  critters/     fish, bugs, birds, ground critters, life under stones; how they all move (motion, pose)
   fx/           particles, leaves
   audio/        WebAudio engine (synthesis, samples, music playlist)
   ui/           overlay UI, the field-guide folio, its data and ink-and-wash sketches

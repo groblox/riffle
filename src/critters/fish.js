@@ -6,6 +6,7 @@ import { flowAt, waterLevel, waterDepthAt, groundAt, isWater, streamCenter, stre
 import { rockTopAt } from '../world/rocks.js';
 import { U, commonGLSL, patchMaterial } from '../core/env.js';
 import { lerpAngle, lowTier, listPicks } from './kit.js';
+import { approach, follow, smooth, steerYaw, temper, wrapAngle } from './motion.js';
 import { splashFx } from '../fx/particles.js';
 
 // Trout (blunt head, deepest behind gill, slim wrist before a broad shallow-forked tail) or mountain whitefish
@@ -433,6 +434,9 @@ const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Eul
 const ROCK_CELL = 4;
 const rockCellKey = (cx, cz) => ((cx + 1024) << 12) | (cz + 1024);
 
+// how fast the tail beats (rad/s) to go v m/s through the water, for a fish len m long; work 0..1: pulling away
+export const tailBeat = (v, len, work = 0) => Math.min(40, 5 + 3.9 * Math.max(0, v) / len + 9 * Math.max(0, work));
+
 export class Fishes {
   constructor(scene, ctx, count = 24) {
     this.ctx = ctx;
@@ -465,6 +469,7 @@ export class Fishes {
       const f = {
         phase: rng.next() * 10, amp: 0.05, bend: 0, bank: 0, wait: 0, wake: 0, x, z, y: y0, home: { x, z }, heading: Math.PI, swim: 0, state: 'hold', timer: rng.range(1, 5),
         target: { x, z }, len: L, species: sp, vy: 0, pitch: 0, nextRise: rng.range(8, 40), nextJump: rng.range(100, 400), flee: 0,
+        ...temper(rng), yawV: 0, was: 'hold', since: 0, kick: 0, kickT: 0, snack: rng.range(3, 20), sx: 0, vUp: 0, low: 0,
         pick: { r: Math.max(0.35, L), label: SPECIES[sp].label, guide: SPECIES[sp].id, kind: 'fish', sys: this },
       };
       f.pick.obj = f;
@@ -646,7 +651,7 @@ export class Fishes {
     if (!this.rockClear(x, z, y, 0.55) || !this.fishClear(x, z, y, Math.PI, f.len)) return false;
     for (const g of this.list) if (g !== f && Math.hypot(g.x - x, g.z - z) < 1.2) return false;
     f.x = f.home.x = f.target.x = x; f.z = f.home.z = f.target.z = z; f.y = y;
-    f.heading = Math.PI; f.state = 'hold'; f.timer = 2 + Math.random() * 3; f.pitch = f.bend = f.bank = 0; f.spookT = 0; f.watch = null;
+    f.heading = Math.PI; f.state = 'hold'; f.timer = 2 + Math.random() * 3; f.pitch = f.bend = f.bank = f.yawV = f.vUp = f.sx = 0; f.spookT = 0; f.watch = null;
     return true;
   }
 
@@ -717,7 +722,10 @@ export class Fishes {
       const flowSp = Math.hypot(fl.x, fl.z);
       const wl = waterLevel(f.z);
       const depth = waterDepthAt(f.x, f.z);
-      let desired = f.heading, swimT = 0, amp = 0.05, freq = 9;
+      let desired = f.heading, swimT = 0, effort = 0;
+      if (f.state !== f.was) { f.was = f.state; f.since = 0; }
+      f.since += dt; f.low -= dt;
+      const y0 = f.y;
       f.timer -= dt;
       f.nextRise -= dt * this.riseRate; f.nextJump -= dt;
       if (f.state === 'hold' || f.state === 'cruise') {
@@ -728,10 +736,24 @@ export class Fishes {
           // something has caught its eye (a fly): it turns, comes up to it and hangs just off it, looking
           const w = f.watch, wx = w.x - f.x, wz = w.z - f.z, gap = Math.hypot(wx, wz) - w.off;
           desired = Math.atan2(wx, wz);
-          swimT = clamp(gap * 1.7, -0.25, w.dash ? 2.6 : 1.25); amp = 0.045 + Math.max(0, swimT) * 0.035; freq = 9 + Math.max(0, swimT) * 5;
+          swimT = clamp(gap * 1.7, -0.25, w.dash ? 2.6 : 1.25);
           f.timer = 2; f.nextRise = Math.max(f.nextRise, 6);
-        } else if (dist > 0.8) { desired = Math.atan2(dx, dz); swimT = 0.5 + flowSp * 0.3; amp = 0.07; freq = 11; }
-        else { desired = flowSp > 0.08 ? upstream : f.heading + Math.sin(f.timer) * 0.3; swimT = flowSp * 0.98; amp = 0.04 + flowSp * 0.03; }
+        } else {
+          // The way it wants to go over the ground, less the way the creek carries it: that is the water it has to swim
+          // through. So it noses into the current to hold its place, crabs across it at an angle to slip sideways, and
+          // to go down it simply eases off and drops back tail first.
+          const t = U.uTime.value + f.beat, far = dist > 0.8;
+          // on its way somewhere it kicks and glides, kicks and glides; at its lie it sways, never quite still, and now
+          // and then slides out to take something drifting by, and back
+          if ((f.kickT -= dt) < 0) { f.kick = f.kick ? 0 : 1; f.kickT = (f.kick ? rng.range(0.4, 0.9) : rng.range(0.4, 1.3)) / f.brisk; }
+          if ((f.snack -= dt) < 0) { f.sx = f.sx ? 0 : rng.range(0.22, 0.45) * (rng.chance(0.5) ? 1 : -1); f.snack = f.sx ? 0.5 : rng.range(6, 26); }
+          const kick = far ? 0.45 + 0.75 * f.kick : 1, sway = far ? 0 : 1, go = Math.min(0.62, dist * 0.7) * kick * f.brisk, ux = dist > 1e-3 ? dx / dist : 0, uz = dist > 1e-3 ? dz / dist : 0;
+          const side = sway * (0.055 * Math.sin(t * 0.61) + 0.03 * Math.sin(t * 1.37) + f.sx * 1.5), cx = flowSp > 0.05 ? -fl.z / flowSp : 1, cz = flowSp > 0.05 ? fl.x / flowSp : 0;
+          const wx = ux * go + cx * side - fl.x, wz = uz * go + cz * side - fl.z, need = Math.hypot(wx, wz);
+          desired = need > 0.12 ? Math.atan2(wx, wz) : flowSp > 0.08 ? upstream : f.heading + Math.sin(t * 0.8) * 0.25;
+          // (it can be going the wrong way round for that: then it turns first)
+          swimT = need * Math.max(0.15, Math.cos(wrapAngle(desired - f.heading)));
+        }
         if (f.timer < 0) {
           f.timer = rng.range(2, 8);
           for (let k = 0; k < 10; k++) {
@@ -752,12 +774,17 @@ export class Fishes {
         }
         if (f.nextRise < 0 && depth > 0.3) { f.state = 'rise'; f.nextRise = rng.range(15, 50); }
       } else if (f.state === 'flee') {
-        desired = f.fleeDir; swimT = 2.8; amp = 0.11; freq = 20;
-        if (f.timer < 0) { f.state = 'hold'; f.timer = 2; f.target.x = f.x; f.target.z = f.z; }
+        // Startled, it bends almost double and whips round (the first tenth of a second), then drives off with a few hard
+        // strokes, weaving, and glides to a stop
+        const q = f.since;
+        desired = f.fleeDir + 0.4 * Math.sin(q * 11 + f.beat) * Math.exp(-q * 1.6) * (q > 0.12 ? 1 : 0);
+        swimT = q < 0.09 ? 0.7 : (0.7 + 2.9 * Math.exp(-Math.max(0, q - 0.35) * 2.2)) * f.brisk; effort = q < 0.6 ? 1 : 0;
+        if (f.timer < 0) { f.state = 'hold'; f.timer = 2.5; f.target.x = f.x; f.target.z = f.z; f.low = 5; } // (and lies low a while)
       } else if (f.state === 'rise') {
-        swimT = flowSp; amp = 0.05;
+        // it tips up and lets the current lift it, with a stroke or two at the end
+        swimT = flowSp + 0.12; effort = f.y > wl - 0.2 ? 0.5 : 0;
         const ty = wl - 0.05;
-        f.y += (ty - f.y) * Math.min(1, dt * 3);
+        f.y += (ty - f.y) * Math.min(1, dt * 3.4 * smooth(f.since / 0.45));
         if (f.y > wl - 0.09) {
           water.disturb(f.x + Math.sin(f.heading) * f.len * 0.4, f.z + Math.cos(f.heading) * f.len * 0.4, 0.25, 0.025);
           audio && audio.play('sip', { x: f.x, y: wl, z: f.z, gain: 0.5 });
@@ -765,7 +792,7 @@ export class Fishes {
           f.state = 'hold'; f.timer = 1.5;
         }
       } else if (f.state === 'jumpPrep') {
-        swimT = 1.8; amp = 0.1; freq = 18;
+        swimT = 1.8; effort = 1;
         f.y += (wl - 0.25 - f.y) * Math.min(1, dt * 4);
         if (f.timer < 0) {
           f.state = 'jump'; f.vy = 3.4 + rng.range(0, 1.2); f.jumpSp = 1.4;
@@ -780,7 +807,7 @@ export class Fishes {
         f.y += f.vy * dt;
         f.x += Math.sin(f.heading) * f.jumpSp * dt; f.z += Math.cos(f.heading) * f.jumpSp * dt;
         f.pitch = Math.atan2(f.vy, f.jumpSp);
-        amp = 0.13; freq = 22;
+        effort = 1;
         if (f.vy < 0 && f.y < wl) {
           f.state = 'flee'; f.timer = 0.6; f.fleeDir = f.heading; f.pitch = 0;
           splashFx(parts, f.x, wl, f.z, 0.9);
@@ -829,11 +856,10 @@ export class Fishes {
           desired = lerpAngle(desired, avoidH, clamp(aLen * 0.75, 0, 1));
           if (f.state === 'flee') f.fleeDir = lerpAngle(f.fleeDir, avoidH, Math.min(1, dt * 3.5));
         }
-        const turnRate = f.state === 'flee' ? 6.0 : 2.6;
-        const dh = Math.atan2(Math.sin(desired - f.heading), Math.cos(desired - f.heading));
-        const maxTurn = Math.min(0.38, (f.state === 'flee' ? 7.0 : 3.6) * dt);
-        f.heading += clamp(dh * Math.min(1, dt * turnRate), -maxTurn, maxTurn);
-        f.swim += (swimT - f.swim) * Math.min(1, dt * 3);
+        const flee = f.state === 'flee', start = flee && f.since < 0.14;
+        f.heading = steerYaw(f, f.heading, desired, start ? 15 : flee ? 6.5 : f.watch ? 3.6 : 2.6, start ? 260 : flee ? 70 : 11, dt);
+        // hard to get going in a hurry, and slow to lose its way on the glide
+        f.swim = approach(f.swim, swimT, flee ? 16 : 1.8 + Math.max(0, swimT) * 1.2, flee ? 4 : 1.5, dt);
         const fx = Math.sin(f.heading), fz = Math.cos(f.heading);
         let nx = f.x + (fx * f.swim + fl.x + sepX) * dt;
         let nz = f.z + (fz * f.swim + fl.z + sepZ) * dt;
@@ -875,20 +901,25 @@ export class Fishes {
         const minY = Math.max(bedNow, rockBed) + 0.06;
         const maxY = wlNow - Math.max(0.11, f.len * 0.22);
         if (f.state !== 'rise' && f.state !== 'jumpPrep') {
-          const lie = f.watch ? f.watch.y : wlNow - clamp(depthNow * 0.55, 0.16, 1.1) + Math.sin(U.uTime.value * 0.7 + f.home.x) * 0.03;
+          const lie = f.watch ? f.watch.y : wlNow - clamp(depthNow * (f.low > 0 ? 0.75 : 0.55), 0.16, 1.1) + Math.sin((U.uTime.value + f.beat) * 0.7) * 0.03;
           const ty = clamp(lie, Math.min(minY, maxY), maxY);
-          if (f.watch) f.pitch += (clamp((ty - f.y) * 1.6, -0.4, 0.5) - f.pitch) * Math.min(1, dt * 5);
-          f.y += (ty - f.y) * Math.min(1, dt * 2.0);
+          f.vUp = follow(f.vUp, (ty - f.y) * 2.0, 0.18, dt);
+          f.y += f.vUp * dt;
           if (f.y < minY && minY <= maxY) f.y = minY;
           if (f.y > maxY) f.y = maxY;
         }
-        if (!f.watch) f.pitch *= Math.exp(-dt * 4);
+        else f.vUp = (f.y - y0) / Math.max(dt, 1e-3);
+        // nose up as it climbs through the water, down as it sinks away
+        f.pitch = follow(f.pitch, clamp(Math.atan2((f.y - y0) / Math.max(dt, 1e-3), Math.max(0.35, f.swim)), -0.45, 0.6), 0.12, dt);
       }
-      f.amp += (amp - f.amp) * Math.min(1, dt * 4);
-      f.phase = (f.phase + freq * dt) % (Math.PI * 200);
+      // The tail beats as often as the speed through the water asks (in body lengths a second), and as wide as it is
+      // working: hard to speed up, hardly at all on the glide
+      const U_L = Math.max(0, f.swim) / f.len, lag = clamp((swimT - f.swim) * 1.2, -1, 1), work = Math.max(effort, lag);
+      f.amp = follow(f.amp, clamp((0.028 + 0.011 * U_L) * (1 + 0.7 * lag) + 0.03 * Math.max(0, work), 0.018, 0.13), work > 0.5 ? 0.06 : 0.22, dt);
+      f.phase = (f.phase + tailBeat(f.swim, f.len, work) * dt) % (Math.PI * 200);
       // it bows into its turns and leans with them
       const turn = Math.atan2(Math.sin(f.heading - h0), Math.cos(f.heading - h0)) / Math.max(dt, 1e-3);
-      f.bend += (clamp(turn * 0.32, -0.9, 0.9) - f.bend) * Math.min(1, dt * 7);
+      f.bend = follow(f.bend, clamp(turn * 0.32, -1, 1), f.state === 'flee' ? 0.045 : 0.13, dt);
       f.bank += (clamp(-turn * 0.09, -0.35, 0.35) - f.bank) * Math.min(1, dt * 5);
       // a fish driving along just under the surface pushes a wake up over its back
       if (f.state === 'flee' && wl - f.y < 0.34 && (f.wake -= dt) < 0) {

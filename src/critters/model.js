@@ -185,14 +185,7 @@ export function eyes(x, y, z, r, iris = [0.015, 0.013, 0.012], ring = null, ring
   return out;
 }
 
-// Ease a heading toward a target by at most maxStep radians, along the shorter way round (no single-frame snaps).
-// Use as: h = turnToward(h, target, rate * dt), rate about 4 rad/s for ordinary turns, about 10 when fleeing.
 const TAU = Math.PI * 2;
-export function turnToward(cur, target, maxStep) {
-  let d = (target - cur) % TAU;
-  if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU;
-  return cur + (d > maxStep ? maxStep : d < -maxStep ? -maxStep : d);
-}
 // signed shortest difference target - cur, in -pi..pi
 export function angleDiff(cur, target) {
   let d = (target - cur) % TAU;
@@ -215,20 +208,4 @@ export function pivotPair(geo, pivot) {
 }
 // a leg (see limb) hinged at its first joint, the hip or shoulder, on both sides
 export function legPair(pts, radii, opts = {}) { return pivotPair(limb(pts, radii, opts), pts[0]); }
-
-// Swing leg pivots through a gait. Each pivot's userData.gait = { off, axis, k, side, lift, liftAxis }:
-//   off    phase offset of this leg (radians; the gait's footfall pattern)
-//   axis   'x' swings fore and aft under the body (a rodent, a deer); 'y' sweeps the foot fore and aft out at the
-//          side (a lizard's sprawl), signed by side so both sides step the same way
-//   k      amplitude for this leg (radians at amp = 1)
-//   lift, liftAxis  raise the foot while it swings forward (the half of the cycle the foot is off the ground)
-// phase: the gait's phase, advanced by the distance travelled (2 pi per stride) so the feet keep pace with the
-// ground instead of skating; amp: 0 at rest (the legs settle to their built pose) to 1 at full stride.
-export function swingLegs(pivots, phase, amp) {
-  for (const p of pivots) {
-    const g = p.userData.gait, ph = phase + g.off, s = g.axis === 'y' ? g.side || 1 : 1;
-    p.rotation[g.axis] = Math.cos(ph) * g.k * amp * s;
-    // cos(ph) falls while sin(ph) > 0: that half of the cycle the foot comes forward, in the air
-    if (g.lift) p.rotation[g.liftAxis || 'z'] = Math.max(0, Math.sin(ph)) * g.lift * amp * (g.side || 1);
-  }
-}
+// (motion.js strideLegs swings them through a gait)

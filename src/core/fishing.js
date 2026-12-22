@@ -494,6 +494,7 @@ export class Fishing {
       this.stir(fly.x, fly.z, 0.4, 0.04, 0.05);
       this.sound('plop', fly, { gain: 0.5 });
       this.spook(fly.x, fly.z, 3.2, 14);
+      a.interact.noticeAll(fly.x, fly.z, 5, 0.4);
       this.say('It slapped down, and the fish felt it', 2.2);
     } else {
       this.stir(fly.x, fly.z, 0.17, 0.012, 0.03);

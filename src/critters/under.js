@@ -3,10 +3,11 @@
 // away; in the creek a sculpin darts to the next stone, a stonefly nymph clings to the bed and
 // caddisfly larvae drag their pebble cases. Also leaves a damp, dark patch where the stone lay.
 import * as THREE from 'three';
-import { RNG, smoothstep } from '../noise.js';
+import { RNG, clamp, smoothstep } from '../noise.js';
 import { groundAt, isWater, normalAt, lateral, streamHalfW, bioAt } from '../world/shape.js';
 import { U } from '../core/env.js';
 import { build, critterMaterial, screenPx, farFade, listPicks } from './kit.js';
+import { approach, follow, steerYaw, wrapAngle } from './motion.js';
 
 const SPECIES = {
   beetle:     { label: 'Ground Beetle', guide: 'beetle', r: 0.25 },
@@ -180,6 +181,17 @@ function makeGeos() {
   return G;
 }
 
+// how each gets about: turning (rad/s), getting going and stopping (m/s2), and how it swings from side to side as it
+// goes (rad, and rad of swing per metre of ground at life size)
+const GAIT = {
+  beetle: { turn: 9, acc: 5, dec: 7, wag: 0, wave: 0 },
+  millipede: { turn: 1.6, acc: 0.1, dec: 0.15, wag: 0, wave: 0 },
+  salamander: { turn: 2.2, acc: 0.25, dec: 0.3, wag: 0.17, wave: 130 },
+  sculpin: { turn: 13, acc: 14, dec: 3.2, wag: 0.2, wave: 45 },
+  stonefly: { turn: 2, acc: 0.12, dec: 0.2, wag: 0.05, wave: 300 },
+  caddis: { turn: 0.7, acc: 0.03, dec: 0.05, wag: 0, wave: 0 },
+};
+
 export class UnderRock {
   constructor(scene, ctx) {
     this.scene = scene; this.ctx = ctx;
@@ -298,10 +310,10 @@ export class UnderRock {
     const a = rng.range(0, 6.28), d = rng.range(0, p.r * 0.35);
     const c = {
       kind: p.kind, x: p.x + Math.cos(a) * d, z: p.z + Math.sin(a) * d, heading: rng.range(0, 6.28),
-      state: 'go', t: 0, timer: 0, age: 0, scale: 0, grow: 1, speed: 0, turn: 0, darts: 0, wet: p.wet,
+      state: 'go', want: 0, yawV: 0, v: 0, way: 0, bend: 0, t: 0, timer: 0, age: 0, scale: 0, grow: 1, speed: 0, turn: 0, darts: 0, wet: p.wet,
       pick: { r: sp.r, label: sp.label, guide: sp.guide, kind: 'under' },
     };
-    c.pick.obj = c;
+    c.pick.obj = c; c.want = c.heading;
     const grp = new THREE.Group();
     if (p.kind === 'millipede') {
       // the head, and the body segments as one instanced mesh (two draws, not sixteen); c.segs[k] is each segment's
@@ -344,7 +356,7 @@ export class UnderRock {
       case 'beetle': c.state = 'go'; c.speed = rng.range(0.45, 0.7); c.timer = rng.range(0.4, 0.9); c.turn = rng.range(-3, 3); break;
       case 'millipede': c.state = 'go'; c.speed = 0.045; c.timer = rng.range(2, 5); c.turn = rng.range(-0.8, 0.8); break;
       case 'salamander': c.state = first ? 'pause' : 'go'; c.speed = 0.07; c.timer = first ? 1.2 : rng.range(1.2, 2.5); c.turn = rng.range(-0.6, 0.6); break;
-      case 'sculpin': c.state = 'go'; c.speed = rng.range(0.8, 1.3); c.timer = rng.range(0.18, 0.32); c.turn = 0; c.heading += rng.range(-1.2, 1.2); c.darts++; break;
+      case 'sculpin': c.state = 'go'; c.speed = rng.range(0.8, 1.3); c.timer = rng.range(0.18, 0.32); c.turn = 0; c.want = c.heading + rng.range(-1.2, 1.2); c.darts++; break;
       case 'stonefly': c.state = 'go'; c.speed = 0.035; c.timer = rng.range(1, 3); c.turn = rng.range(-1, 1); break;
       case 'caddis': c.state = 'go'; c.speed = 0.008; c.timer = rng.range(3, 6); c.turn = rng.range(-0.3, 0.3); break;
       default: break;
@@ -356,17 +368,17 @@ export class UnderRock {
   scare(x, z, r) {
     for (const c of this.list) {
       if (Math.hypot(c.x - x, c.z - z) > r || c.state === 'hide') continue;
-      if (c.kind === 'beetle' || c.kind === 'sculpin') { c.heading = Math.atan2(c.x - x, c.z - z); this.startMove(c); }
+      if (c.kind === 'beetle' || c.kind === 'sculpin') { this.startMove(c); c.want = Math.atan2(c.x - x, c.z - z); }
     }
   }
 
   poke(c) {
     const a = this.ctx.audio;
     if (c.kind === 'millipede') { c.state = 'curl'; c.timer = 4.5; c.curl = 0; a && a.play('tick', { x: c.x, y: c.y, z: c.z, gain: 0.25 }); return; }
-    if (c.kind === 'salamander') { c.state = 'pause'; c.timer = 1.6; c.heading += Math.PI * 0.6; return; }
+    if (c.kind === 'salamander') { c.state = 'pause'; c.timer = 1.6; c.want = c.heading + Math.PI * 0.6; return; }
     if (c.kind === 'caddis') { c.state = 'pause'; c.timer = 4; return; }
-    c.heading += Math.PI + this.rng.range(-0.6, 0.6);
     this.startMove(c);
+    c.want = c.heading + Math.PI + this.rng.range(-0.6, 0.6);
   }
 
   surfaceY(c) {
@@ -397,11 +409,9 @@ export class UnderRock {
       c.timer -= dt;
       if (c.age > c.life && c.state !== 'hide' && c.state !== 'curl') { c.state = 'hide'; c.timer = 0.7; }
       if (c.state === 'go') {
-        c.heading += c.turn * dt;
-        const nx = c.x + Math.sin(c.heading) * c.speed * dt, nz = c.z + Math.cos(c.heading) * c.speed * dt;
-        // land animals keep out of the water, water animals stay in it
-        if (isWater(nx, nz) === c.wet && normalAt(nx, nz, _n).y > 0.55) { c.x = nx; c.z = nz; }
-        else c.heading += Math.PI * (0.5 + this.rng.next());
+        c.want += c.turn * dt;
+        const g = GAIT[c.kind];
+        c.v = approach(c.v, c.speed, g.acc, g.acc, dt);
         if (c.timer < 0) {
           if (c.kind === 'beetle') this.startMove(c);
           else if (c.kind === 'sculpin') { c.state = 'pause'; c.timer = this.rng.range(0.8, 2.2); if (c.darts >= 4) c.age = c.life; }
@@ -415,6 +425,18 @@ export class UnderRock {
       } else if (c.state === 'hide') {
         if (c.timer < 0) { this.remove(c); this.list.splice(i, 1); continue; }
       }
+      // It comes round to the way it wants to go rather than snapping to it, gets going and coasts to a stop, and
+      // everything it wags or patters is timed by the ground it covers
+      const g = GAIT[c.kind], h0 = c.heading;
+      if (c.state !== 'go') c.v = approach(c.v, 0, g.acc, g.dec, dt);
+      if (c.state !== 'curl') c.heading = steerYaw(c, c.heading, c.want, g.turn, g.turn * 8, dt);
+      c.bend = follow(c.bend, clamp(wrapAngle(c.heading - h0) / Math.max(dt, 1e-3) * 0.05, -0.3, 0.3), 0.08, dt);
+      if (c.v > 1e-4) {
+        const nx = c.x + Math.sin(c.heading) * c.v * dt, nz = c.z + Math.cos(c.heading) * c.v * dt;
+        // land animals keep out of the water, water animals stay in it
+        if (isWater(nx, nz) === c.wet && normalAt(nx, nz, _n).y > 0.55) { c.x = nx; c.z = nz; c.way += c.v * dt / c.size; }
+        else { c.v = 0; if (Math.abs(wrapAngle(c.want - c.heading)) < 0.3) c.want = c.heading + Math.PI * (0.5 + this.rng.next()); }
+      }
       // appear / burrow away
       const target = c.state === 'hide' ? 0 : 1;
       c.scale += (target - c.scale) * Math.min(1, dt * (c.state === 'hide' ? 6 : 10));
@@ -422,8 +444,8 @@ export class UnderRock {
       if (c.kind === 'millipede') this.poseMillipede(c, dt);
       else {
         let yaw = c.heading;
-        if (c.kind === 'salamander' && c.state === 'go') yaw += Math.sin(t * 9) * 0.18;
-        if (c.kind === 'beetle' && c.state === 'go') c.mesh.position.y = Math.abs(Math.sin(t * 40)) * 0.0015;
+        if (g.wag) yaw += Math.sin(c.way * g.wave) * g.wag * Math.min(1, c.v / (c.speed * 0.5 + 1e-4)) + c.bend;
+        if (c.kind === 'beetle') c.mesh.position.y = Math.abs(Math.sin(c.way * 90)) * 0.0015;
         if (c.kind === 'sculpin' && c.state === 'pause') c.mesh.rotation.z = Math.sin(t * 3 + c.x) * 0.02;
         c.grp.position.set(c.x, c.y, c.z);
         c.grp.rotation.set(0, yaw, 0);

@@ -5,9 +5,11 @@ import { RNG, clamp, smoothstep, lerp } from '../noise.js';
 import { groundAt, waterLevel, isWater, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, VIEW } from '../world/shape.js';
 import { U } from '../core/env.js';
 import { build, critterMaterial, withDetail, LOD_DETAIL, bake, screenPx, lodLevel, farFade, lowTier, listPicks } from './kit.js';
-import { loft, limb, pair, eyes, mix3, sstep, band, turnToward, angleDiff, legPair, pivotPair, swingLegs } from './model.js';
+import { loft, limb, pair, eyes, mix3, sstep, band, angleDiff, legPair, pivotPair } from './model.js';
 import { splashFx, dustFx } from '../fx/particles.js';
+import { fadeMaterial, posedMaterial } from './pose.js';
 import { rockTopAt } from '../world/rocks.js';
+import { approach, follow, stopSpeed, steerYaw, leadHead, strideOf, gaitNow, foot, footNow, strideLegs, legGeom, kneeBend, legNow, temper, roomFor, smooth, wrapAngle } from './motion.js';
 
 const _n = new THREE.Vector3(); // scratch for normalAt (no per-frame allocation)
 
@@ -59,8 +61,8 @@ function rockTop(x, z) {
 }
 // clear of rocks: no rock top above the ground here or within reach (body length) around
 function clearOfRocks(x, z, g, reach = 0.2) {
-  for (const [dx, dz] of [[0, 0], [reach, 0], [-reach, 0], [0, reach], [0, -reach]]) if (rockTop(x + dx, z + dz) > g + 0.03) return false;
-  return true;
+  const y = g + 0.03;
+  return rockTop(x, z) <= y && rockTop(x + reach, z) <= y && rockTop(x - reach, z) <= y && rockTop(x, z + reach) <= y && rockTop(x, z - reach) <= y;
 }
 
 // ---------------- solids the critters steer round: boulders and tree trunks (TR-121) ----------------
@@ -117,14 +119,14 @@ function mayMove(ok, pen, x0, z0, h0, x1, z1, h1) {
   if (ok(x0, z0, h0)) return false;
   return pen(x1, z1, h1) <= Math.max(0, pen(x0, z0, h0));
 }
-// The heading to take toward `want`: want itself when ok(want), else the nearest heading that is, trying first the
-// side that worked last (so a critter skirting a boulder doesn't dither), or null when boxed in.
-function steer(o, want, ok) {
-  if (ok(want)) return want;
+// The heading for o to take toward `want`: want itself when sys.pathOK(o, want, look), else the nearest heading that is,
+// trying first the side that worked last (so a critter skirting a boulder doesn't dither), or null when boxed in.
+function steer(sys, o, want, look) {
+  if (sys.pathOK(o, want, look)) return want;
   const s0 = o.side || 1;
-  for (let k = 1; k <= 7; k++) for (const s of [s0, -s0]) {
-    const h = want + s * k * 0.4;
-    if (ok(h)) { o.side = s; return h; }
+  for (let k = 1; k <= 7; k++) for (let i = 0; i < 2; i++) {
+    const s = i ? -s0 : s0, h = want + s * k * 0.4;
+    if (sys.pathOK(o, h, look)) { o.side = s; return h; }
   }
   return null;
 }
@@ -136,14 +138,6 @@ function steer(o, want, ok) {
 // o.lv: 'new' (built, not yet updated) | 'out' | 'wait' (about to go) | 'home' (on its way; the system moves it) | 'hide' (fading out) | 'away' |
 // 'wake' (about to come back) | 'back' (fading in). The fade is a dither (no sorting, no transparency), per animal.
 const FADE_S = 1.5;
-const FADE_GLSL = {
-  common: '$\nuniform float uFade;',
-  clipping_planes_fragment: '$\n  if (uFade < 0.999 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= uFade) discard;',
-};
-function fadeMaterial(opts) {
-  const uniforms = { uFade: { value: 1 }, ...(opts.uniforms || {}) };
-  return { mat: critterMaterial({ ...opts, uniforms, fragment: FADE_GLSL }), uFade: uniforms.uFade };
-}
 function gate(o, out, rng, dt) {
   o.gateT -= dt;
   switch (o.lv) {
@@ -177,17 +171,17 @@ const gated = (o) => Object.assign(o, { lv: 'new', gateT: 0, fade: 1, shadow: tr
 // The geometries are swapped on the same meshes, so the joints keep animating whatever is drawn.
 const levels = (make) => LOD_DETAIL.map((d) => withDetail(d, make));
 // o.parts: { whole (the merged mesh), split: [[mesh, (set) => its geometry in that set, stays apart while still]] }
-function applyLod(o, sets, still, size) {
+function applyLod(o, sets, still, size, whole = 'whole') {
   const px = screenPx(o.x, o.grp.position.y, o.z, size);
   const L = lodLevel(o, px), mode = L === 2 ? 2 : still ? 1 : 0;
   o.distK = farFade(px);
   // (on Low, no shadow from the far level: it would be smaller than a texel of the shadow map)
   o.parts.whole.castShadow = o.shadow && !(L === 2 && lowTier());
-  if (mode === o.lodMode && L === o.lodL) return;
-  o.lodMode = mode; o.lodL = L;
+  if (mode === o.lodMode && L === o.lodL && whole === o.lodPose) return;
+  o.lodMode = mode; o.lodL = L; o.lodPose = whole;
   const s = sets[L], P = o.parts;
   P.whole.visible = mode > 0;
-  if (mode > 0) P.whole.geometry = s.whole;
+  if (mode > 0) P.whole.geometry = s[whole] || s.whole;
   for (const [m, geo, apart] of P.split) {
     m.visible = mode === 0 || (mode === 1 && apart);
     if (m.visible) m.geometry = geo(s);
@@ -256,8 +250,11 @@ const chipC = (q) => {
   return mix3(c, [0.45, 0.39, 0.3], sstep(2.0, 2.5, A)); // buff-grey belly
 };
 // scale: the models are a little over life size; these bring them to about 1.5-2.5x (TR-030), big enough to spot
-// len: body length (m, as scaled) for the rock and trunk probes; stride: metres a full gait cycle covers
-const CHIPMUNK = { seed: 707, label: 'Least Chipmunk', guide: 'chipmunk', scale: 1.4, hop: 0.04, sitK: 0.9, len: 0.26, stride: 0.4,
+// len: body length (m, as scaled) for the rock and trunk probes; sprint, burst, hold: how fast it scurries (m/s), how far
+// at a go (m) and how long it stops between (s); gait: see motion.js strideOf; neck: see posedMaterial
+const CHIPMUNK = { seed: 707, label: 'Least Chipmunk', guide: 'chipmunk', scale: 1.4, hop: 0.035, sitK: 0.9, len: 0.26, sprint: 2.7, burst: [0.5, 1.5], hold: [0.12, 0.7],
+  gait: { base: 0.13, gain: 0.085, reach: 0.062, duty: 0.38 }, tailUp: 0.25,
+  neck: { uNeck: [0.024, 0.044, 0.03, 0.045], uNeck2: [0.055, 0.034, 0.06, 60], uTrunk: [-0.012, 0.06, 0, 0] },
   where: ({ b, u }, rng) => u > 2.2 && b.canyon < 0.6 && rng.chance(0.3 + b.forest * 0.7),
   tailAt: [0, 0.05, -0.064],
   make() {
@@ -278,7 +275,9 @@ const CHIPMUNK = { seed: 707, label: 'Least Chipmunk', guide: 'chipmunk', scale:
     return { body, tail, legs };
   } };
 // bigger, with a coppery head and shoulders and its stripes on the flanks only
-export const GROUND_SQUIRREL = { seed: 727, label: 'Golden-mantled Ground Squirrel', guide: 'groundsquirrel', scale: 1.85, hop: 0.035, sitK: 0.9, len: 0.34, stride: 0.5,
+export const GROUND_SQUIRREL = { seed: 727, label: 'Golden-mantled Ground Squirrel', guide: 'groundsquirrel', scale: 1.85, hop: 0.035, sitK: 0.9, len: 0.34, sprint: 2.4, burst: [0.7, 2], hold: [0.2, 1.0],
+  gait: { base: 0.17, gain: 0.095, reach: 0.082, duty: 0.38 }, tailUp: -0.45,
+  neck: { uNeck: [0.026, 0.046, 0.03, 0.045], uNeck2: [0.057, 0.036, 0.06, 60], uTrunk: [-0.012, 0.062, 0, 0] },
   where: ({ b, u }, rng) => u > 2.6 && b.canyon < 0.8 && b.arid < 0.5 && rng.chance(0.4 + b.forest * 0.4),
   tailAt: [0, 0.05, -0.068],
   make() {
@@ -306,7 +305,9 @@ export const GROUND_SQUIRREL = { seed: 727, label: 'Golden-mantled Ground Squirr
   } };
 // long ears, big dark eyes, a white powder-puff tail and long hind feet
 // freeze: holds stock-still when watched, then bolts with the white tail up (TR-130)
-export const COTTONTAIL = { seed: 747, label: 'Desert Cottontail', guide: 'cottontail', scale: 2.4, hop: 0.07, sitK: 0.2, len: 0.42, stride: 0.75, freeze: true,
+export const COTTONTAIL = { seed: 747, label: 'Desert Cottontail', guide: 'cottontail', scale: 2.4, hop: 0.075, sitK: 0.2, len: 0.42, freeze: true, sprint: 2.2, burst: [0.35, 1.2], hold: [0.3, 1.6], hops: true, dusk: true,
+  gait: { base: 0.27, gain: 0.13, reach: 0.105, duty: 0.32 }, tailUp: 0,
+  neck: { uNeck: [0.03, 0.055, 0.045, 0.062], uNeck2: [0.076, 0.044, 0.08, 60], uTrunk: [-0.01, 0.07, 0, 0] },
   where: ({ b, u }) => u > 2.6 && (b.arid > 0.3 || b.canyon > 0.4),
   tailAt: [0, 0.066, -0.074],
   make() {
@@ -339,6 +340,9 @@ export const COTTONTAIL = { seed: 747, label: 'Desert Cottontail', guide: 'cotto
     return { body, tail, legs };
   } };
 
+const threatNow = { r: 0, x: 0, z: 0 };
+const FORE = 0.5;    // when in the stride the forefeet touch down (the hind feet at 0)
+const PAWS = -0.25; // the forelegs of one sitting up, tucked in
 export class Chipmunks {
   constructor(scene, ctx, count = 7, spec = CHIPMUNK) {
     this.ctx = ctx; this.list = []; this.spec = spec;
@@ -355,25 +359,30 @@ export class Chipmunks {
       const root = new THREE.Group();
       root.add(new THREE.Mesh(st.body));
       if (i === 2) { const tl = new THREE.Mesh(st.tail); tl.position.set(...spec.tailAt); tl.rotation.x = -0.4; root.add(tl); }
-      for (const l of st.legs) { const g = new THREE.Group(); g.position.set(...l.pivot); g.add(new THREE.Mesh(l.geo)); root.add(g); }
+      const joints = st.legs.map((l) => { const g = new THREE.Group(); g.position.set(...l.pivot); g.add(new THREE.Mesh(l.geo)); root.add(g); return g; });
       st.whole = bake(root);
+      // and sat up on its haunches: the hind feet still flat on the ground under the tipped-up body, the paws held in
+      st.legs.forEach((l, k) => { joints[k].rotation.x = l.front ? PAWS : spec.sitK; });
+      st.sat = bake(root);
     });
     const { body: geo, tail: tailGeo, legs: legGeos } = sets[0];
     for (let i = 0; i < count; i++) {
       const s = findSpot(rng, (p) => spec.where(p, rng) && clearOfRocks(p.x, p.z, p.g, this.half + 0.03) && !trunkAt(p.x, p.z, this.half + 0.1));
       // its own material, so it can fade on its own (TR-136); all share one shader program
-      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'fur', rough: 0.85 });
+      const { mat, limb, uFade, head, bend } = posedMaterial({ coat: 'fur', rough: 0.85 }, spec.neck);
       const grp = new THREE.Group();
       const body = new THREE.Mesh(geo, mat);
-      const tail = new THREE.Mesh(tailGeo, mat); tail.position.set(...spec.tailAt);
+      const tail = new THREE.Mesh(tailGeo, limb); tail.position.set(...spec.tailAt);
       const bodyPivot = new THREE.Group(); bodyPivot.add(body, tail);
-      // the legs on their own pivots in the body's frame (so they still sit up with it): fronts and hinds a beat
-      // apart (a bound), left a touch behind right
+      // the legs on their own pivots in the body's frame (so they still sit up with it): a half-bound, the hind feet
+      // pushing off together, the fronts reaching out to land one after the other
       const split = [[body, (st) => st.body, false], [tail, (st) => st.tail, true]];
+      const hip = new THREE.Vector3();
       const legs = legGeos.map((l, k) => {
         const g = new THREE.Group(); g.position.set(...l.pivot);
-        const m = new THREE.Mesh(l.geo, mat); m.userData.noShadow = true; g.add(m);
-        g.userData.gait = { off: (l.front ? 0.8 : 0) + (l.side < 0 ? 0.25 : 0), axis: 'x', k: l.front ? 0.55 : 0.7 };
+        const m = new THREE.Mesh(l.geo, limb); m.userData.noShadow = true; g.add(m);
+        g.userData.gait = { off: l.front ? (l.side < 0 ? 0.42 : 0.5) : (l.side < 0 ? 0.02 : -0.02), axis: 'x', len: l.pivot[1], front: l.front, y: l.pivot[1], arch: Math.cos(clamp((l.pivot[2] - spec.neck.uTrunk[0]) / spec.neck.uTrunk[1], -1, 1) * Math.PI / 2) };
+        if (!l.front) hip.set(0, l.pivot[1], l.pivot[2]);
         bodyPivot.add(g);
         split.push([m, (st) => st.legs[k].geo, false]);
         return g;
@@ -385,8 +394,9 @@ export class Chipmunks {
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
       const heading = rng.range(0, 6.28);
-      const c = gated({ grp, body: bodyPivot, tail, legs, parts: { whole, split }, uFade, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading, headT: heading, sit: 0, hop: 0, tx: s.x, tz: s.z, tp: 0, tr: 0,
-        speed: 0, gait: 0, legAmp: 0, stuck: 0, avoidT: 0, cool: 0, flash: 0,
+      const c = gated({ grp, body: bodyPivot, tail, legs, hip, head, bend, parts: { whole, split }, uFade, x: s.x, z: s.z, home: { ...s }, state: 'idle', timer: rng.range(1, 4), heading, headT: heading, sit: 0, tx: s.x, tz: s.z, tp: 0, tr: 0,
+        speed: 0, yawV: 0, cyc: rng.range(0, 1), legAmp: 0, stuck: 0, avoidT: 0, avoidH: 0, cool: 0, flash: 0,
+        ...temper(rng), act: 'forage', actT: rng.range(0.5, 3), lookT: heading, lookIn: 0, hy: 0, hp: 0, hr: 0, arch: 0, leg: 1, hold: 0, top: 0, flee: false, zig: 1, zigT: 0, alert: 0, nib: 0, nibT: 0, tailX: -0.4, tailV: 0, flickT: rng.range(1, 6),
         pick: { r: Math.max(0.3, 0.35 * spec.scale / 1.6), label: spec.label, guide: spec.guide, kind: 'chipmunk', sys: this } });
       c.pick.obj = c;
       this.list.push(c);
@@ -439,8 +449,40 @@ export class Chipmunks {
   bolt(c, x, z) {
     const a = Math.atan2(c.x - x, c.z - z);
     if (!this.pickTarget(c, c.x, c.z, a, 0.7, 4, 6)) { c.tx = c.x + Math.sin(a) * 5; c.tz = c.z + Math.cos(a) * 5; }
-    c.state = 'run'; c.speed = this.spec.freeze ? 5 : 4.5; c.timer = 3; c.stuck = 0; c.avoidT = 0;
+    c.state = 'run'; c.flee = true; c.top = (this.spec.freeze ? 5 : 4.3) * c.brisk; c.timer = 3.5; c.stuck = 0; c.avoidT = 0;
+    c.hold = this.rng.range(0, 0.09); c.leg = 9; c.zigT = this.rng.range(0.15, 0.4); // (the least start before it goes)
     if (this.spec.freeze) { c.flash = 1; c.cool = 6; }
+  }
+  // set off for (c.tx, c.tz): in short dashes with a stop between, or nosing along at a shuffle
+  go(c, top, timer) {
+    c.state = 'run'; c.flee = false; c.top = top * c.brisk; c.timer = timer; c.stuck = 0; c.avoidT = 0; c.hold = 0;
+    c.leg = this.rng.range(this.spec.burst[0], this.spec.burst[1]);
+  }
+  settle(c) {
+    c.state = 'idle'; c.flee = false; c.timer = this.rng.range(2.5, 8) / c.brisk; c.headT = c.heading; c.stuck = 0; c.yawV = 0;
+    this.pickAct(c);
+  }
+  // what it does with itself while it stays put: mostly noses about for food, with a sit up, a look round or a wash
+  pickAct(c) {
+    const r = this.rng.next(), wary = c.alert > 0;
+    c.act = wary ? 'sit' : r < 0.5 ? 'forage' : r < 0.72 ? 'sit' : r < 0.9 || this.spec.hops ? 'look' : 'groom';
+    c.actT = this.rng.range(1.2, 4) * (c.act === 'forage' ? 1.4 : 1) / c.brisk;
+  }
+  // something nearby (a splash, a boat going by, a line slapping down): it stops and looks, up on its haunches; only
+  // right beside it does it run. k 0..1: how startling
+  notice(x, z, r, k = 0.5) {
+    for (const c of this.list) {
+      if (c.lv !== 'out' || c.flee || c.state === 'freeze') continue;
+      const d = Math.hypot(c.x - x, c.z - z) * c.bold;
+      if (d > r) continue;
+      if (d < r * 0.35 * k) { this.bolt(c, x, z); continue; }
+      c.alert = this.rng.range(1.2, 3); c.lookT = Math.atan2(x - c.x, z - c.z); c.lookIn = c.alert;
+      if (c.state === 'idle') { c.act = 'sit'; c.actT = c.alert; c.timer = Math.max(c.timer, c.alert); } else if (c.state === 'run') c.hold = Math.max(c.hold, c.alert * 0.6);
+    }
+  }
+  // a whistle: up on its haunches to listen
+  listen(x, z, r) {
+    for (const c of this.list) if (c.lv === 'out' && Math.hypot(c.x - x, c.z - z) < r) { this.settle(c); c.act = 'sit'; c.actT = c.timer = 3; c.alert = 3; c.lookT = Math.atan2(x - c.x, z - c.z); c.lookIn = 2.5; }
   }
   // what is watching a cottontail: the cursor on the ground, or the camera's eye; r is how near, as a fraction of
   // the distance it freezes at (1) -- bolting at about half that
@@ -448,7 +490,8 @@ export class Chipmunks {
     let r = Infinity, x = 0, z = 0;
     if (cursor && cursor.active) { const d = Math.hypot(cursor.x - c.x, cursor.z - c.z) / 3.5; if (d < r) { r = d; x = cursor.x; z = cursor.z; } }
     if (cam) { const d = Math.hypot(cam.x - c.x, cam.y - groundAt(c.x, c.z), cam.z - c.z) / 7; if (d < r) { r = d; x = cam.x; z = cam.z; } }
-    return { r, x, z };
+    threatNow.r = r; threatNow.x = x; threatNow.z = z;
+    return threatNow;
   }
   update(dt, cursor, camPos) {
     const rng = this.rng, t = U.uTime.value, spec = this.spec;
@@ -466,90 +509,148 @@ export class Chipmunks {
         grassQ.push([c.home.x, c.home.z, 0.7 * spec.scale, 0.85]);
       }
     }
-    const out = U.uNight.value < 0.55 && U.uSeason.value < 1.7;
+    // the cottontails keep the hours either side of dark; the others the day. A real downpour sends them all to cover
+    const night = U.uNight.value, out = night < (spec.dusk ? 0.8 : 0.55) && U.uSeason.value < 1.7 && U.uRain.value < 0.65;
+    // (midday finds a cottontail sitting tight; the low light has it out and about)
+    const busy = spec.dusk ? 0.5 + 1.1 * smoothstep(0.02, 0.3, night) : 1;
     for (const c of this.list) {
       const lv = gate(c, out, rng, dt);
       showFade(c);
       if (lv === 'away' || lv === 'wake') continue;
       const active = lv === 'out' || lv === 'wait';
-      c.timer -= dt; c.avoidT -= dt; c.cool -= dt;
+      c.timer -= dt * (c.state === 'idle' ? busy : 1); c.avoidT -= dt; c.cool -= dt; c.alert -= dt; c.lookIn -= dt;
       if (lv === 'home' && c.state !== 'home') {
         const s = c.shelter || c.home;
-        c.state = 'home'; c.tx = s.x; c.tz = s.z; c.speed = 1.6; c.timer = 9; c.stuck = 0; c.avoidT = 0;
-      } else if ((lv === 'hide' || lv === 'back') && c.state !== 'idle') { c.state = 'idle'; c.timer = rng.range(2, 5); }
+        this.go(c, 1.7, 9); c.state = 'home'; c.tx = s.x; c.tz = s.z;
+      } else if ((lv === 'hide' || lv === 'back') && c.state !== 'idle') this.settle(c);
       if (active) {
-        if (cursor && cursor.active && Math.hypot(cursor.x - c.x, cursor.z - c.z) < 1.4 && c.state !== 'run') this.scare(cursor.x, cursor.z, 2);
+        if (cursor && cursor.active && Math.hypot(cursor.x - c.x, cursor.z - c.z) < 1.4 && !c.flee) this.scare(cursor.x, cursor.z, 2);
         // the cottontail's freeze: stock-still while it is watched, then a bolt if the watcher keeps coming, or back to
         // its business if not (and it won't freeze again for a few seconds)
         if (spec.freeze) {
           const th = this.threat(c, cursor, cam);
           if (c.state === 'freeze') {
             if (th.r < 0.55 || (c.timer < 0 && th.r < c.freezeR - 0.12)) this.bolt(c, th.x, th.z);
-            else if (c.timer < 0) { c.state = 'idle'; c.timer = rng.range(1.5, 4); c.cool = rng.range(6, 10); }
-          } else if (th.r < 1 && c.flash <= 0 && c.cool <= 0) { c.state = 'freeze'; c.timer = rng.range(1.0, 2.2); c.freezeR = th.r; c.headT = c.heading; }
+            else if (c.timer < 0) { this.settle(c); c.cool = rng.range(6, 10); }
+          } else if (th.r < 1 && c.flash <= 0 && c.cool <= 0) { c.state = 'freeze'; c.flee = false; c.timer = rng.range(1.0, 2.2); c.freezeR = th.r; c.headT = c.lookT = c.heading; }
         }
       }
-      let moved = 0;
+      let moved = 0, sitT = 0, headP = 0, headR = 0, archT = 0, tailT = -0.45, wash = 0;
+      const h0 = c.heading;
       if (c.state === 'idle') {
-        c.sit += ((lv === 'out' && Math.sin(t * 0.5 + c.home.x) > 0.2 ? 1 : 0) - c.sit) * Math.min(1, dt * 4);
-        // a look about now and then: a new heading, turned to over a quarter second or so
-        if (rng.next() < dt * 0.8) c.headT = c.heading + rng.range(-1, 1);
-        this.turn(c, 4 * dt);
-        c.tail.rotation.x = -0.6 + Math.sin(t * 9) * 0.25 * (rng.next() < 0.5 ? 1 : 0.2);
+        c.speed = approach(c.speed, 0, 14, 20, dt);
+        c.actT -= dt;
+        if (c.actT < 0) this.pickAct(c);
+        sitT = c.act === 'sit' || c.act === 'groom' ? 1 : 0;
+        // the eyes go first: the head comes round, and the feet only follow if that is not far enough
+        if (c.lookIn < 0) { c.lookIn = rng.range(0.5, 2.4) / c.brisk; c.lookT = c.heading + rng.range(-1.2, 1.2) * (c.act === 'forage' ? 0.5 : 1); }
+        if (Math.abs(wrapAngle(c.lookT - c.heading)) > 0.85) c.headT = c.lookT;
+        this.turn(c, 5 * c.brisk, 40, dt);
+        if (c.act === 'forage') {
+          // nose down, working at something in quick little bouts
+          c.nibT -= dt;
+          if (c.nibT < 0) { c.nib = c.nib ? 0 : 1; c.nibT = c.nib ? rng.range(0.4, 1.3) : rng.range(0.25, 0.9); }
+          headP = -0.5 + (c.nib ? 0.07 * Math.sin((t + c.beat) * 21 * c.brisk) : 0.16); archT = 0.0025;
+        } else if (c.act === 'groom') {
+          wash = 1; headP = -0.35 + 0.12 * Math.sin((t + c.beat) * 9); headR = 0.25 * Math.sin((t + c.beat) * 2.3);
+        } else headP = c.alert > 0 ? 0.12 : 0.04;
         if (c.timer < 0 && active) {
-          if (this.pickTarget(c, c.home.x, c.home.z, rng.range(0, 6.28), Math.PI, 1.5, 4.5)) { c.state = 'run'; c.speed = 2.8; c.timer = 3; c.stuck = 0; }
+          // off again: a trip of dashes to somewhere else about its patch, or just a shuffle to the next mouthful
+          if (rng.chance(0.4)) { if (this.pickTarget(c, c.x, c.z, c.heading, 1.4, 0.2, 0.6)) this.go(c, 0.55, 2.5); else c.timer = 1; }
+          else if (this.pickTarget(c, c.home.x, c.home.z, rng.range(0, 6.28), Math.PI, 1.5, 4.5)) this.go(c, spec.sprint, 7);
           else c.timer = rng.range(1, 3);
         }
       } else if (c.state === 'freeze') {
         // crouched low, ears and tail still; not even turning its head
-        c.sit += (0 - c.sit) * Math.min(1, dt * 10);
-        c.tail.rotation.x += (-0.25 - c.tail.rotation.x) * Math.min(1, dt * 10);
+        c.speed = 0; c.yawV = 0; tailT = -0.25;
       } else {
-        c.sit += (0 - c.sit) * Math.min(1, dt * 10);
-        const dx = c.tx - c.x, dz = c.tz - c.z, d = Math.hypot(dx, dz), want = Math.atan2(dx, dz);
+        const dx = c.tx - c.x, dz = c.tz - c.z, d = Math.hypot(dx, dz);
+        let want = Math.atan2(dx, dz);
+        // jinking from side to side with something after it
+        if (c.flee && d > 1.5) { if ((c.zigT -= dt) < 0) { c.zig = -c.zig; c.zigT = rng.range(0.22, 0.5); } want += c.zig * 0.45; }
         // round any boulder or trunk in the way: hold a clear line a moment once one is found
         if (c.avoidT <= 0) {
-          const h = steer(c, want, (hh) => this.pathOK(c, hh, Math.min(d, 0.6)));
+          const h = steer(this, c, want, Math.min(d, 0.6));
           if (h === null) c.stuck += dt;
           else { c.headT = h; if (h !== want) { c.avoidH = h; c.avoidT = 0.3; } }
         } else c.headT = c.avoidH;
-        // turn at a capped rate (quicker when bolting), and hold back until roughly facing the way to go
-        this.turn(c, (c.speed > 3.5 ? 10 : 5) * dt);
-        const face = Math.max(0, Math.cos(angleDiff(c.heading, c.headT)));
-        const step = Math.min(d, c.speed * dt * (0.1 + 0.9 * face));
-        const nx = c.x + Math.sin(c.heading) * step, nz = c.z + Math.cos(c.heading) * step;
-        if (mayMove(this.ok, this.pen, c.x, c.z, c.heading, nx, nz, c.heading)) { c.x = nx; c.z = nz; moved = step; c.stuck = Math.max(0, c.stuck - dt); }
-        else { c.stuck += dt; c.avoidT = 0; }
-        if (c.flash > 0) c.tail.rotation.x = 1.15 + Math.sin(c.gait) * 0.15; // the white powder-puff up and showing
-        else c.tail.rotation.x = -0.2 + Math.sin(c.gait) * 0.2;
-        const there = d < 0.15 || (c.state === 'home' && d < 0.35);
+        c.lookT = c.headT;
+        // stopped between dashes: head up, looking about
+        let top = 0;
+        if (c.hold > 0) {
+          c.hold -= dt; headP = 0.1;
+          if (!c.flee) c.lookT = c.heading + 0.7 * Math.sin((t + c.beat) * 1.7);
+          if (c.hold <= 0) c.leg = c.flee ? 9 : rng.range(spec.burst[0], spec.burst[1]);
+        } else {
+          // get going hard, and ease up in time to stop where the dash (or the trip) ends; never faster than it can turn
+          const face = Math.max(0, Math.cos(angleDiff(c.heading, c.headT)));
+          top = stopSpeed(Math.min(d, c.leg) + 0.02, 11, c.top) * (0.06 + 0.94 * face * face);
+          if (c.leg < 0.03 && !c.flee) c.hold = rng.range(spec.hold[0], spec.hold[1]) / c.brisk;
+        }
+        this.turn(c, c.flee ? 10 : 6, c.flee ? 110 : 60, dt);
+        c.speed = approach(c.speed, top, c.flee ? 20 : 12, 26, dt);
+        // a hop at a time, a rabbit surges as it pushes off and gathers as it lands (flat out, it hardly shows)
+        const surge = spec.hops ? 1 + (0.5 - 0.35 * Math.min(1, c.speed / 4)) * Math.cos((c.cyc - 0.3) * Math.PI * 2) : 1;
+        const step = Math.min(d, c.speed * surge * dt), nx = c.x + Math.sin(c.heading) * step, nz = c.z + Math.cos(c.heading) * step;
+        if (step > 0) {
+          if (mayMove(this.ok, this.pen, c.x, c.z, c.heading, nx, nz, c.heading)) { c.x = nx; c.z = nz; moved = step; c.leg -= step; c.stuck = Math.max(0, c.stuck - dt); }
+          else { c.stuck += dt; c.avoidT = 0; c.speed *= 0.5; }
+        }
+        tailT = c.flash > 0 ? 1.15 : spec.tailUp; // (the white powder-puff up and showing; a chipmunk's held straight up)
+        const there = d < 0.1 || (c.state === 'home' && d < 0.35);
         if (there || c.timer < 0 || c.stuck > 0.8) {
           if (c.state === 'home') c.lv = 'hide';
-          c.state = 'idle'; c.timer = rng.range(1.5, 5); c.headT = c.heading; c.stuck = 0;
+          this.settle(c);
         }
       }
-      if (c.state !== 'run') c.flash = Math.max(0, c.flash - dt);
+      if (!c.flee) c.flash = Math.max(0, c.flash - dt);
       c.tail.scale.setScalar(1 + 0.15 * Math.min(1, c.flash * 2));
-      // the legs: the gait's phase runs with the ground covered, its stride with the speed, so the feet swing in step
-      // with the body instead of skating, and settle to rest when it stops
-      const v = moved / Math.max(dt, 1e-4);
-      c.gait += (moved / spec.stride) * Math.PI * 2;
-      c.legAmp += (Math.min(1, v / 2.2) - c.legAmp) * Math.min(1, dt * 12);
-      swingLegs(c.legs, c.gait, c.legAmp);
+      // the legs: the gait's phase runs with the ground covered (and the feet shuffle round when it turns on the
+      // spot), each foot going back under it just as fast as it goes forward while it is down
+      const v = moved / Math.max(dt, 1e-4), G = strideOf(spec.gait, v, gaitNow), round = Math.abs(wrapAngle(c.heading - h0)) * spec.len * 0.35;
+      c.cyc += (moved + round) / G.stride; if (c.cyc > 1e4) c.cyc -= 1e4;
+      c.legAmp = follow(c.legAmp, Math.min(1, (v + round / Math.max(dt, 1e-4)) / 0.2), 0.045, dt);
+      strideLegs(c.legs, c.cyc, G.sweep / spec.scale, G.duty, c.legAmp);
+      // the bound: off the hind feet nose up, over, and down on the fronts, the back rounding as the hind feet come
+      // through and stretching as they push
+      // (in the air from when the hind feet leave to when the fronts touch, as high as that time allows)
+      const p = c.cyc * Math.PI * 2, go = c.legAmp * smoothstep(0.1, 1.6, v), q = c.cyc % 1, off = G.duty * 0.95, on = FORE - 0.02;
+      const s1 = (q - off) / (on - off), s2 = (q - FORE - G.duty) / (1 - FORE - G.duty), T = (on - off) * G.stride / Math.max(v, 0.2);
+      const hopY = c.legAmp * smoothstep(0.05, 0.3, v) * Math.min(spec.hop, Math.max(1.5 * T * T, spec.hop * 0.4 * go)) * (s1 > 0 && s1 < 1 ? Math.sin(Math.PI * s1) : s2 > 0 ? 0.35 * Math.sin(Math.PI * s2) : 0), nod = 0.16 * go * Math.sin(p + 0.2);
+      archT -= 0.006 * go * Math.cos(p - 1.2);
+      c.sit = follow(c.sit, sitT, sitT > c.sit ? 0.12 : 0.07, dt);
+      c.hp = follow(c.hp, headP - c.sit * spec.sitK * 0.75 - nod * 0.8, 0.07, dt); c.hr = follow(c.hr, headR, 0.12, dt);
+      c.arch = go > 0.02 ? archT : follow(c.arch, archT, 0.1, dt);
+      leadHead(c, c.heading, c.lookT, 1.05, c.alert > 0 ? 0.06 : 0.1, dt);
+      c.head.set(c.hy, c.hp, c.hr, c.arch);
+      c.bend.z = clamp(c.yawV * 0.5, -3, 3);
+      // the tail on a loose spring: it lags the body, and flicks now and then
+      if ((c.flickT -= dt) < 0) { c.flickT = c.alert > 0 ? rng.range(0.25, 0.7) : rng.range(1.5, 7); if (c.state !== 'freeze') c.tailV += rng.range(6, 12); }
+      c.tailV += ((tailT - c.tailX) * 160 - c.tailV * 13) * dt; c.tailX += c.tailV * dt;
+      c.tail.rotation.x = c.tailX + 0.12 * go * Math.sin(p - 1);
+      c.tail.position.y = spec.tailAt[1];
+      // sat up, it tips back about its hips with the hind feet left flat on the ground
+      const tip = -(c.sit * spec.sitK + nod), sn = Math.sin(tip), cs = Math.cos(tip), hy = c.hip.y, hz = c.hip.z;
+      c.body.rotation.x = tip;
+      c.body.position.set(0, hy - (hy * cs - hz * sn), hz - (hy * sn + hz * cs));
+      for (const l of c.legs) {
+        const g = l.userData.gait;
+        l.position.y = g.y + c.arch * g.arch;
+        l.rotation.x += g.front ? PAWS * c.sit + (wash ? wash * c.sit * (-0.5 + 0.25 * Math.sin((t + c.beat) * 17)) : 0) : c.sit * spec.sitK;
+      }
       const g = groundAt(c.x, c.z);
-      const hopY = Math.max(0, Math.sin(c.gait)) * spec.hop * c.legAmp;
       groundTilt(c, c.x, c.z, c.heading, 0.35, dt);
       c.grp.position.set(c.x, g + hopY - (c.state === 'freeze' ? 0.004 * spec.scale : 0), c.z);
-      c.grp.rotation.set(-c.tp, c.heading, c.tr);
-      c.body.rotation.x = -c.sit * spec.sitK;
-      c.body.position.z = -c.sit * 0.02;
-      applyLod(c, this.sets, c.legAmp < 0.02, spec.len);
+      c.grp.rotation.set(-c.tp, c.heading, c.tr - clamp(c.yawV * v * 0.02, -0.2, 0.2));
+      const still = c.legAmp < 0.02 && !wash && (c.sit < 0.03 || c.sit > 0.97);
+      applyLod(c, this.sets, still, spec.len, c.sit > 0.5 ? 'sat' : 'whole');
     }
   }
-  // ease the heading toward headT, but never swing the nose or tail into a rock or a trunk while turning
-  turn(c, max) {
-    const h = turnToward(c.heading, c.headT, max);
-    if (h !== c.heading && this.pen(c.x, c.z, h) <= Math.max(0, this.pen(c.x, c.z, c.heading))) c.heading = h;
+  // come round toward headT (see motion.js steerYaw), but never swing the nose or tail into a rock or a trunk
+  turn(c, rate, acc, dt) {
+    const h = steerYaw(c, c.heading, c.headT, rate, acc, dt);
+    if (h === c.heading) return;
+    if (this.pen(c.x, c.z, h) <= Math.max(0, this.pen(c.x, c.z, c.heading))) c.heading = h; else c.yawV = 0;
   }
 }
 
@@ -577,9 +678,10 @@ const lizardWhip = (q) => {
   c = mix3(c, [0.46, 0.42, 0.31], body * spot * 0.6);
   return mix3(c, [0.52, 0.51, 0.45], sstep(2.2, 2.7, A));
 };
-// len: snout to tail tip (m, as scaled), for the rock probes; stride: metres per gait cycle
-const LIZARD = { seed: 5151, label: 'Sagebrush Lizard', guide: 'lizard', scale: 1.35, tail: 1, rocks: 0.7, dash: 0.75, len: 0.32, stride: 0.35, color: lizardSage, lid: [0.4, 0.34, 0.25] };
-export const WHIPTAIL = { seed: 5353, label: 'Western Whiptail', guide: 'whiptail', scale: 1.6, tail: 1.6, rocks: 0.15, dash: 0.6, len: 0.45, stride: 0.42, color: lizardWhip, lid: [0.3, 0.26, 0.2] };
+// len: snout to tail tip (m, as scaled), for the rock probes; sprint, run, wait: a dash's speed (m/s), its
+// length (m) and the freeze after it (s); forage: a whiptail is never still for long, nosing along in fits and starts
+const LIZARD = { seed: 5151, label: 'Sagebrush Lizard', guide: 'lizard', scale: 1.35, tail: 1, rocks: 0.7, dash: 0.75, len: 0.32, sprint: 3, run: [0.25, 1.1], wait: [0.25, 1.4], color: lizardSage, lid: [0.4, 0.34, 0.25] };
+export const WHIPTAIL = { seed: 5353, label: 'Western Whiptail', guide: 'whiptail', scale: 1.6, tail: 1.6, rocks: 0.15, dash: 0.85, len: 0.45, sprint: 1.7, run: [0.12, 0.7], wait: [0.12, 0.6], forage: true, color: lizardWhip, lid: [0.3, 0.26, 0.2] };
 function lizardGeo(spec) {
   const tl = 0.13 * spec.tail;
   const r = [
@@ -609,6 +711,15 @@ function lizardGeo(spec) {
   };
 }
 
+const LIZARD_NECK = { uNeck: [0.034, 0.052, -2, -1], uNeck2: [0.014, 0.042, 0.017, 46], uTrunk: [0, 0.06, -0.02, 11] };
+const LIZARD_GAIT = { base: 0.09, gain: 0.075, reach: 0.045, duty: 0.6 };
+// how high the chest is, k = 0..1 through a bout of push-ups
+const PUSHES = [[0.02, 0.2, 1], [0.24, 0.12, 0.5], [0.38, 0.12, 0.55], [0.6, 0.2, 1], [0.84, 0.12, 0.4]];
+function pushUp(k) {
+  for (let i = 0; i < PUSHES.length; i++) { const p = PUSHES[i], s = (k - p[0]) / p[1]; if (s > 0 && s < 1) return p[2] * Math.sin(Math.PI * s) ** 2; }
+  return 0;
+}
+
 export class Lizards {
   constructor(scene, ctx, rocks, count = 6, spec = LIZARD) {
     this.ctx = ctx; this.list = []; this.spec = spec;
@@ -622,6 +733,8 @@ export class Lizards {
       st.whole = bake(root);
     }
     const { body: geo, legs: legGeos } = sets[0];
+    // (both kinds know where the other is: no two on one stone)
+    const kin = this.kin = ctx.lizardKin ||= []; kin.push(this.list);
     // index the rocks, so a dashing lizard climbs over any rock in its way instead of through it
     indexRocks(rocks);
     indexWorld(ctx);
@@ -630,13 +743,16 @@ export class Lizards {
     const half = spec.len * 0.5;
     for (let i = 0; i < count; i++) {
       let s;
-      if (basking.length && rng.chance(spec.rocks)) { const r = basking[rng.int(0, basking.length - 1)]; s = { x: r.cx, z: r.cz, rock: r }; }
-      else {
-        const p = findSpot(rng, ({ x, z, g, b, u }) => b.canyon > 0.5 && u > 3 && clearOfRocks(x, z, g, half + 0.03) && !trunkAt(x, z, half + 0.1));
+      if (basking.length && rng.chance(spec.rocks)) {         let r = null;
+        for (let k = 0; k < 24 && !r; k++) { const q = basking[rng.int(0, basking.length - 1)]; if (roomFor(kin, q.cx, q.cz, 1.2)) r = q; }
+        if (r) s = { x: r.cx, z: r.cz, rock: r };
+      }
+      if (!s) {
+        const p = findSpot(rng, ({ x, z, g, b, u }) => b.canyon > 0.5 && u > 3 && roomFor(kin, x, z, 1.2) && clearOfRocks(x, z, g, half + 0.03) && !trunkAt(x, z, half + 0.1));
         s = { ...p };
         grassQ.push([s.x, s.z, 0.9, 0.7]); // an open patch of ground to run out on
       }
-      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'scales', rough: 0.6 });
+      const { mat, limb, uFade, head, bend } = posedMaterial({ coat: 'scales', rough: 0.6 }, LIZARD_NECK);
       // grp (place and lie) > rig (the push-up, and the body's sway with the stride) > body, and the four leg pivots
       const grp = new THREE.Group(), rig = new THREE.Group();
       const body = new THREE.Mesh(geo, mat);
@@ -644,10 +760,10 @@ export class Lizards {
       const split = [[body, (st) => st.body, false]];
       const legs = legGeos.map((l, k) => {
         const g = new THREE.Group(); g.position.set(...l.pivot);
-        const m = new THREE.Mesh(l.geo, mat); m.userData.noShadow = true; g.add(m);
+        const m = new THREE.Mesh(l.geo, limb); m.userData.noShadow = true; g.add(m);
         split.push([m, (st) => st.legs[k].geo, false]);
         // a diagonal trot: right fore with left hind, then left fore with right hind
-        g.userData.gait = { off: (l.front === (l.side > 0)) ? 0 : Math.PI, axis: 'y', k: 0.55, side: l.side, lift: 0.4, liftAxis: 'z' };
+        g.userData.gait = { off: (l.front === (l.side > 0)) ? 0 : 0.5, axis: 'y', len: l.front ? 0.022 : 0.03, side: l.side, lift: 0.4 };
         g.userData.front = l.front; g.userData.side = l.side;
         rig.add(g);
         return g;
@@ -659,7 +775,8 @@ export class Lizards {
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
       const heading = rng.range(0, 6.28);
-      const L = gated({ grp, rig, legs, parts: { whole, split }, uFade, x: s.x, z: s.z, y: 0, rock: s.rock, home: { x: s.x, z: s.z }, heading, headT: heading, state: 'bask', timer: rng.range(2, 6), push: 0, tp: 0, tr: 0, climb: 0, gait: 0, legAmp: 0,
+      const L = gated({ grp, rig, legs, head, bend, parts: { whole, split }, uFade, x: s.x, z: s.z, y: 0, rock: s.rock, home: { x: s.x, z: s.z }, heading, headT: heading, state: 'bask', timer: rng.range(2, 6), push: 0, tp: 0, tr: 0, climb: 0, cyc: rng.range(0, 1), legAmp: 0,
+        ...temper(rng), speed: 0, yawV: 0, leg: 0, hold: 0, runs: 0, top: 0, flee: false, lookT: heading, lookIn: rng.range(0.5, 3), hy: 0, hp: 0, hr: 0, tilt: 0, alert: 0, wave: 0,
         pick: { r: 0.35, label: spec.label, guide: spec.guide, kind: 'lizard', sys: this } });
       L.y = this.bodyY(L.x, L.z, heading);
       L.pick.obj = L;
@@ -690,54 +807,99 @@ export class Lizards {
   pickables() { return listPicks(this.list, this.picks ||= [], (l) => l.grp.visible && l.lv === 'out', (l) => l.y + 0.05); }
   scare(x, z, r) {
     for (const L of this.list) if (L.lv === 'out' && Math.hypot(L.x - x, L.z - z) < r) {
-      L.state = 'dash'; L.timer = 0.5 + Math.random() * 0.4; L.headT = Math.atan2(L.x - x, L.z - z) + (Math.random() - 0.5);
+      this.go(L, Math.atan2(L.x - x, L.z - z) + (Math.random() - 0.5), 1, 4.2, true); L.leg = 1.6 + Math.random() * 1.2;
+    }
+  }
+  // a run of short dashes along a heading, dead still between them
+  go(L, h, runs, top, flee = false) {
+    L.state = 'dash'; L.headT = h; L.runs = runs; L.top = top * L.brisk; L.flee = flee; L.hold = flee ? this.rng.range(0, 0.08) : 0; L.timer = 4;
+    L.leg = this.rng.range(this.spec.run[0], this.spec.run[1]);
+  }
+  settle(L) { L.state = 'bask'; L.flee = false; L.runs = 0; L.timer = this.rng.range(2, 6) / L.brisk; L.headT = L.heading; }
+  // something close by: it goes flat and cocks its head at it; right beside it, it is off
+  notice(x, z, r, k = 0.5) {
+    for (const L of this.list) {
+      if (L.lv !== 'out' || L.flee) continue;
+      const d = Math.hypot(L.x - x, L.z - z) * L.bold;
+      if (d > r * 0.8) continue;
+      if (d < r * 0.3 * k) { this.go(L, Math.atan2(L.x - x, L.z - z) + this.rng.range(-0.5, 0.5), 1, 3.6, true); continue; }
+      L.alert = L.lookIn = this.rng.range(1.2, 3); L.lookT = Math.atan2(x - L.x, z - L.z); L.push = 0;
+      if (L.state === 'bask') L.timer = Math.max(L.timer, L.alert); else L.hold = Math.max(L.hold, L.alert * 0.7);
     }
   }
   update(dt, cursor) {
-    const rng = this.rng;
+    const rng = this.rng, spec = this.spec, t = U.uTime.value;
     drainGrass(this.ctx);
     const out = U.uNight.value < 0.4 && U.uRain.value < 0.5 && U.uSeason.value < 1.6;
     for (const L of this.list) {
       const lv = gate(L, out, rng, dt);
       showFade(L);
       if (lv === 'away' || lv === 'wake') continue;
-      L.timer -= dt;
-      if (lv === 'home' && L.state !== 'home') { L.state = 'home'; L.timer = 8; }
-      else if ((lv === 'hide' || lv === 'back') && L.state !== 'bask') { L.state = 'bask'; L.timer = rng.range(2, 6); }
+      L.timer -= dt; L.alert -= dt; L.lookIn -= dt;
+      if (lv === 'home' && L.state !== 'home') { L.state = 'home'; L.timer = 8; L.flee = false; L.hold = 0; L.top = 1.9; L.leg = rng.range(spec.run[0], spec.run[1]); }
+      else if ((lv === 'hide' || lv === 'back') && L.state !== 'bask') this.settle(L);
       if ((lv === 'out' || lv === 'wait') && cursor && cursor.active && Math.hypot(cursor.x - L.x, cursor.z - L.z) < 1.2 && L.state !== 'dash') this.scare(cursor.x, cursor.z, 2);
-      let climbing = false, riseTo = -Infinity, moved = 0;
+      let climbing = false, riseTo = -Infinity, moved = 0, headP = 0.05, tiltT = 0;
+      const h0 = L.heading;
       if (L.state === 'bask') {
+        L.speed = approach(L.speed, 0, 20, 26, dt);
         if (L.timer < 0 && lv === 'out') {
           const r = rng.next();
-          if (r < 0.45) { L.push = 1; L.timer = rng.range(2, 6); this.ctx.onEvent && this.ctx.onEvent('pushup', L); }
-          else if (r < this.spec.dash) { L.state = 'dash'; L.timer = rng.range(0.2, 0.5); L.headT = this.homeward(L) ?? L.heading + rng.range(-1.5, 1.5); }
-          else L.timer = rng.range(2, 6);
+          if (r < 0.4) { L.push = 1; L.timer = rng.range(2, 6); this.ctx.onEvent && this.ctx.onEvent('pushup', L); }
+          else if (r < spec.dash) this.go(L, this.homeward(L) ?? L.heading + rng.range(-1.5, 1.5), rng.int(1, spec.forage ? 5 : 2), spec.sprint);
+          else {
+            // shift round to lie broadside to the sun
+            const S = U.uSunDir && U.uSunDir.value, side = Math.atan2(S ? S.x : 0, S ? S.z : 1) + Math.PI / 2;
+            L.headT = Math.abs(wrapAngle(side - L.heading)) < Math.PI / 2 ? side : side + Math.PI;
+            L.timer = rng.range(3, 7);
+          }
         }
-        L.push = Math.max(0, L.push - dt * 0.8);
-        riseTo = this.turn(L, 4 * dt);
+        // mostly not a muscle moves; then the head snaps round and cocks over to look
+        if (L.lookIn < 0) { L.lookIn = rng.range(0.8, 4); L.lookT = L.heading + (rng.chance(0.4) ? 0 : rng.range(-0.8, 0.8)); L.tilt = rng.chance(0.4) ? rng.range(-0.4, 0.4) : 0; }
+        tiltT = L.tilt; headP = L.push > 0 ? 0 : 0.12;
+        L.push = Math.max(0, L.push - dt * 0.6);
+        riseTo = this.turn(L, 3, 30, dt);
       } else {
         // a quick pivot, then the dash (home at a steadier scurry); no running sideways or backwards while still turning
         const home = L.state === 'home';
+        let left = Infinity;
         if (home) {
           const dx = L.home.x - L.x, dz = L.home.z - L.z;
-          L.headT = Math.atan2(dx, dz);
-          if (Math.hypot(dx, dz) < 0.3 || L.timer < 0) { L.lv = 'hide'; L.state = 'bask'; L.timer = rng.range(2, 6); }
+          left = Math.hypot(dx, dz); L.headT = Math.atan2(dx, dz);
+          if (left < 0.3 || L.timer < 0) { L.lv = 'hide'; this.settle(L); }
         }
-        riseTo = this.turn(L, 10 * dt);
-        const err = Math.abs(angleDiff(L.heading, L.headT)), go = Math.max(0, Math.cos(err)) ** 2, step = (home ? 2.2 : 4.5) * dt * go;
+        L.lookT = L.headT; L.lookIn = 0.4;
+        let top = 0;
+        if (L.hold > 0) {
+          L.hold -= dt; headP = 0.14; tiltT = L.tilt;
+          if (L.alert > 0) L.lookT = L.heading + L.hy; // (still watching whatever it was)
+          if (L.hold <= 0) { L.leg = rng.range(spec.run[0], spec.run[1]); if (!home) L.headT = this.homeward(L) ?? L.heading + rng.range(-0.8, 0.8); }
+        } else {
+          riseTo = this.turn(L, L.flee ? 11 : 8, 120, dt);
+          const err = Math.abs(angleDiff(L.heading, L.headT)), go = Math.max(0, Math.cos(err)) ** 2;
+          top = stopSpeed(Math.min(L.leg, left) + 0.015, 14, L.top) * go;
+          if (L.leg < 0.03) {
+            // stopped dead: that's it, or it's a freeze before the next dash
+            if (home || --L.runs > 0) { L.hold = rng.range(spec.wait[0], spec.wait[1]) / L.brisk; L.tilt = rng.chance(0.5) ? rng.range(-0.45, 0.45) : 0; }
+            else this.settle(L);
+          }
+        }
+        L.speed = approach(L.speed, top, L.flee ? 34 : 22, 40, dt);
+        const err = Math.abs(angleDiff(L.heading, L.headT)), step = L.speed * dt;
         const nx = L.x + Math.sin(L.heading) * step, nz = L.z + Math.cos(L.heading) * step;
-        if (isWater(nx, nz) || !inView(nx, nz, 1)) {
+        if (step <= 0) { /* still */ }
+        else if (isWater(nx, nz) || !inView(nx, nz, 1)) {
           // the water's edge (or the edge of the valley): turn about once, not every frame
-          if (err < 0.4) L.headT = L.heading + Math.PI + rng.range(-0.5, 0.5);
+          L.speed = 0; if (err < 0.4) L.headT = L.heading + Math.PI + rng.range(-0.5, 0.5);
         } else if (!this.clearOfTrunks(nx, nz, L.heading)) {
           // a tree trunk: veer off round it
-          if (err < 0.4) L.headT = L.heading + (rng.chance(0.5) ? 1.2 : -1.2);
-        } else if (step > 0) {
+          L.speed = 0; if (err < 0.4) L.headT = L.heading + (rng.chance(0.5) ? 1.2 : -1.2);
+        } else {
           const sN = this.bodyY(nx, nz, L.heading, L.tp);
           // a rock face ahead: hold there and scramble up it before moving on, rather than popping onto the top
-          if (sN - L.y > 0.05) { riseTo = Math.max(riseTo, sN); L.timer = Math.max(L.timer, 0.08); } else { L.x = nx; L.z = nz; moved = step; }
+          if (sN - L.y > 0.05) { riseTo = Math.max(riseTo, sN); L.timer = Math.max(L.timer, 0.08); } else { L.x = nx; L.z = nz; moved = step; L.leg -= step; }
         }
-        if (L.timer < 0 && !home) { L.state = 'bask'; L.timer = rng.range(2, 6); }
+        if (L.timer < 0 && !home && L.state === 'dash') this.settle(L);
       }
       // height: small steps are followed at once, a rise is climbed at about 5 m/s (a 1.4 m boulder in ~0.3 s), and
       // a drop off a rock edge is a short hop down (~0.2 s); never an instant jump
@@ -746,32 +908,44 @@ export class Lizards {
       else if (sy >= L.y) L.y = sy;
       else L.y += (sy - L.y) * (1 - Math.exp(-dt / 0.07));
       L.climb += ((climbing ? 1 : 0) - L.climb) * Math.min(1, dt * 14);
-      // the legs trot in step with the ground covered, the body swaying with them; and they settle when it stops
-      L.gait += (moved / this.spec.stride) * Math.PI * 2;
-      L.legAmp += (Math.min(1, moved / Math.max(dt, 1e-4) / 2.2) - L.legAmp) * Math.min(1, dt * 14);
-      swingLegs(L.legs, L.gait, L.legAmp);
-      L.rig.rotation.y = Math.sin(L.gait) * 0.14 * L.legAmp;
-      // the push-up: the forelegs straighten and lift the chest, the hind legs brace; the feet stay down
-      const pp = L.push > 0 ? Math.abs(Math.sin(L.push * Math.PI * 5)) : 0;
-      L.rig.position.y = 0.004 * pp;
-      L.rig.rotation.x = -0.2 * pp;
-      if (pp > 0) for (const g of L.legs) g.rotation.z -= g.userData.side * (g.userData.front ? 0.75 : 0.2) * pp;
+      // the legs trot in step with the ground covered (the feet scrabble when it climbs, or turns on the spot), and the
+      // whole frame snakes with them: hips and shoulders swinging against each other, a wave running off down the tail
+      const v = moved / Math.max(dt, 1e-4), G = strideOf(LIZARD_GAIT, v, gaitNow);
+      const extra = Math.abs(wrapAngle(L.heading - h0)) * spec.len * 0.3 + (climbing ? 1.5 * dt : 0), vv = v + extra / Math.max(dt, 1e-4);
+      L.cyc += (moved + extra) / G.stride; if (L.cyc > 1e4) L.cyc -= 1e4;
+      L.legAmp = follow(L.legAmp, Math.min(1, vv / 0.25), 0.04, dt);
+      strideLegs(L.legs, L.cyc, G.sweep / spec.scale, G.duty, L.legAmp);
+      const ph = L.cyc * Math.PI * 2;
+      L.wave = follow(L.wave, 0.0085 * Math.min(1, vv / 1.4), 0.05, dt);
+      L.rig.rotation.y = Math.sin(ph) * 0.13 * Math.min(1, vv / 1.2) * L.legAmp;
+      L.bend.set(L.wave, ph + 1.2, clamp(L.yawV * 0.9, -9, 9), 0);
+      // the push-up: the forelegs straighten and lift the chest, the hind legs brace; the feet stay down. A signal, not
+      // a pump: a deep one, a couple of shallow, a deep one, with a beat between
+      const pp = L.push > 0 ? pushUp(1 - L.push) : 0;
+      L.rig.position.y = 0.0045 * pp;
+      L.rig.rotation.x = -0.24 * pp;
+      if (pp > 0) for (const g of L.legs) g.rotation.z -= g.userData.side * (g.userData.front ? 0.8 : 0.2) * pp;
+      L.hp = follow(L.hp, headP + 0.12 * pp, 0.05, dt); L.hr = follow(L.hr, tiltT, 0.05, dt);
+      leadHead(L, L.heading, L.lookT, 0.75, 0.045, dt);
+      // (nosing from side to side as it forages)
+      L.head.set(L.hy - L.rig.rotation.y * 0.8 + (spec.forage && L.state === 'dash' ? 0.12 * Math.sin((t + L.beat) * 7) : 0), L.hp, L.hr, 0);
       // lie along the rock or ground underfoot: pitched from snout to tail base, rolled across the shoulders
-      const sh = Math.sin(L.heading), ch = Math.cos(L.heading), k = this.spec.scale, rn = 0.09 * k, rt = 0.1 * k, w = 0.03 * k;
+      const sh = Math.sin(L.heading), ch = Math.cos(L.heading), k = spec.scale, rn = 0.09 * k, rt = 0.1 * k, w = 0.03 * k;
       easeTilt(L, (this.surfaceAt(L.x + sh * rn, L.z + ch * rn) - this.surfaceAt(L.x - sh * rt, L.z - ch * rt)) / (rn + rt),
         (this.surfaceAt(L.x + ch * w, L.z - sh * w) - this.surfaceAt(L.x - ch * w, L.z + sh * w)) / (2 * w), 0.6, dt, 10);
       L.grp.position.set(L.x, L.y, L.z);
       L.grp.rotation.set(-(L.tp + L.climb * 1.1), L.heading, L.tr);
-      applyLod(L, this.sets, L.legAmp < 0.02 && pp === 0, this.spec.len);
+      applyLod(L, this.sets, L.legAmp < 0.02 && pp === 0, spec.len);
     }
   }
-  // ease the heading toward headT without sweeping the tail into a trunk, or into a rock it would have to climb
+  // come round toward headT without sweeping the tail into a trunk, or into a rock it would have to climb
   // first: then it climbs (the height to rise to is returned) and turns once up
-  turn(L, max) {
-    const h = turnToward(L.heading, L.headT, max);
-    if (h === L.heading || !this.clearOfTrunks(L.x, L.z, h)) return -Infinity;
+  turn(L, rate, acc, dt) {
+    const h = steerYaw(L, L.heading, L.headT, rate, acc, dt);
+    if (h === L.heading) return -Infinity;
+    if (!this.clearOfTrunks(L.x, L.z, h)) { L.yawV = 0; return -Infinity; }
     const need = this.bodyY(L.x, L.z, h, L.tp);
-    if (need - L.y > 0.03) return need;
+    if (need - L.y > 0.03) { L.yawV = 0; return need; }
     L.heading = h;
     return -Infinity;
   }
@@ -783,7 +957,8 @@ export class Lizards {
 // a little larger for the frog so it can still be found on the bank
 const FROG = { seed: 6161, label: 'Boreal Chorus Frog', guide: 'frog', call: 'chorusfrog', gap: [1.5, 6], scale: 1.1, toad: false };
 export const TOAD = { seed: 6363, label: 'Woodhouse’s Toad', guide: 'toad', call: 'toad', gap: [6, 20], scale: 2.1, toad: true };
-function frogGeo(spec) {
+// leap 0: sat with the hind legs folded; 1: stretched out behind it, forelegs laid back, as it flies
+function frogGeo(spec, leap = 0) {
   const toad = spec.toad, W = toad ? 1.14 : 1, legK = toad ? 0.82 : 1, dy = toad ? -0.005 : 0, lr = toad ? 1.35 : 1;
   const eyeA = (z) => 1.25 - 0.6 * sstep(0.0, 0.034, z); // the eye stripe climbs from the flank to the eye, on to the snout
   const chorus = (q) => {
@@ -826,13 +1001,15 @@ function frogGeo(spec) {
   const parts = [{ geo: body }];
   // hind legs folded in a Z, thicker and lower on the toad (crouched, not up on stilts)
   const hind = [[0.014 * W, 0.018 + dy, -0.028], [0.031 * W, 0.012 + dy * 0.6, -0.004], [0.027 * W, 0.007, -0.036], [0.035 * W, 0.003, -0.014], [0.042 * W, 0.002, 0.0]].map(L);
+  if (leap) [[0.014, 0.02, -0.03], [0.024, 0.02, -0.056], [0.021, 0.017, -0.084], [0.024, 0.013, -0.104], [0.026, 0.01, -0.122]].forEach((q, k) => { hind[k][0] = q[0] * W; hind[k][1] = q[1] + dy; hind[k][2] = -0.03 + (q[2] + 0.03) * legK; });
   parts.push(...pair(limb(hind, [0.0085, 0.0062, 0.0045, 0.0032, 0.0022].map((r) => r * lr), { color: legColor, rad: 10 })));
   const toes = (f, spread) => { for (const [dx, dz] of spread) parts.push(...pair(limb([f, [f[0] + dx, 0.0015, f[2] + dz]], [0.0018 * lr, 0.0012 * lr], { c: legC, rad: 5 }))); };
-  toes(hind[4], [[0.009, 0.006], [0.005, 0.011], [0.0, 0.012]]);
+  toes(hind[4], leap ? [[0.004, -0.01], [0.0, -0.013], [-0.003, -0.011]] : [[0.009, 0.006], [0.005, 0.011], [0.0, 0.012]]);
   // forelegs: upper arm, forearm bent at the elbow, and a hand of splayed fingers
   const fore = [[0.016 * W, 0.025 + dy, 0.018], [0.025 * W, 0.016 + dy * 0.7, 0.016], [0.022 * W, 0.006, 0.027], [0.024 * W, 0.002, 0.034]];
+  if (leap) [[0.016 * W, 0.025 + dy, 0.018], [0.023 * W, 0.017 + dy, 0.006], [0.022 * W, 0.014 + dy, -0.006], [0.021 * W, 0.012 + dy, -0.014]].forEach((q, k) => { fore[k] = q; });
   parts.push(...pair(limb(fore, [0.005, 0.0042, 0.0032, 0.0022].map((r) => r * lr), { color: legColor, rad: 9 })));
-  toes(fore[3], [[0.006, 0.004], [0.002, 0.007], [-0.003, 0.006]]);
+  toes(fore[3], leap ? [[0.003, -0.005], [0.0, -0.007], [-0.002, -0.005]] : [[0.006, 0.004], [0.002, 0.007], [-0.003, 0.006]]);
   // eyes: dark bronze, set on the sides of the head, with a dark horizontal pupil on the outer face
   const ex = (toad ? 0.016 : 0.0146) * W, ey = (toad ? 0.0425 : 0.0432) + dy;
   for (const s of [1, -1]) {
@@ -848,78 +1025,126 @@ function frogGeo(spec) {
   return { body: build(parts), throat, throatAt: [0, 0.0265 + dy, 0.035] };
 }
 
+// each vertex's way from the sitting pose to the leaping one (the two are built alike, vertex for vertex)
+function frogParts(spec) {
+  const sat = frogGeo(spec), g = frogGeo(spec, 1).body;
+  const way = (k) => { const a = sat.body.attributes[k].array, b = g.attributes[k].array, d = new Float32Array(a.length); for (let i = 0; i < d.length; i++) d[i] = b[i] - a[i]; return new THREE.BufferAttribute(d, 3); };
+  sat.leap = way('position'); sat.leapN = way('normal');
+  g.dispose();
+  return sat;
+}
+const FROG_NECK = { uNeck: [9, 10, -2, -1], uNeck2: [0, 0, 1, 1], uTrunk: [0, 1, 0, 0] }; // (no neck to speak of)
+export const FROG_ROOM = 0.6; // m: no two frogs or toads settle nearer than this
+
 export class Frogs {
   constructor(scene, ctx, count = 7, spec = FROG) {
     this.ctx = ctx; this.list = []; this.spec = spec;
     const rng = this.rng = new RNG(spec.seed);
     indexWorld(ctx);
     // three levels of detail, each with the throat at rest merged into the body (the still and far mesh)
-    const sets = this.sets = levels(() => frogGeo(spec));
+    const sets = this.sets = levels(() => frogParts(spec));
     for (const st of sets) {
       const root = new THREE.Group(), th = new THREE.Mesh(st.throat);
       th.position.set(...st.throatAt);
       root.add(new THREE.Mesh(st.body), th);
       st.whole = bake(root);
+      st.body.setAttribute('aLeap', st.leap); st.body.setAttribute('aLeapN', st.leapN);
     }
     const { body: geo, throat: throatGeo, throatAt } = sets[0];
+    const kin = this.kin = ctx.frogKin ||= []; kin.push(this.list);
+    this.half = spec.toad ? 0.14 : 0.11;
     for (let i = 0; i < count; i++) {
-      const { mat, uFade } = fadeMaterial({ key: 'critter-fade', coat: 'skin', rough: spec.toad ? 0.75 : 0.35 });
-      const grp = new THREE.Group(), body = new THREE.Mesh(geo, mat); grp.add(body);
-      const throat = new THREE.Mesh(throatGeo, mat); throat.position.set(...throatAt); throat.userData.noShadow = true; grp.add(throat);
-      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; grp.add(whole);
+      const { mat, limb, uFade, bend } = posedMaterial({ coat: 'skin', rough: spec.toad ? 0.75 : 0.35 }, FROG_NECK);
+      const grp = new THREE.Group(), body = new THREE.Mesh(geo, mat), rig = new THREE.Group(); grp.add(rig); rig.add(body);
+      const throat = new THREE.Mesh(throatGeo, limb); throat.position.set(...throatAt); throat.userData.noShadow = true; rig.add(throat);
+      const whole = new THREE.Mesh(sets[0].whole, mat); whole.visible = false; rig.add(whole);
       grp.scale.setScalar(spec.scale);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = !o.userData.noShadow; });
       scene.add(grp);
-      const f = gated({ grp, throat, uFade, parts: { whole, split: [[body, (st) => st.body, false], [throat, (st) => st.throat, false]] }, state: 'sit', timer: 0, croak: rng.range(2, 20), tp: 0, tr: 0, sac: 0, pump: 0, pumpT: rng.range(2, 12), pumping: false,
+      const f = gated({ grp, rig, throat, uFade, bend, parts: { whole, split: [[body, (st) => st.body, false], [throat, (st) => st.throat, false]] }, state: 'sit', timer: 0, croak: rng.range(2, 20), tp: 0, tr: 0, sac: 0, pump: 0, pumpT: rng.range(2, 12), pumping: false,
+        ...temper(rng), placed: false, landing: false, lx: 0, lz: 0, x: 0, y: 0, z: 0, heading: 0, headT: 0, yawV: 0, crouch: 0, leap: 0, squash: 0, squashV: 0, pitch: 0, hopIn: rng.range(4, 25), delay: 0, hvx: 0, hvz: 0, hvy: 0, hush: 0,
         pick: { r: 0.3, label: spec.label, guide: spec.guide, kind: 'frog', sys: this } });
       f.pick.obj = f;
       this.place(f);
+      f.placed = true;
       this.list.push(f);
     }
   }
-  // a new spot on the bank; fadeIn: it comes up there out of the water's edge (no pop)
+  // A new spot on the bank, clear of the rocks and at least FROG_ROOM from every other frog and toad. fadeIn: it comes up
+  // there out of the water's edge (no pop), near where it went in (within `near` m) if there is room.
   place(f, fadeIn = false) {
-    const rng = this.rng;
-    for (let k = 0; k < 200; k++) {
-      const z = rng.range(-BOUNDS + 5, BOUNDS - 5);
+    const rng = this.rng, z0 = f.z;
+    for (let k = 0; k < 400; k++) {
+      const z = fadeIn && k < 120 ? clamp(z0 + rng.range(-4, 4), -BOUNDS + 5, BOUNDS - 5) : rng.range(-BOUNDS + 5, BOUNDS - 5);
       const hw = streamHalfW(z), side = rng.chance(0.5) ? 1 : -1;
       const lat = side * hw * rng.range(1.0, 1.25);
       const x = streamCenter(z) + lat * Math.sqrt(1 + streamSlope(z) ** 2);
       const g = groundAt(x, z), wl = waterLevel(z);
       if (g < wl + 0.02 || g > wl + 0.3) continue;
-      const h = Math.atan2(streamCenter(z) - x, 0);
-      if (streamHalfW(z) > 7 || !inView(x, z, 4) || !clearOfRocks(x, z, g, 0.15) || !bodyClear(x, z, h, this.spec.toad ? 0.14 : 0.11, 0.15)) continue;
+      const h = Math.atan2(streamCenter(z) - x, 0) + rng.range(-0.7, 0.7);
+      if (hw > 7 || !inView(x, z, 4) || !roomFor(this.kin, x, z, FROG_ROOM, f) || !clearOfRocks(x, z, g, 0.15) || !bodyClear(x, z, h, this.half, 0.15)) continue;
       f.x = x; f.z = z; f.y = g;
-      f.heading = f.headT = h;
+      f.heading = f.headT = h; f.yawV = 0; f.leap = f.crouch = f.squash = f.squashV = f.pitch = 0; f.landing = false;
       f.state = 'sit';
       if (fadeIn) { f.fade = 0; f.lv = 'back'; }
       groundTilt(f, x, z, f.heading, 0.4, 1, 1); // settle straight onto the bank slope while unseen
-      return;
+      return true;
     }
+    return false;
   }
   pickables() { return listPicks(this.list, this.picks ||= [], (f) => f.state === 'sit' && f.grp.visible && f.lv === 'out', (f) => f.y + 0.05); }
   scare(x, z, r) { for (const f of this.list) if (f.state === 'sit' && f.lv === 'out' && Math.hypot(f.x - x, f.z - z) < r) this.jump(f); }
+  // a splash or a slap near by: they go quiet and crouch; right beside one, it is in the water
+  notice(x, z, r, k = 0.5) {
+    for (const f of this.list) {
+      if (f.state !== 'sit' || f.lv !== 'out') continue;
+      const d = Math.hypot(f.x - x, f.z - z) * f.bold;
+      if (d > r) continue;
+      f.hush = this.rng.range(3, 8); f.croak = Math.max(f.croak, f.hush);
+      if (d < r * 0.3 * k) this.jump(f);
+    }
+  }
   // A leap toward the water, along an arc checked first: clear of any rock on the way and either into the water or
   // onto open ground (tried straight, then fanned out); with no clear way it sits tight.
   jump(f) {
-    const dir = Math.sign(streamCenter(f.z) - f.x) || 1, vz0 = (Math.random() - 0.5) * 0.6;
-    for (const da of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
-      const c = Math.cos(da), s = Math.sin(da), vx = dir * 1.6 * c - vz0 * s, vz = dir * 1.6 * s + vz0 * c;
-      if (!this.arcClear(f, vx, vz, 2.2)) continue;
-      f.state = 'jump'; f.vx = vx; f.vz = vz; f.vy = 2.2; f.headT = Math.atan2(vx, vz);
+    if (f.state !== 'sit') return false;
+    const dir = Math.sign(streamCenter(f.z) - f.x) || 1, vz0 = (Math.random() - 0.5) * 0.6, far = this.spec.toad ? 1.25 : 1.6, up = this.spec.toad ? 1.9 : 2.2;
+    for (let i = 0; i < FAN.length; i++) {
+      const c = Math.cos(FAN[i]), s = Math.sin(FAN[i]), vx = dir * far * c - vz0 * s, vz = dir * far * s + vz0 * c;
+      if (!this.arcClear(f, vx, vz, up)) continue;
+      this.gather(f, vx, vz, up, 0.09 / f.brisk);
       this.ctx.audio && this.ctx.audio.play('frogeep', { x: f.x, y: f.y, z: f.z, gain: 0.5 });
-      return;
+      return true;
     }
+    return false;
   }
+  // a hop along the bank, for its own reasons: a short one, onto open ground with nobody else on it
+  hop(f) {
+    const toad = this.spec.toad, up = this.rng.range(1.0, 1.45) * (toad ? 0.95 : 1), out = this.rng.range(0.7, 1.1) * (toad ? 0.8 : 1), h0 = f.heading + this.rng.range(-0.9, 0.9);
+    for (let i = 0; i < FAN.length; i++) {
+      const h = h0 + FAN[i], vx = Math.sin(h) * out, vz = Math.cos(h) * out;
+      if (!this.arcClear(f, vx, vz, up) || landed.wet || landed.y > waterLevel(landed.z) + 0.45 || !roomFor(this.kin, landed.x, landed.z, FROG_ROOM, f)) continue;
+      this.gather(f, vx, vz, up, 0.22 / f.brisk);
+      return true;
+    }
+    return false;
+  }
+  // down onto its haunches, coming round to face the way it means to go, and then off
+  gather(f, vx, vz, vy, delay) {
+    f.state = 'crouch'; f.hvx = vx; f.hvz = vz; f.hvy = vy; f.headT = Math.atan2(vx, vz); f.delay = delay; f.crouchT = delay;
+    f.landing = !landed.wet; f.lx = landed.x; f.lz = landed.z;
+  }
+  // is the arc clear, and where does it come down (into `landed`)?
   arcClear(f, vx, vz, vy) {
     const h = Math.atan2(vx, vz), hx = Math.sin(h) * 0.1, hz = Math.cos(h) * 0.1, dt = 1 / 60;
     let x = f.x, y = f.y, z = f.z;
     for (let k = 0; k < 90; k++) {
       vy -= 9.8 * dt; x += vx * dt; z += vz * dt; y += vy * dt;
       if (Math.max(rockTop(x, z), rockTop(x + hx, z + hz), rockTop(x - hx, z - hz)) > y + 0.02 || trunkAt(x, z, 0.05)) return false;
-      if (vy < 0 && y < waterLevel(z) && isWater(x, z)) return true;
-      if (y < groundAt(x, z)) return !isWater(x, z) && inView(x, z, 1) && bodyClear(x, z, h, this.spec.toad ? 0.14 : 0.11, 0.05);
+      landed.x = x; landed.y = y; landed.z = z; landed.wet = isWater(x, z);
+      if (vy < 0 && y < waterLevel(z) && landed.wet) return true;
+      if (y < groundAt(x, z)) return !landed.wet && inView(x, z, 1) && bodyClear(x, z, h, this.half, 0.05) && roomFor(this.kin, x, z, FROG_ROOM, f);
     }
     return false;
   }
@@ -927,14 +1152,23 @@ export class Frogs {
     const rng = this.rng, t = U.uTime.value;
     // frogs and toads go down into the mud for the winter: each in its own time it settles lower where it sits and
     // fades out, and comes back up the same way in spring (TR-136, TR-013)
-    const out = U.uSeason.value < 1.6;
+    const out = U.uSeason.value < 1.6, lively = 0.45 + 1.2 * Math.max(smoothstep(0.1, 0.5, U.uNight.value), Math.min(1, U.uRain.value));
     for (const f of this.list) {
       if (f.state === 'gone') {
         f.timer -= dt; f.grp.visible = false;
-        if (f.timer < 0 && out) this.place(f, true); else continue;
+        if (f.timer < 0 && out) { if (!this.place(f, true)) { f.timer = 2; continue; } } else continue;
       }
-      if (f.state === 'jump') {
-        f.heading = turnToward(f.heading, f.headT, 10 * dt);
+      if (f.state === 'crouch') {
+        f.heading = steerYaw(f, f.heading, f.headT, 12, 160, dt);
+        f.crouch = follow(f.crouch, 1, 0.05, dt);
+        // (a frog facing the wrong way shuffles right round before it goes)
+        if ((f.delay -= dt) < 0 && (Math.abs(wrapAngle(f.headT - f.heading)) < 0.5 || f.delay < -0.5)) { f.state = 'jump'; f.vx = f.hvx; f.vz = f.hvz; f.vy = f.hvy; f.peak = f.hvy; }
+      } else if (f.state === 'jump') {
+        f.heading = steerYaw(f, f.heading, f.headT, 10, 160, dt);
+        f.crouch = follow(f.crouch, 0, 0.02, dt);
+        // the hind legs snap straight as it goes, and are drawn up again under it to land
+        f.leap = follow(f.leap, f.vy > -f.peak * 0.35 ? 1 : 0.12, f.vy > 0 ? 0.025 : 0.06, dt);
+        f.pitch = follow(f.pitch, Math.atan2(f.vy, Math.hypot(f.hvx, f.hvz)) * 0.6, 0.04, dt);
         f.vy -= 9.8 * dt;
         f.x += f.vx * dt; f.z += f.vz * dt; f.y += f.vy * dt;
         // into the side of a rock: drop down its face instead of through it; onto its top: land there
@@ -945,13 +1179,17 @@ export class Frogs {
           splashFx(this.ctx.parts, f.x, wl, f.z, 0.3);
           this.ctx.water.disturb(f.x, f.z, 0.35, 0.05);
           this.ctx.audio && this.ctx.audio.play('plop', { x: f.x, y: wl, z: f.z, gain: 0.7 });
-          f.state = 'gone'; f.timer = 12 + Math.random() * 20; f.grp.visible = false;
+          f.landing = false; f.state = 'gone'; f.timer = 12 + Math.random() * 20; f.grp.visible = false;
           continue;
-        } else if (f.y < floor) { f.y = floor; f.state = 'sit'; f.settle = 0.6; }
+        } else if (f.y < floor) { f.y = floor; f.state = 'sit'; f.settle = 0.6; f.landing = false; f.squashV = -6 - 2 * Math.min(3, -f.vy); f.hopIn = rng.range(5, 26) * (rng.chance(0.3) ? 0.1 : 1); }
       } else {
+        f.leap = follow(f.leap, 0, 0.04, dt); f.crouch = follow(f.crouch, f.hush > 0 ? 0.6 : 0, 0.12, dt); f.pitch = follow(f.pitch, 0, 0.05, dt);
+        f.hush -= dt; f.hopIn -= dt * lively;
         const lv = gate(f, out, rng, dt);
         if (lv === 'home') f.lv = 'hide'; // nowhere to walk to: it settles into the mud where it sits
         if (lv === 'out' && cursor && cursor.active && Math.hypot(cursor.x - f.x, cursor.z - f.z) < 1.0) this.jump(f);
+        // every so often it moves along the bank a little, mostly after dark or in the wet
+        if (lv === 'out' && f.state === 'sit' && f.hopIn < 0 && f.hush <= 0) f.hopIn = this.hop(f) ? 9 : rng.range(4, 10);
         f.croak -= dt;
         if (lv === 'out' && U.uNight.value > 0.4 && f.croak < 0) {
           f.croak = this.spec.gap[0] + Math.random() * (this.spec.gap[1] - this.spec.gap[0]);
@@ -971,13 +1209,19 @@ export class Frogs {
       showFade(f);
       // just landed: settle onto the bank's slope (it doesn't change while the frog sits still)
       if (f.settle > 0) { f.settle -= dt; groundTilt(f, f.x, f.z, f.heading, 0.4, dt, 10); }
+      // it lands on its front feet, sinks, and comes up again: one soft bounce
+      f.squashV += (-f.squash * 420 - f.squashV * 26) * dt; f.squash += f.squashV * dt;
+      const low = f.crouch * 0.18 - f.squash;
+      f.rig.scale.set(1 + low * 0.35, 1 - clamp(low, -0.2, 0.4), 1 + low * 0.2);
+      f.bend.w = f.leap;
       f.grp.position.set(f.x, f.y - 0.012 * (1 - f.fade), f.z);
-      f.grp.rotation.set((f.state === 'jump' ? -Math.atan2(f.vy, 1.6) * 0.6 : 0) - f.tp, f.heading, f.tr, 'YXZ');
+      f.grp.rotation.set(-f.pitch - f.tp + 0.1 * f.crouch, f.heading, f.tr);
       // (the throat merged back into the body only once it has quite settled)
-      applyLod(f, this.sets, f.pump < 0.004 && f.sac <= 0, this.spec.toad ? 0.2 : 0.12);
+      applyLod(f, this.sets, f.pump < 0.004 && f.sac <= 0 && f.leap < 0.004 && f.state === 'sit', this.spec.toad ? 0.2 : 0.12);
     }
   }
 }
+const FAN = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2], landed = { x: 0, y: 0, z: 0, wet: false };
 
 // ---------------- Grasshoppers (spawned from grass on click) ----------------
 export class Grasshoppers {
@@ -1009,6 +1253,7 @@ export class Grasshoppers {
       const a = Math.random() * Math.PI * 2, s = 1 + Math.random() * 1.5;
       h.x = x + Math.cos(a) * 0.3; h.z = z + Math.sin(a) * 0.3; h.y = groundAt(h.x, h.z) + 0.05;
       h.vx = Math.cos(a) * s; h.vz = Math.sin(a) * s; h.vy = 2.2 + Math.random() * 1.6;
+      h.turn = Math.atan2(h.vx, h.vz); h.rest = 0; h.fade = 1; h.pitch = 0.8; h.open = 0; h.going = false; h.buzz = Math.random() * 6; h.rate = 95 + Math.random() * 30;
       h.hops = 1 + Math.floor(Math.random() * 2);
     }
     this.ctx.audio && this.ctx.audio.play('hopper', { x, y: groundAt(x, z), z, gain: 0.6 });
@@ -1016,18 +1261,35 @@ export class Grasshoppers {
   update(dt) {
     for (const h of this.pool) {
       if (!h.active) continue;
-      h.vy -= 9.8 * dt;
-      h.x += h.vx * dt; h.y += h.vy * dt; h.z += h.vz * dt;
-      h.w.visible = h.vy > -1;
-      h.w.scale.x = 1 + Math.sin(U.uTime.value * 80) * 0.3;
-      const g = groundAt(h.x, h.z);
-      if (h.y < g) {
-        if (isWater(h.x, h.z)) { this.ctx.water.disturb(h.x, h.z, 0.2, 0.01); h.active = false; h.g.visible = false; continue; }
-        if (h.hops-- > 0) { h.y = g; h.vy = 2 + Math.random(); } else { h.active = false; h.g.visible = false; continue; }
+      if (h.rest > 0) {
+        // down in the grass a moment, then off again, or away into it
+        h.rest -= dt;
+        if (h.rest <= 0) { if (h.hops-- > 0) this.spring(h); else h.going = true; }
+        if (h.going) { h.fade -= dt * 2.5; h.rest = 1; if (h.fade <= 0) { h.active = h.g.visible = false; continue; } }
+      } else {
+        // (the wings carry it: it hangs a little at the top, and flutters down)
+        h.vy -= (h.vy < 0 ? 6.5 : 9.8) * dt;
+        h.x += h.vx * dt; h.y += h.vy * dt; h.z += h.vz * dt;
+        h.pitch = follow(h.pitch, Math.atan2(h.vy, Math.hypot(h.vx, h.vz)) * 0.6, 0.05, dt);
+        h.open = follow(h.open, h.vy > -2 ? 1 : 0, 0.04, dt);
+        h.buzz += dt * h.rate;
+        const g = groundAt(h.x, h.z);
+        if (h.y < g) {
+          if (isWater(h.x, h.z)) { this.ctx.water.disturb(h.x, h.z, 0.2, 0.01); h.active = false; h.g.visible = false; continue; }
+          h.y = g; h.rest = 0.35 + Math.random() * 0.9; h.pitch = 0.1; h.open = 0;
+        }
       }
+      h.w.visible = h.open > 0.05;
+      h.w.scale.x = h.open * (1 + Math.sin(h.buzz) * 0.35); h.w.rotation.z = Math.sin(h.buzz * 0.5) * 0.25;
       h.g.position.set(h.x, h.y, h.z);
-      h.g.rotation.set(0, Math.atan2(h.vx, h.vz), 0);
+      h.g.rotation.set(-h.pitch, h.turn, 0, 'YXZ');
+      h.g.scale.setScalar(1.6 * Math.max(0.01, smooth(h.fade)));
     }
+  }
+  spring(h) {
+    h.turn += (Math.random() - 0.5) * 1.4; h.rest = 0;
+    const s = 1 + Math.random() * 1.3;
+    h.vx = Math.sin(h.turn) * s; h.vz = Math.cos(h.turn) * s; h.vy = 1.9 + Math.random() * 1.2;
   }
 }
 
@@ -1093,7 +1355,17 @@ function deerModel() {
   return { body, neck, head, ears, fUp, fLo, hUp, hLo };
 }
 // the legs' hips and shoulders on the barrel: x, y, z, front
+const DEER_GEOM = [legGeom(-0.46, -0.11, -0.42, 0.105, -1), legGeom(-0.44, 0.005, -0.4, 0.05, 1)]; // hind, fore (see motion.js)
+// a walk: hind, then the fore on the same side, each foot down for well over half the stride
+const DEER_GAIT = { base: 0.52, gain: 0.36, reach: 0.52, duty: 0.63 }, DEER_FALL = [0.75, 0.25, 0.5, 0];
 const DEER_LEGS = [[0.1, 0.84, 0.33, 1], [-0.1, 0.84, 0.33, 1], [0.11, 0.88, -0.38, 0], [-0.11, 0.88, -0.38, 0]];
+// The neck bends along its length as it comes down (by uDip): its root stays set in the shoulders, instead of swinging
+// round with the rest and standing up behind the withers
+const NECK_GLSL = {
+  vertexHead: `uniform float uDip;
+vec3 dipBack(vec3 v, float y){ float a = -uDip * (1.0 - smoothstep(-0.12, 0.27, y)), c = cos(a), s = sin(a); return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }`,
+  vertex: { beginnormal_vertex: '$\n  objectNormal = dipBack(objectNormal, position.y);', begin_vertex: '$\n  transformed = dipBack(transformed, position.y);' },
+};
 // a leg's upper part on its hip or shoulder, and the cannon on its knee or hock
 function deerLeg(st, x, y, z, front, mat) {
   const g = new THREE.Group(); g.position.set(x, y, z);
@@ -1105,8 +1377,9 @@ function deerLeg(st, x, y, z, front, mat) {
 }
 
 // ---------------- Mule deer ----------------
-// A few browse the meadows: heads down, then up to look about with those big ears; they amble on a few steps,
-// and anything that comes too close sends them off in stiff-legged bounds.
+// A few browse the meadows: heads down, then up to look about with those big ears; they amble on a few steps, now and
+// then all the way down to the creek for a drink. Something moving near by brings the head up and both ears round; and
+// anything that comes too close sends them off in stiff-legged bounds.
 export class Deer {
   constructor(scene, ctx, count = 4) {
     this.ctx = ctx; this.list = [];
@@ -1138,7 +1411,7 @@ export class Deer {
     }
     for (let i = 0; i < count; i++) {
       const grp = new THREE.Group(), rig = new THREE.Group();
-      const bodyM = new THREE.Mesh(body, mat), neckM = new THREE.Mesh(neck, mat), headM = new THREE.Mesh(head, mat);
+      const bodyM = new THREE.Mesh(body, mat), uDip = { value: 0 }, neckM = new THREE.Mesh(neck, critterMaterial({ rough: 0.9, coat: 'hide', key: 'deer-neck', uniforms: { uDip }, ...NECK_GLSL })), headM = new THREE.Mesh(head, mat);
       rig.add(bodyM);
       const neckG = new THREE.Group(); neckG.position.set(0, 1.0, 0.44); neckG.add(neckM); rig.add(neckG);
       const headJ = new THREE.Group(); headJ.position.set(0, 0.34, 0.145); headJ.add(headM); neckG.add(headJ);
@@ -1161,8 +1434,9 @@ export class Deer {
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const { x, z } = homes[i], heading = rng.range(0, 6.28);
-      const d = { grp, rig, neck: neckG, headJ, legs, ears: earJ, parts: { whole, split }, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
+      const d = { grp, rig, stuck: 0, dip: uDip, neck: neckG, headJ, legs, ears: earJ, parts: { whole, split }, x, z, home: { x, z }, heading, headT: heading, avoidT: 0, avoidH: heading, fleeH: heading, tp: 0, tr: 0, state: 'browse', timer: rng.range(2, 8), phase: rng.range(0, 6), head: 1.6, tx: x, tz: z, speed: 0,
         bound: false, stance: false, stanceT: 0, stanceN: 0, airS: 0, chew: 0, chewing: false, chewT: rng.range(1, 4), earT: rng.range(3, 10), earF: [0, 0],
+          ...temper(rng), yawV: 0, amp: 0, crouch: 0, lookT: heading, lookIn: 0, hy: 0, hyN: 0, watch: 0, wx: 0, wz: 0, ears2: 0, bite: 1, biteT: 0, thirst: rng.range(25, 90), drink: false, tail: 0, ripT: 0, alarmed: 0,
         pick: { r: 0.9, label: 'Mule Deer', guide: 'deer', kind: 'deer', sys: this } };
       d.pick.obj = d;
       this.list.push(d);
@@ -1172,8 +1446,33 @@ export class Deer {
   scare(x, z, r) {
     for (const d of this.list) {
       if (d.state === 'flee' || Math.hypot(d.x - x, d.z - z) > r + 6) continue;
-      d.state = 'flee'; d.timer = this.rng.range(3, 4.5); d.fleeH = d.headT = Math.atan2(d.x - x, d.z - z) + this.rng.range(-0.4, 0.4); d.avoidT = 0;
+      d.state = 'flee'; d.drink = false; d.watch = 0; d.timer = this.rng.range(3, 4.5); d.fleeH = d.headT = Math.atan2(d.x - x, d.z - z) + this.rng.range(-0.4, 0.4); d.avoidT = 0;
     }
+  }
+  // something near by, not near enough to run from: up comes the head, and both ears, and it stares till it is sure
+  notice(x, z, r, k = 0.5) {
+    for (const d of this.list) {
+      const D = Math.hypot(d.x - x, d.z - z) * d.bold;
+      if (d.state === 'flee' || D > r + 9) continue;
+      if (D < 2 + 3 * k) { this.scare(x, z, 0); continue; }
+      d.watch = Math.max(d.watch, this.rng.range(1.8, 3.6)); d.wx = x; d.wz = z;
+    }
+  }
+  // the nearest place it can stand with its feet on dry bank and its muzzle over the creek, into d.tx, d.tz, d.drinkH
+  waterhole(d) {
+    let best = 34;
+    for (let i = -4; i <= 4; i++) {
+      const z = d.z + i * 3, c = streamCenter(z), side = Math.sign(d.x - c) || 1, hw = streamHalfW(z);
+      if (Math.abs(z) > BOUNDS - 4) continue;
+      for (let e = 0.6; e < 1.9; e += 0.15) {
+        const x = c + side * hw * e, h = Math.atan2(-side, side * streamSlope(z)), far = Math.hypot(x - d.x, z - d.z);
+        if (far >= best || groundAt(x, z) - waterLevel(z) > 0.45 || !this.okAt(x, z, h)) continue;
+        const mx = x + Math.sin(h) * 1.05, mz = z + Math.cos(h) * 1.05;
+        if (!isWater(mx, mz)) break;
+        best = far; d.tx = x; d.tz = z; d.drinkH = h; break;
+      }
+    }
+    return best < 34;
   }
   // somewhere a deer can stand: dry, gentle, in reach of the camera, its body (nose to rump) clear of rocks it can't
   // step over and of the trunks
@@ -1191,8 +1490,9 @@ export class Deer {
       const a = L[i], b = L[j], dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
       if (d >= min) continue;
       const ux = d > 1e-4 ? dx / d : 1, uz = d > 1e-4 ? dz / d : 0;
-      const push = (min - d) * (d < 1.0 ? 0.5 : Math.min(0.5, dt * 2.5));
-      for (const [o, s] of [[a, -1], [b, 1]]) {
+      const push = Math.min((min - d) * 0.5, dt * (d < 1.0 ? 2.4 : (min - d) * 2.5)); // (a shove, never a jump)
+      for (let s = -1; s < 2; s += 2) {
+        const o = s < 0 ? a : b;
         if (o.stance) continue;
         const nx = o.x + ux * push * s, nz = o.z + uz * push * s;
         if (Math.abs(nx) < BOUNDS && Math.abs(nz) < BOUNDS && this.okAt(nx, nz, o.heading)) { o.x = nx; o.z = nz; }
@@ -1203,55 +1503,90 @@ export class Deer {
     const rng = this.rng, t = U.uTime.value;
     this.separate(dt);
     for (const d of this.list) {
-      d.timer -= dt;
-      d.avoidT -= dt;
+      d.timer -= dt; d.avoidT -= dt; d.watch -= dt; d.lookIn -= dt; d.thirst -= dt;
       if (cursor && cursor.active && Math.hypot(cursor.x - d.x, cursor.z - d.z) < 4) this.scare(cursor.x, cursor.z, 0);
-      if (camPos && Math.hypot(camPos.x - d.x, camPos.z - d.z) < 7) this.scare(camPos.x, camPos.z, 0);
-      let headT = 0, speedT = 0, want = null;
+      if (camPos) {
+        const D = Math.hypot(camPos.x - d.x, camPos.z - d.z);
+        if (D < 7) this.scare(camPos.x, camPos.z, 0);
+        // coming closer: it has seen you, and makes up its mind (and once used to you there, gets on with its meal)
+        else if (D < 11 * d.bold) { if (d.alarmed <= 0) { d.watch = rng.range(2, 4); d.wx = camPos.x; d.wz = camPos.z; } d.alarmed = 12; }
+      }
+      d.alarmed -= dt;
+      let headT = 0, speedT = 0, want = null, still = false;
       if (d.state === 'browse') {
         headT = 1.9;
-        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(1.5, 4); }
+        // a few mouthfuls here, then a half step on to the next, all without lifting its head much
+        if ((d.biteT -= dt) < 0) { d.bite = rng.chance(0.3) ? 0 : 1; d.biteT = d.bite ? rng.range(1.5, 5) : rng.range(0.7, 1.6); if (!d.bite) d.headT = d.heading + rng.range(-0.5, 0.5); }
+        if (!d.bite) { headT = 1.72; speedT = 0.3; want = d.headT; }
+        if (d.lookIn < 0) { d.lookIn = rng.range(1.2, 3.5); d.lookT = d.heading + rng.range(-0.35, 0.35); }
+        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(1.5, 4); d.lookIn = 0; }
       } else if (d.state === 'look') {
         headT = -0.1;
+        // look one way, hold it, look another
+        if (d.lookIn < 0) { d.lookIn = rng.range(0.9, 2.6) / d.brisk; d.lookT = d.heading + rng.range(-1.1, 1.1); }
         if (d.timer < 0) {
-          if (rng.chance(0.5)) {
-            d.state = 'walk'; d.timer = 6;
+          if (d.thirst < 0 && this.waterhole(d)) { d.state = 'walk'; d.drink = true; d.timer = 75; d.thirst = rng.range(240, 480); }
+          else if (rng.chance(0.4)) {
+            d.state = 'walk'; d.timer = 14;
             const a = rng.range(0, 6.28), r = rng.range(2, 6);
             d.tx = d.home.x + Math.sin(a) * r; d.tz = d.home.z + Math.cos(a) * r;
-          } else { d.state = 'browse'; d.timer = rng.range(3, 9); }
+          } else { d.state = 'browse'; d.timer = rng.range(4, 11); }
         }
       } else if (d.state === 'walk') {
-        headT = 0.5; speedT = 0.7;
-        const dx = d.tx - d.x, dz = d.tz - d.z;
+        headT = 0.5; speedT = 0.78 * d.brisk;
+        const dx = d.tx - d.x, dz = d.tz - d.z, left = Math.hypot(dx, dz);
         want = Math.atan2(dx, dz);
-        if (Math.hypot(dx, dz) < 0.4 || d.timer < 0) { d.state = 'browse'; d.timer = rng.range(3, 9); want = null; }
+        speedT = stopSpeed(left, 0.6, speedT);
+        if (left < 0.35 || d.timer < 0) {
+          want = null; d.state = 'browse'; d.timer = rng.range(4, 11); d.bite = 1; d.biteT = 2;
+          if (d.drink && left < 0.35) { d.state = 'drink'; d.timer = rng.range(7, 13); }
+          else if (left > 14) this.rehome(d);
+          d.drink = false;
+        }
+      } else if (d.state === 'drink') {
+        // square on to the water, a last look, and down to it; up once in a while, water running off its chin
+        d.headT = d.lookT = d.drinkH; still = true;
+        const set = Math.abs(wrapAngle(d.drinkH - d.heading)) < 0.25;
+        if (!set) want = d.drinkH;
+        headT = set && Math.sin((d.timer + d.beat) * 0.9) > -0.75 ? 2.02 : 0.1;
+        if (d.head > 1.85 && (d.ripT -= dt) < 0) {
+          d.ripT = rng.range(0.5, 0.8);
+          const r = 1.05 * d.grp.scale.x, mx = d.x + Math.sin(d.heading) * r, mz = d.z + Math.cos(d.heading) * r;
+          if (isWater(mx, mz)) this.ctx.water && this.ctx.water.disturb(mx, mz, 0.12, 0.006);
+        }
+        if (d.timer < 0) { d.state = 'look'; d.timer = rng.range(2, 4); d.lookIn = 0; }
       } else if (d.state === 'flee') {
         headT = -0.25; want = d.fleeH;
         // the flight ends on a landing, hooves planted, never in mid-air
-        if (d.timer < 0 && d.stance) { d.state = 'look'; d.timer = rng.range(3, 6); d.bound = false; d.stance = false; d.speed = 0; d.headT = d.heading; want = null; this.rehome(d); }
+        if (d.timer < 0 && d.stance) { d.state = 'look'; d.timer = rng.range(3, 6); d.bound = false; d.stance = false; d.speed = 0; d.yawV = 0; d.headT = d.heading; want = null; d.watch = d.timer; d.wx = d.x - Math.sin(d.fleeH) * 9; d.wz = d.z - Math.cos(d.fleeH) * 9; this.rehome(d); }
       }
+      // staring at something: whatever it was doing waits
+      if (d.watch > 0 && d.state !== 'flee') { headT = -0.18; speedT = 0; want = null; d.lookT = Math.atan2(d.wx - d.x, d.wz - d.z); d.lookIn = 0.8; d.timer = Math.max(d.timer, 0.5); d.headT = d.heading; }
+      else if (d.state === 'walk' || d.state === 'flee') d.lookT = d.headT;
       const fleeing = d.state === 'flee';
       // round boulders, trunks, water, steep banks and the valley's edge: the nearest clear line, held a moment
       if (want !== null) {
         if (d.avoidT > 0) d.headT = d.avoidH;
         else {
-          const h = steer(d, want, (hh) => this.pathOK(d, hh, fleeing ? 3 : 1.4));
-          if (h === null) { if (fleeing) { d.avoidH = d.headT = d.heading + 1.3; d.avoidT = 0.8; } else { d.state = 'browse'; d.timer = rng.range(3, 9); } }
+          const h = still ? want : steer(this, d, want, fleeing ? 3 : speedT < 0.4 ? 0.6 : 1.4);
+          if (h === null) { if (fleeing) { d.avoidH = d.headT = d.heading + 1.3; d.avoidT = 0.8; } else { d.state = 'browse'; d.drink = false; d.bite = 1; d.biteT = 3; d.timer = rng.range(3, 9); } }
           else { d.headT = h; if (h !== want) { d.avoidH = h; d.avoidT = 0.6; } }
         }
       }
       // turn at a capped rate: an easy amble, a quick wheel when bolting; in a bound only mid-flight, never with the
       // hooves planted or near the ground
       const mid = fleeing || d.bound ? (d.bound && !d.stance ? sstep(0, 0.15, d.airS) * sstep(1, 0.85, d.airS) : 0) : 1;
+      const h0 = d.heading;
       if (mid > 0) {
-        const h = turnToward(d.heading, d.headT, (fleeing ? 10 : 1.6) * dt * mid);
-        if (h !== d.heading && this.pen(d.x, d.z, h) <= Math.max(0, this.pen(d.x, d.z, d.heading))) d.heading = h;
-      }
+        // (walking, the turn comes as it steps: it goes round in a curve, never on the spot like a turntable)
+        const h = steerYaw(d, d.heading, d.headT, fleeing ? 4.5 * mid : want === null ? 0.7 : 0.35 + 0.9 * Math.min(1, Math.max(d.speed, d.stuck) / 0.6), fleeing ? 40 : 2.6, dt);
+        if (h !== d.heading) { if (this.pen(d.x, d.z, h) <= Math.max(0, this.pen(d.x, d.z, d.heading))) d.heading = h; else d.yawV = 0; }
+      } else d.yawV = 0;
       let hop = 0;
       if (fleeing || d.bound) {
         // Stotting (TR-133): stiff-legged bounds. A push-off and a landing with all four hooves planted (at least
         // two frames, no slip, no turning), and the ground covered only in the air.
-        const AIR = 0.62, STANCE = 0.05, H = 0.6, V = 6.5;
+        const AIR = 0.62, STANCE = 0.1, H = 0.6, V = 6.5;
         if (!d.bound) { d.bound = true; d.stance = true; d.stanceT = 0; d.stanceN = 0; d.speed = 0; }
         if (d.stance) {
           d.stanceT += dt; d.stanceN++;
@@ -1265,49 +1600,76 @@ export class Deer {
         }
         const s = d.stance ? 0 : d.airS;
         hop = 4 * H * s * (1 - s);
-        // straight legs to push off and to land, tucked under through the middle of the flight
+        // it gives as it lands and as it gathers itself, then straight legs to push off and to land, tucked under through
+        // the middle of the flight; nose up as it rises, down as it comes in
+        const give = d.stance ? 0.075 * Math.sin(Math.PI * Math.min(1, d.stanceT / STANCE)) : 0;
+        d.crouch = give; d.buck = (d.stance ? 0 : 0.13 * Math.sin(2 * Math.PI * s) * sstep(0, 0.1, s) * sstep(1, 0.9, s));
         const tuck = sstep(0.04, 0.3, s) * sstep(0.96, 0.7, s);
-        for (const l of d.legs) {
-          const front = l.userData.front;
+        for (let i = 0; i < d.legs.length; i++) {
+          const l = d.legs[i], front = l.userData.front;
+          if (give > 0) { const g = DEER_GEOM[front ? 1 : 0]; kneeBend(g, g.ay + g.by + give, g.az + g.bz); l.rotation.x = legNow.hip; l.userData.j.rotation.x = legNow.knee; continue; }
           l.rotation.x = (front ? -1 : 1) * 0.3 * tuck;
           l.userData.j.rotation.x = (front ? 1 : -1) * 1.0 * tuck;
         }
+        d.amp = 0;
       } else {
-        d.speed += (speedT - d.speed) * Math.min(1, dt * 3);
-        if (d.speed > 0.05) {
-          const nx = d.x + Math.sin(d.heading) * d.speed * dt, nz = d.z + Math.cos(d.heading) * d.speed * dt;
-          if (mayMove(this.ok, this.pen, d.x, d.z, d.heading, nx, nz, d.heading)) { d.x = nx; d.z = nz; } else { d.speed *= 0.5; d.avoidT = 0; }
+        d.buck = 0;
+        d.speed = approach(d.speed, speedT, 0.9, 1.4, dt);
+        let moved = 0;
+        if (d.speed > 0.02) {
+          const step = d.speed * dt, nx = d.x + Math.sin(d.heading) * step, nz = d.z + Math.cos(d.heading) * step;
+          if (mayMove(this.ok, this.pen, d.x, d.z, d.heading, nx, nz, d.heading)) { d.x = nx; d.z = nz; moved = step; } else { d.speed *= 0.5; d.avoidT = 0; }
         }
-        d.phase += dt * d.speed * 7;
-        for (let i = 0; i < d.legs.length; i++) {
-          const l = d.legs[i], front = l.userData.front, sgn = front ? 1 : -1;
-          const ph = d.phase + (i === 0 || i === 3 ? 0 : Math.PI) + (front ? 0 : 0.6), k = Math.min(1, d.speed);
-          l.rotation.x = Math.sin(ph) * 0.38 * k;
-          l.userData.j.rotation.x = sgn * Math.max(0, Math.sin(ph + 1.7)) * 0.75 * k;
-        }
+        // no way through: it steps round to face elsewhere, and soon gives up and goes back to its grazing
+        if (d.state === 'walk' && speedT > 0.1) {
+          if (moved > 0.15 * dt) d.stuck = Math.max(0, d.stuck - dt);
+          else if ((d.stuck += dt) > 1.5) { d.stuck = 0; d.state = 'browse'; d.drink = false; d.bite = 1; d.biteT = 2; d.timer = rng.range(4, 11); d.headT = d.heading; }
+        } else d.stuck = 0;
+        // the walk: each hoof set down ahead and left where it is while the body goes over it (motion.js), the knees and
+        // hocks folding to reach it; it steps round, too, when it turns where it stands
+        const k = d.grp.scale.x, round = Math.abs(wrapAngle(d.heading - h0)) * 0.4, v = (moved + round) / Math.max(dt, 1e-4) / k, G = strideOf(DEER_GAIT, v, gaitNow);
+        d.phase += (moved + round) / k / G.stride; if (d.phase > 1e4) d.phase -= 1e4;
+        d.amp = follow(d.amp, Math.min(1, v / 0.12), 0.12, dt);
+        const A = d.amp, duty = G.duty, sweep = G.sweep;
+        // (it stands a little lower to reach fore and aft, and rides up over each planted leg)
+        d.crouch = A * (0.035 + 0.35 * sweep * sweep * (0.35 + 0.1 * Math.cos(d.phase * Math.PI * 4)));
+        if (A > 0.003) for (let i = 0; i < d.legs.length; i++) {
+          const l = d.legs[i], front = l.userData.front, g = DEER_GEOM[front ? 1 : 0];
+          foot(d.phase + DEER_FALL[i], duty);
+          kneeBend(g, g.ay + g.by + d.crouch + footNow.lift * A * (front ? 0.13 : 0.1), g.az + g.bz + footNow.x * sweep * A);
+          l.rotation.x = legNow.hip; l.userData.j.rotation.x = legNow.knee;
+        } else if (d.lodMode === 0 || A === 0) for (let i = 0; i < d.legs.length; i++) { d.legs[i].rotation.x = 0; d.legs[i].userData.j.rotation.x = 0; }
       }
-      d.head += (headT - d.head) * Math.min(1, dt * 2.5);
+      // (up fast when something stirs, down again in its own time)
+      d.head = follow(d.head, headT, d.watch > 0 || fleeing ? 0.16 : headT < d.head ? 0.3 : 0.5, dt);
       // calm idles (TR-129, owner Q14: slow and rare): grazing, now and then a few seconds of slow chewing, the head
       // nodding a little with each bite and drifting side to side; and every several seconds one ear flicked
       d.chewT -= dt;
       if (d.chewT < 0) { d.chewing = !d.chewing; d.chewT = d.chewing ? rng.range(3, 6) : rng.range(3, 8); }
-      d.chew += ((d.state === 'browse' && d.head > 1.4 && d.chewing ? 1 : 0) - d.chew) * Math.min(1, dt * 2);
+      d.chew += (((d.state === 'browse' && d.bite || d.state === 'drink') && d.head > 1.4 && (d.chewing || d.state === 'drink') ? 1 : 0) - d.chew) * Math.min(1, dt * 2);
       // the neck swings down to graze and up to look; the head stays nearer level, down to vertical when grazing
-      d.neck.rotation.x = d.head * 1.1;
-      d.neck.rotation.y = Math.sin(t * 0.3 + d.home.x) * 0.08 * sstep(0.8, 1.6, d.head);
-      d.headJ.rotation.x = -0.58 * d.neck.rotation.x + Math.max(0, Math.sin(t * Math.PI * 2 * 1.1 + d.home.z)) * 0.06 * d.chew;
+      // Neck and head both lead a turn, the head further; and as it walks the head nods once a step, holding level
+      const step2 = d.amp * Math.sin(d.phase * Math.PI * 4 + 0.6);
+      leadHead(d, d.heading, d.lookT, 1.3, d.watch > 0 ? 0.13 : 0.32, dt);
+      d.hyN = follow(d.hyN, d.hy, 0.22, dt);
+      const low = sstep(0.6, 1.5, d.head);
+      d.neck.rotation.set(d.head * 1.1 + 0.035 * step2, d.hyN * lerp(0.5, 0.45, low), 0);
+      d.dip.value = d.neck.rotation.x;
+      d.headJ.rotation.set(-0.58 * d.head * 1.1 - 0.03 * step2 + Math.max(0, Math.sin((t + d.beat) * Math.PI * 2 * 1.1)) * 0.06 * d.chew, d.hy * lerp(0.6, 0.3, low), 0);
       // (one ear at a time, every several seconds per deer)
       d.earT -= dt;
       if (d.earT < 0 && !fleeing) { d.earF[rng.int(0, 1)] = 1; d.earT = rng.range(6, 15); }
+      // (laid back in flight, cupped forward at whatever it is watching)
+      d.ears2 = follow(d.ears2, fleeing ? 0.35 : d.watch > 0 ? -0.5 : 0, 0.12, dt);
       for (let i = 0; i < 2; i++) {
         d.earF[i] = Math.max(0, d.earF[i] - dt / 0.35);
         const e = d.ears[i], f = Math.sin(Math.PI * d.earF[i]) * 0.45;
         // a flick swivels the ear back and drops it a little; in flight both are laid back
-        e.rotation.y = e.userData.side * (f + (fleeing ? 0.35 : 0));
+        e.rotation.y = e.userData.side * (f + d.ears2);
         e.rotation.x = f * 0.25;
       }
       // (the body's lean and lie are held while the hooves are planted, so they can't slide)
-      if (mid > 0) { d.rig.rotation.x = 0.03 * sstep(0.8, 1.2, d.head); groundTilt(d, d.x, d.z, d.heading, 0.22, dt, 4 * mid); }
+      if (mid > 0) { d.rig.rotation.x = 0; groundTilt(d, d.x, d.z, d.heading, 0.22, dt, 4 * mid); }
       // in a bound, ride high enough that no hoof meets a slope (or a bank) before the rest: the ground under the fore
       // and hind hooves, allowing for the body's pitch; settled back down gently once standing
       const g = groundAt(d.x, d.z);
@@ -1315,11 +1677,11 @@ export class Deer {
         const sp = Math.sin(d.tp), sh = Math.sin(d.heading), ch = Math.cos(d.heading);
         d.lift = Math.max(0, groundAt(d.x + sh * 0.36, d.z + ch * 0.36) - 0.36 * sp - g, groundAt(d.x - sh * 0.38, d.z - ch * 0.38) + 0.38 * sp - g);
       } else d.lift = (d.lift || 0) * Math.max(0, 1 - dt * 4);
-      d.grp.position.set(d.x, g + hop + d.lift, d.z);
-      d.grp.rotation.set(-d.tp, d.heading, d.tr);
+      d.grp.position.set(d.x, g + hop + d.lift - d.crouch * d.grp.scale.x, d.z);
+      d.grp.rotation.set(-d.tp - (d.buck || 0), d.heading, d.tr);
       // legs still (standing, not in a bound): the barrel and legs as one mesh. A deer is big, so even the far level
       // keeps its legs on their joints while it walks
-      const px = screenPx(d.x, d.grp.position.y, d.z, 1.8), L = lodLevel(d, px), mode = !d.bound && d.speed < 0.01 ? 1 : 0;
+      const px = screenPx(d.x, d.grp.position.y, d.z, 1.8), L = lodLevel(d, px), mode = !d.bound && d.amp < 0.004 ? 1 : 0;
       if (mode !== d.lodMode || L !== d.lodL) {
         d.lodMode = mode; d.lodL = L;
         const st = this.sets[L];
@@ -1377,15 +1739,16 @@ export class Snakes {
       ...eyes(0.0098, 0.0118, 0.322, 0.0022, [0.015, 0.012, 0.01], null, 1, 0.22)]));
     const geo = geos[0];
     for (let i = 0; i < count; i++) {
-      const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 } };
-      const { mat, uFade } = fadeMaterial({ key: 'snake-fade', coat: 'scales', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp;',
-        vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);' } });
+      const u = { uPhase: { value: rng.range(0, 6) }, uAmp: { value: 0.03 }, uCurve: { value: new THREE.Vector2() } };
+      const { mat, uFade } = fadeMaterial({ key: 'snake-fade', coat: 'scales', rough: 0.4, uniforms: u, vertexHead: 'uniform float uPhase, uAmp; uniform vec2 uCurve;',
+        vertex: { begin_vertex: '$\n  transformed.x += sin(position.z * 16.0 + uPhase) * uAmp * (0.3 + clamp(0.32 - position.z, 0.0, 0.7) * 1.5);\n  transformed.x += 0.5 * uCurve.x * position.z * position.z + uCurve.y * pow(max(0.0, position.z - 0.18), 2.0) * 9.0;' } });
       const grp = new THREE.Group(), mesh = new THREE.Mesh(geo, mat); grp.add(mesh);
       grp.scale.setScalar(1.3);
       grp.rotation.order = 'YXZ';
       grp.traverse((o) => { o.castShadow = true; });
       scene.add(grp);
       const s = gated({ grp, mesh, u, uFade, state: 'bask', timer: 0, speed: 0, tp: 0, tr: 0, y: 0, home: { x: 0, z: 0 }, swimCool: rng.range(10, 40), ripT: 0, wet: false,
+        ...temper(rng), yawV: 0, curve: 0, look: 0, lookT: 0, lookIn: rng.range(1, 5), pause: 0, alert: 0,
         pick: { r: 0.3, label: 'Western Terrestrial Garter Snake', guide: 'gartersnake', kind: 'snake', sys: this } });
       s.pick.obj = s;
       this.place(s);
@@ -1410,6 +1773,15 @@ export class Snakes {
     for (const s of this.list) if (s.lv === 'out' && s.state !== 'gone' && s.state !== 'flee' && s.state !== 'swim' && Math.hypot(s.x - x, s.z - z) < r) {
       s.state = 'flee'; s.timer = this.rng.range(2, 3); s.headT = Math.atan2(s.x - x, s.z - z);
       this.ctx.audio && this.ctx.audio.play('rustle', { x: s.x, y: groundAt(s.x, s.z), z: s.z, gain: 0.25, size: 0.3 });
+    }
+  }
+  // something near by: it stops where it is, head turned to it; very close, it goes
+  notice(x, z, r, k = 0.5) {
+    for (const s of this.list) {
+      if (s.lv !== 'out' || (s.state !== 'bask' && s.state !== 'go')) continue;
+      const d = Math.hypot(s.x - x, s.z - z) * s.bold;
+      if (d < r * 0.3 * k) this.scare(x, z, r);
+      else if (d < r * 0.8) { s.pause = this.rng.range(1.5, 3.5); s.lookT = clamp(wrapAngle(Math.atan2(x - s.x, z - s.z) - s.heading), -1, 1); s.lookIn = s.pause; }
     }
   }
   // the body (snout to tail, ~0.8 m) on land at (x, z): clear of rocks and trunks
@@ -1482,11 +1854,16 @@ export class Snakes {
         if (s.timer < 0) { s.swimH = Math.atan2(Math.sign(s.x - streamCenter(s.z)) || 1, 0); s.timer = 20; } // too long: make for the nearer bank
         s.headT = s.swimH;
       }
-      // turn at a capped rate, without swinging the body into a rock or a trunk
-      const nh = turnToward(s.heading, s.headT, (s.state === 'flee' ? 10 : 4) * dt);
-      if (nh !== s.heading && (this.okAt(s, s.x, s.z, nh) || (!this.okAt(s, s.x, s.z, s.heading) && !isWater(s.x, s.z) && bodyPen(s.x, s.z, nh, 0.4, 0.08) <= Math.max(0, bodyPen(s.x, s.z, s.heading, 0.4, 0.08))))) s.heading = nh;
+      // now and then it stops along the way, head up, then pours on
+      s.pause -= dt;
+      if (s.state === 'go' && s.pause < -1.2 && rng.next() < dt * 0.5) s.pause = rng.range(0.4, 1.4);
+      if (s.pause > 0 && s.state === 'go') { speedT = 0; s.timer += dt; }
+      // A snake can't turn where it lies: it goes round in a curve, the body following the head's own path, so the turn
+      // comes only as fast as it is moving (without swinging the body into a rock or a trunk)
+      const err0 = Math.abs(angleDiff(s.heading, s.headT)), nh = steerYaw(s, s.heading, s.headT, Math.min(s.state === 'flee' ? 5 : 2.5, 0.05 + s.speed * 3.2), 14, dt);
+      if (nh !== s.heading) { if (this.okAt(s, s.x, s.z, nh) || (!this.okAt(s, s.x, s.z, s.heading) && !isWater(s.x, s.z) && bodyPen(s.x, s.z, nh, 0.4, 0.08) <= Math.max(0, bodyPen(s.x, s.z, s.heading, 0.4, 0.08)))) s.heading = nh; else s.yawV = 0; }
       const err = Math.abs(angleDiff(s.heading, s.headT));
-      s.speed += (speedT * (s.state === 'swim' ? Math.max(0, Math.cos(err)) ** 2 : 1) - s.speed) * Math.min(1, dt * 4);
+      s.speed = approach(s.speed, speedT * (s.state === 'swim' ? Math.max(0, Math.cos(err)) ** 2 : err0 > 1.2 ? 0.6 : 1), s.state === 'flee' ? 3.5 : 0.5, 1.2, dt);
       const nx = s.x + Math.sin(s.heading) * s.speed * dt, nz = s.z + Math.cos(s.heading) * s.speed * dt;
       if (s.state === 'swim') {
         if (this.okAt(s, nx, nz, s.heading) && inView(nx, nz, 1)) { s.x = nx; s.z = nz; }
@@ -1509,6 +1886,13 @@ export class Snakes {
       } else { s.x = nx; s.z = nz; }
       // the wave stays put on the ground as the body slides through it; a little wider swimming
       s.u.uPhase.value += s.speed * 16 * dt / 1.3;
+      if (s.u.uPhase.value > 1e4) s.u.uPhase.value %= Math.PI * 2;
+      // the body lies along the curve it is on, and the head looks about on its own
+      s.curve = follow(s.curve, clamp(1.3 * s.yawV / Math.max(0.12, s.speed), -4, 4) * Math.min(1, s.speed / 0.1), 0.18, dt);
+      s.lookIn -= dt;
+      if (s.lookIn < 0) { s.lookIn = rng.range(1.5, 6); s.lookT = s.state === 'bask' ? rng.range(-0.9, 0.9) : 0; }
+      s.look = follow(s.look, s.speed > 0.05 ? clamp(angleDiff(s.heading, s.headT), -0.8, 0.8) : s.lookT, 0.25, dt);
+      s.u.uCurve.value.set(s.curve, s.look * 0.45);
       const afloat = s.state === 'swim' && isWater(s.x, s.z);
       s.u.uAmp.value += ((afloat ? 0.045 : 0.03) - s.u.uAmp.value) * Math.min(1, dt * 2);
       if (afloat) {

@@ -397,12 +397,12 @@ async function boot() {
   app.hoppers = new Grasshoppers(scene, ctx);
   app.under = new UnderRock(scene, ctx);
   takeShade(scene);
-  const atRest = { y: (o) => o.y }, perched = { y: (o) => o.y, on: (o) => o.state === 'perch' };
+  const atRest = { y: (o) => o.y }, down = { y: (o) => o.y, on: (o) => o.state === 'sit' || o.state === 'crouch' }, perched = { y: (o) => o.y, on: (o) => o.state === 'perch' };
   app.contact = new ContactShadows(scene, [
     { list: app.chipmunks.list, len: 0.36, wid: 0.2 }, { list: app.squirrels.list, len: 0.46, wid: 0.26 }, { list: app.cottontails.list, len: 0.56, wid: 0.34 },
     { list: app.deer.list, len: 1.7, wid: 0.8 }, { list: app.herons, len: 0.6, wid: 0.36 },
     { list: app.lizards.list, len: 0.3, wid: 0.12, ...atRest }, { list: app.whiptails.list, len: 0.36, wid: 0.13, ...atRest },
-    { list: app.frogs.list, len: 0.1, wid: 0.1, y: (o) => o.y, on: (o) => o.state === 'sit' }, { list: app.toads.list, len: 0.2, wid: 0.18, y: (o) => o.y, on: (o) => o.state === 'sit' },
+    { list: app.frogs.list, len: 0.1, wid: 0.1, ...down }, { list: app.toads.list, len: 0.2, wid: 0.18, ...down },
     { list: app.dippers.list, len: 0.22, wid: 0.18, ...perched }, { list: app.kingfishers.list, len: 0.24, wid: 0.18, ...perched },
   ]);
   app.critterList = [app.fish, app.butterflies, app.dragonflies, app.ravens, app.hawks, app.dippers, app.kingfishers, ...app.herons, app.chipmunks, app.squirrels, app.cottontails, app.deer,

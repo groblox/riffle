@@ -137,6 +137,8 @@ export class Boats {
       const b = L[i], ev = stepBoat(b, E, dt);
       if (ev) this.happened(b, ev);
       if (b.mode === 'sail' && Math.random() < dt * 1.3) a.interact.disturb(b.x, b.z, 0.16, 0.003);
+      // (it slips by: those on the bank look up as it passes)
+      if (b.mode === 'sail' && Math.random() < dt * 0.8) a.interact.noticeAll(b.x, b.z, 2.4, 0.1);
       const ending = b.mode === 'gone' || b.mode === 'aground' || b.age > LIFE;
       if (ending && !b.told) { b.told = true; this.journey(b); }
       b.fade = clamp(b.fade + (ending && (b.mode !== 'aground' || b.t > 12) ? -dt / 2.5 : dt / 0.25), 0, 1);
