@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import {
   WF_Z, WF_LEN, streamCenter, streamSlope, waterLevel, profileGLSL, waterExt,
 } from './shape.js';
-import { U, fogGLSL } from '../core/env.js';
+import { U, SUN_SHADOW, fogGLSL, sunShadowGLSL } from '../core/env.js';
 import { sharedTextures } from '../gfx/textures.js';
 import { Hydro, SIM } from './hydro.js';
 import { clamp, smoothstep } from '../noise.js';
@@ -96,10 +96,7 @@ uniform sampler2D tDetail;
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
 uniform sampler2D tRefl;
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform mat4 uReflMatrix;
+${sunShadowGLSL}uniform mat4 uReflMatrix;
 uniform float uReflY;
 uniform float uReflOn;
 uniform mat4 uInvProj;
@@ -122,7 +119,6 @@ uniform float uRain;
 uniform float uNight;
 uniform float uSeason;
 uniform float uSnow;
-uniform float uShadowSize;
 uniform vec4 uFirePos;
 uniform sampler2D tChuteCov;
 ${profileGLSL}
@@ -332,20 +328,7 @@ void main(){
   vec3 refr = texture2D(tScene, ruv).rgb;
 
   // shadow at the surface
-  float shadow = 1.0;
-  if (uShadowOn > 0.5) {
-    vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-    sc.xyz /= sc.w;
-    if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      float s = 0.0;
-      vec2 ts = vec2(1.5 / uShadowSize);
-      s += texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0008));
-      s += texture(tShadow, vec3(sc.xy + vec2( ts.x, -ts.y), sc.z - 0.0008));
-      s += texture(tShadow, vec3(sc.xy + vec2(-ts.x,  ts.y), sc.z - 0.0008));
-      s += texture(tShadow, vec3(sc.xy + vec2( ts.x,  ts.y), sc.z - 0.0008));
-      shadow = s * 0.25;
-    }
-  }
+  float shadow = sunShadowAt(wp, 1.5, 0.4);
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
 
   // absorption & buoyant subsurface bubble plumes (seasonal optics: vibrant emerald summer -> crisp clear autumn -> cold deep teal winter)
@@ -612,13 +595,13 @@ export class Water {
       tHgt: { value: null }, tVel: { value: null }, tBed: { value: this.hydro.bedTex }, tFlow: { value: this.flowTex }, tDetail: { value: this.detailTex },
       uWaveDist: { value: 30 }, uProj: { value: new THREE.Matrix4() }, uSsrSteps: { value: 24 }, uSsrDist: { value: 40 },
       tScene: { value: null }, tDepth: { value: null }, tRefl: { value: null },
-      tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
+      ...SUN_SHADOW,
       uReflMatrix: { value: new THREE.Matrix4() }, uReflY: { value: 0 }, uReflOn: { value: 1 },
       uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
       uResolution: { value: new THREE.Vector2(1, 1) }, uSimTexel: { value: new THREE.Vector2(1 / SIM.W, 1 / SIM.H) },
       uTime: U.uTime, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity, uSkyAmb: U.uSkyAmb,
       uZenith: U.uZenith, uHorizon: U.uHorizon, uNoise: U.uNoise, uWind: U.uWind, uRain: U.uRain, uNight: U.uNight, uSeason: U.uSeason, uSnow: U.uSnow,
-      uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
+      uFirePos: U.uFirePos,
       uProfile: U.uProfile, tChuteCov: { value: new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) },
       uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
     };
@@ -882,7 +865,7 @@ export class Water {
     // a new shadow map waits for the main pass: drawn in this one it would miss everything the mirror leaves out (the
     // animals had no shadow whenever the two fell on one frame). The mirror makes do with the last one,
     // if there is one (none on the first frame, or just after a change of quality)
-    const shadow = r.shadowMap.needsUpdate && !!this.sun?.shadow.map;
+    const shadow = r.shadowMap.needsUpdate && SUN_SHADOW.uShadowOn.value > 0;
     if (shadow) r.shadowMap.needsUpdate = false;
     r.setRenderTarget(this.reflRT);
     r.setClearColor(0x000000, 1);
@@ -905,18 +888,7 @@ export class Water {
     this.bindState();
   }
 
-  bindShadow(sunLight) {
-    const u = this.uniforms;
-    const sm = sunLight.shadow.map;
-    this.sun = sunLight;
-    if (sm && sm.depthTexture) {
-      u.tShadow.value = sm.depthTexture;
-      u.uShadowMatrix.value.copy(sunLight.shadow.matrix);
-      u.uShadowOn.value = 1;
-    } else u.uShadowOn.value = 0;
-  }
-
-  bindFrame(pipeline, camera, sunLight) {
+  bindFrame(pipeline, camera) {
     const u = this.uniforms;
     u.tScene.value = pipeline.rtScene.texture;
     u.tDepth.value = pipeline.rtScene.depthTexture;
@@ -925,6 +897,5 @@ export class Water {
     u.uProj.value.copy(camera.projectionMatrix);
     this.updateDetail(camera);
     u.uCamWorld.value.copy(camera.matrixWorld);
-    this.bindShadow(sunLight);
   }
 }

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import * as THREE from 'three';
 import * as shape from '../src/world/shape.js';
 import { Hydro, SIM } from '../src/world/hydro.js';
 import { Waterfall, dripLine, icicleRadius } from '../src/world/waterfall.js';
@@ -15,6 +16,10 @@ import { bodyWave, swimEnvelope } from '../src/critters/fish.js';
 import { contactAlpha } from '../src/critters/contact.js';
 import { listPicks } from '../src/critters/kit.js';
 import { kdClusters } from '../src/world/rocks.js';
+import { SEAT, erraticContact, erraticFoot, erraticShape, skyShut } from '../src/world/erratic.js';
+import { makeErraticGeometry } from '../src/world/rockgen.js';
+import { Sky, canyonBox } from '../src/world/sky.js';
+import { RNG } from '../src/noise.js';
 import { bubbleLoop } from '../src/audio/bubbles.js';
 import { job } from '../src/core/jobs.js';
 
@@ -218,4 +223,134 @@ test('the bubble loops are finite and of one loudness, and jobs run without a wo
   const all = [...left, ...right], rms = Math.sqrt(all.reduce((a, v) => a + v * v, 0) / all.length);
   assert.ok(all.every(Number.isFinite) && Math.abs(rms - 0.1) < 1e-3, `rms ${rms}`);
   await assert.rejects(job('none', () => { throw new Error('as it should'); }), /as it should/);
+});
+
+// ---- the glacial erratic ----
+const E = shape.ERRATIC, erraticMid = () => groundAt(E.x, E.z) + SEAT.up;
+
+test('the erratic is a massive block that draws in under its own girth, not a wall run down to the ground', () => {
+  const f = erraticShape(), contact = erraticContact(), mid = erraticMid();
+  let undercut = 0, sides = 0;
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+    let girth = 0, prev = null, sheer = 0, longest = 0;
+    for (let y = -0.98; y <= 0.98; y += 0.02) {
+      const h = Math.sqrt(1 - y * y), [r, crack] = f(c * h, y, s * h);
+      assert.ok(Number.isFinite(r) && r > 7 && r < 26 && crack >= 0 && crack <= 1, `radius ${r} m, crack ${crack}`);
+      const out = h * r, up = y * r;
+      girth = Math.max(girth, out);
+      // an extruded side is dead vertical for many metres on end
+      if (prev && Math.abs(out - prev[0]) < 0.02 * Math.abs(up - prev[1])) sheer += up - prev[1]; else sheer = 0;
+      longest = Math.max(longest, sheer); prev = [out, up];
+    }
+    const foot = contact(a);
+    assert.ok(foot > 7, `nothing under it on bearing ${i * 5}: it would hang over the slope`);
+    assert.ok(longest < 5, `${longest.toFixed(1)} m of dead vertical wall on bearing ${i * 5}`);
+    sides++; if (girth > foot + 1) undercut++;
+    assert.ok(girth - foot < 9, `overhangs ${(girth - foot).toFixed(1)} m on bearing ${i * 5}`);
+  }
+  assert.ok(undercut > sides * 0.8, `only ${undercut} of ${sides} sides stand clear of the turf`);
+  // it lies in the turf, not on it: the bottom is buried right across, and the hill never comes through the top
+  for (let x = -6; x <= 6; x += 2) for (let z = -7; z <= 7; z += 2) {
+    const down = Math.hypot(x, 9, z), below = f(x / down, -9 / down, z / down)[0], above = f(x / down, 9 / down, z / down)[0];
+    const at = (r, sy) => [mid + sy * 9 / down * r, groundAt(E.x + x / down * r, E.z + z / down * r)];
+    const [yb, gb] = at(below, -1), [yt, gt] = at(above, 1);
+    assert.ok(yb < gb, `daylight under it at ${x}, ${z}: ${(yb - gb).toFixed(2)} m`);
+    assert.ok(yt > gt + 2, `the hill comes through the top at ${x}, ${z}`);
+  }
+});
+
+test('every level of detail of the erratic is one closed skin of the same size', () => {
+  const boxes = [22, 9].map((detail) => {
+    const g = makeErraticGeometry(detail), { position, normal, aFoot } = g.attributes;
+    for (const a of [position, normal, aFoot]) assert.ok(a.array.every(Number.isFinite));
+    assert.equal(aFoot.count, position.count);
+    let volume = 0, slivers = 0;
+    const [a, b, c] = [0, 1, 2].map(() => new THREE.Vector3()), n = new THREE.Vector3();
+    for (let i = 0; i < g.index.count; i += 3) {
+      a.fromBufferAttribute(position, g.index.array[i]); b.fromBufferAttribute(position, g.index.array[i + 1]); c.fromBufferAttribute(position, g.index.array[i + 2]);
+      const edges = [a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)];
+      if (Math.max(...edges) > 6 * Math.min(...edges)) slivers++;
+      volume += a.dot(n.crossVectors(b, c)) / 6;
+    }
+    assert.ok(volume > 0, 'it faces outward');
+    assert.ok(slivers < g.index.count / 3 * 0.01, `${slivers} drawn-out triangles`);
+    g.computeBoundingBox();
+    return g.boundingBox;
+  });
+  for (const end of ['min', 'max']) assert.ok(boxes[0][end].distanceTo(boxes[1][end]) < 0.04, `the coarse one is another size (${end})`);
+});
+
+test('the shade round the erratic is soft and dies away, and its loose stones lie outside it', () => {
+  const shut = skyShut(), contact = erraticContact();
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * Math.PI * 2, at = (d) => shut(E.x + Math.cos(a) * d, E.z + Math.sin(a) * d), foot = contact(a);
+    assert.equal(at(foot - 3), 1, 'dark underneath');
+    assert.ok(at(foot + 1) > 0.2, 'shaded at its foot');
+    assert.ok(at(foot + 14) < 0.3 && at(foot + 14) < at(foot + 1), 'open sky further out');
+  }
+  const stones = erraticFoot(new RNG(77), 120);
+  for (const { x, z, r } of stones) {
+    const d = Math.hypot(x - E.x, z - E.z), foot = contact(Math.atan2(z - E.z, x - E.x));
+    assert.ok(d + r > foot - 0.6 && d < foot + 9, `a stone ${(d - foot).toFixed(1)} m from its foot`);
+  }
+});
+
+// ---- the sun's shadows ----
+// (a scene that only collects what is added to it: nothing here is drawn)
+const skyAt = (time) => { const sky = new Sky(new THREE.Scene()); sky.paused = true; sky.time = time; return sky; };
+const shadowCam = (light) => {
+  light.shadow.updateMatrices(light);
+  const c = light.shadow.camera;
+  return { matrix: [...light.shadow.matrix.elements], box: [c.left, c.right, c.top, c.bottom, c.near, c.far] };
+};
+const PANS = [[0, 0], [14, 60], [-45, 30], [30, -75], [0, 110]];
+
+test('panning moves no shadow: only the sun and the clock do', () => {
+  for (const time of [7, 8.5, 12, 14.75, 16.3, 21]) {
+    const sky = skyAt(time);
+    let first = null, light = null;
+    for (const [x, z] of PANS) for (const reach of [20, 60, 140]) {
+      sky.update(0.016, new THREE.Vector3(x, groundAt(x, z), z), reach);
+      const canyon = shadowCam(sky.canyon), dir = sky.sun.position.clone().sub(sky.sun.target.position).normalize();
+      if (!first) { first = canyon; light = dir; sky.canyonDirty = false; continue; }
+      assert.deepEqual(canyon, first, `at ${time} h the canyon's map moved with the focus`);
+      assert.ok(!sky.canyonDirty, 'nor is it drawn again for a pan');
+      // the sharp map follows the focus, but looks the same way through the same depths: a crest up the ray that shades
+      // the ground from one focus shades it from every other
+      assert.ok(dir.angleTo(light) < 1e-6);
+      const near = shadowCam(sky.sun);
+      assert.deepEqual(near.box.slice(4), first.box.slice(4), 'one depth range for both');
+      const p = new THREE.Vector3(x + 3, groundAt(x, z) + 1, z - 2), depth = (m) => p.clone().applyMatrix4(new THREE.Matrix4().fromArray(m)).z;
+      assert.ok(Math.abs(depth(near.matrix) - depth(first.matrix)) < 1e-5, 'a point is as deep in one as in the other');
+    }
+  }
+});
+
+test('the shadows do move with the sun, in steps too small to see', () => {
+  const focus = new THREE.Vector3(0, 0, 0), sky = skyAt(9);
+  sky.update(0, focus, 60);
+  let steps = 0;
+  const at9 = shadowCam(sky.canyon), was = new THREE.Vector3().copy(sky.shadowDir);
+  for (let time = 9; time <= 16; time += 0.005) {
+    sky.canyonDirty = false; sky.time = time; sky.update(0, focus, 60);
+    if (sky.canyonDirty) { steps++; assert.ok(sky.shadowDir.angleTo(was) < 0.006); was.copy(sky.shadowDir); }
+    assert.ok(sky.shadowDir.angleTo(sky.sunDir) <= 0.0031, 'never far behind it');
+  }
+  assert.ok(steps > 100, `${steps} steps from nine to four`);
+  assert.notDeepEqual(shadowCam(sky.canyon).matrix, at9.matrix);
+});
+
+test('the canyon map holds all of the near land, whatever the hour', () => {
+  for (const time of [6.2, 8.5, 12, 16.3, 17.8, 23]) {
+    const sky = skyAt(time);
+    sky.update(0, new THREE.Vector3(30, 0, -75), 40);
+    const m = new THREE.Matrix4().fromArray(shadowCam(sky.canyon).matrix), p = new THREE.Vector3();
+    for (let x = -shape.WORLD; x <= shape.WORLD; x += 8) for (let z = -shape.WORLD; z <= shape.WORLD; z += 8) {
+      p.set(x, groundAt(x, z), z).applyMatrix4(m);
+      assert.ok(Math.min(p.x, p.y, p.z) >= 0 && Math.max(p.x, p.y, p.z) <= 1, `${x}, ${z} falls outside it at ${time} h`);
+    }
+    const B = canyonBox(sky.shadowDir);
+    assert.ok(B.x1 - B.x0 < 600 && B.y1 - B.y0 < 600, 'and little else');
+  }
 });

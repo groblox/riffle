@@ -4,7 +4,7 @@
 // 2) DropletStreaks: instanced velocity-stretched ballistic water droplets & spray arcs that collide
 //    with waterfall boulders and feed real ripple impulses into water.disturb().
 import * as THREE from 'three';
-import { U, fogGLSL } from '../core/env.js';
+import { U, SUN_SHADOW, fogGLSL, sunShadowGLSL } from '../core/env.js';
 import { WF_Z, waterLevel, groundAt, isWater } from '../world/shape.js';
 import { rockTopAt } from '../world/rocks.js';
 
@@ -52,11 +52,7 @@ uniform vec2 uResolution;
 float eyeDepth(float d){ return uProj[3][2] / (d * 2.0 - 1.0 + uProj[2][2]); }
 #endif
 #ifdef PART_SHADOW
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform float uShadowSize;
-uniform vec3 uCamRight;
+${sunShadowGLSL}uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -64,19 +60,6 @@ uniform float uSunIntensity;
 uniform vec3 uSkyAmb;
 uniform float uNight;
 ${fogGLSL}
-float sampleShadow(vec3 wp, float soft){
-  if (uShadowOn < 0.5) return 1.0;
-  vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-  sc.xyz /= sc.w;
-  if (sc.x <= 0.0 || sc.x >= 1.0 || sc.y <= 0.0 || sc.y >= 1.0 || sc.z >= 1.0) return 1.0;
-  if (soft > 0.5) {
-    vec2 ts = vec2(2.0 / uShadowSize);
-    float s = texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0012))
-            + texture(tShadow, vec3(sc.xy + vec2( ts.x,  ts.y), sc.z - 0.0012));
-    return s * 0.5;
-  }
-  return texture(tShadow, vec3(sc.xy, sc.z - 0.0012));
-}
 #endif
 
 void main(){
@@ -122,7 +105,7 @@ void main(){
   {
     // volumetric shadow lookup across the billboard face (so mist straddling a cliff shadow shades cleanly)
     vec3 sampleWp = vWorldPos + (uCamRight * p.x + uCamUp * p.y) * (vSize * (isMist ? 0.42 : 0.1));
-    float shadow = sampleShadow(sampleWp, isMist ? 1.0 : 0.0);
+    float shadow = sunShadowAt(sampleWp, isMist ? 2.0 : 0.0, 0.6);
     float sunVis = shadow * smoothstep(-0.02, 0.07, uSunDir.y);
 
     // Henyey-Greenstein forward sun scattering (silver-lining backlit mist, warm golden glow at dawn/dusk)
@@ -189,10 +172,7 @@ export class Particles {
     if (useShadow) {
       defines.PART_SHADOW = 1;
       Object.assign(this.uniforms, {
-        tShadow: { value: null },
-        uShadowMatrix: { value: new THREE.Matrix4() },
-        uShadowOn: { value: 0 },
-        uShadowSize: U.uShadowSize,
+        ...SUN_SHADOW,
         uCamRight: { value: new THREE.Vector3(1, 0, 0) },
         uCamUp: { value: new THREE.Vector3(0, 1, 0) },
         uSunDir: U.uSunDir,
@@ -218,15 +198,9 @@ export class Particles {
     this.onSplash = null;
   }
 
-  // Share the creek water's per-frame depth, shadow & projection uniforms
+  // Share the creek water's per-frame depth & projection uniforms
   bindWaterUniforms(wu) {
     const u = this.uniforms;
-    if ('tShadow' in u) {
-      u.tShadow = wu.tShadow;
-      u.uShadowMatrix = wu.uShadowMatrix;
-      u.uShadowOn = wu.uShadowOn;
-      u.uShadowSize = wu.uShadowSize;
-    }
     if ('tDepth' in u) {
       u.tDepth = wu.tDepth;
       u.uProj = wu.uProj;
@@ -359,10 +333,7 @@ varying float vViewZ;
 varying vec3 vWorldPos;
 varying float vSpeed;
 uniform sampler2D tDepth;
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform mat4 uProj;
+${sunShadowGLSL}uniform mat4 uProj;
 uniform vec2 uResolution;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -390,14 +361,7 @@ void main(){
     a *= smoothstep(-0.02, 0.08, sceneZ - vViewZ);
   }
 
-  float shadow = 1.0;
-  if (uShadowOn > 0.5) {
-    vec4 sc = uShadowMatrix * vec4(vWorldPos, 1.0);
-    sc.xyz /= sc.w;
-    if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      shadow = texture(tShadow, vec3(sc.xy, sc.z - 0.001));
-    }
-  }
+  float shadow = sunShadowAt(vWorldPos, 0.0, 0.5);
   float sunVis = shadow * smoothstep(-0.02, 0.07, uSunDir.y);
 
   // Henyey-Greenstein forward scattering + crisp specular bead highlight
@@ -444,9 +408,7 @@ export class DropletStreaks {
 
     this.uniforms = {
       tDepth: { value: dummyDepth },
-      tShadow: { value: null },
-      uShadowMatrix: { value: new THREE.Matrix4() },
-      uShadowOn: { value: 0 },
+      ...SUN_SHADOW,
       uProj: { value: new THREE.Matrix4() },
       uResolution: { value: new THREE.Vector2(1, 1) },
       uSunDir: U.uSunDir,
@@ -471,9 +433,6 @@ export class DropletStreaks {
   bindWaterUniforms(wu) {
     const u = this.uniforms;
     u.tDepth = wu.tDepth;
-    u.tShadow = wu.tShadow;
-    u.uShadowMatrix = wu.uShadowMatrix;
-    u.uShadowOn = wu.uShadowOn;
     u.uProj = wu.uProj;
     u.uResolution = wu.uResolution;
   }

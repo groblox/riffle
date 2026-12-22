@@ -1,6 +1,7 @@
 // CI smoke check: boot the production build (vite preview) in headless Chromium on SwiftShader and fail on any
 // console error, WebGL error, shader compile/link error or uncaught page error. The low-quality boot then plays on:
-// winter, a creek stone dragged onto the waterfall's lip and dropped, then a narrow phone screen.
+// the view panned under a stopped sun (the canyon's shadows must not follow it), winter, a creek stone dragged onto the
+// waterfall's lip and dropped, then a narrow phone screen.
 // Run `npm run build` first, then `npm run smoke`.
 //   SMOKE_PORT  preview port (default 5240)
 //   SMOKE_OUT   where the verification PNGs go (default smoke-artifacts/, git-ignored)
@@ -157,7 +158,50 @@ function offScreen() {
   return out;
 }
 
+// Two pictures from one fixed eye at one stopped hour, with the focus (what a pan moves, and what the sharp shadow map
+// follows) in the meadow and then away up the canyon: how much of the picture changed? Shadows belong to the land and
+// the sun, so next to nothing should. The hour is a late one, with the mountain's shadow well up the sandstone.
+async function shadowsStayPut(page, failures) {
+  const draw = async (n) => {
+    const target = await page.evaluate((n) => window.__smokeDraw(n), n);
+    await page.waitForFunction((n) => window.__riffle.renderStats.drawn >= n, target, { timeout: BOOT_TIMEOUT, polling: 100 });
+  };
+  await page.evaluate(() => {
+    const r = window.__riffle, c = r.controls, update = c.update;
+    window.__clock = { time: r.sky.time, paused: r.sky.paused };
+    r.sky.time = 16.3; r.sky.paused = true;
+    c.update = (dt) => {
+      for (const v of [c.target, c.smoothTarget]) { v.x = window.__focus[0]; v.z = window.__focus[1]; }
+      update.call(c, dt);
+      r.camera.position.set(-40, 62, 40); r.camera.lookAt(40, 10, -10);
+    };
+    window.__letGo = () => { c.update = update; Object.assign(r.sky, window.__clock); };
+  });
+  let changed = 0;
+  // (frames before each picture: one shadow map is drawn a frame, and at the new hour both are due)
+  for (const [focus, frames] of [[[0, 0], 2], [[10, -90], 1]]) {
+    await page.evaluate((f) => { window.__focus = f; }, focus);
+    await draw(frames);
+    await page.evaluate(() => { window.__photo = new Promise((done) => { window.__riffle.shotReq = done; }); });
+    await draw(1);
+    changed = await page.evaluate(async () => {
+      const img = await createImageBitmap(await window.__photo), g = new OffscreenCanvas(320, 180).getContext('2d');
+      g.drawImage(img, 0, 0, 320, 180);
+      const px = g.getImageData(0, 0, 320, 180).data, luma = new Float32Array(320 * 180), last = window.__luma;
+      let n = 0;
+      for (let i = 0; i < luma.length; i++) { luma[i] = px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11; if (last && Math.abs(luma[i] - last[i]) > 12) n++; }
+      window.__luma = luma;
+      return n / luma.length;
+    });
+  }
+  await page.evaluate(() => window.__letGo());
+  const pc = `${(changed * 100).toFixed(1)}%`;
+  console.log(`  panning under a stopped sun changed ${pc} of the picture`);
+  if (changed > 0.05) failures.push(`the canyon's shadows move with the view: ${pc} of the picture changed when only the focus did`);
+}
+
 async function play(page, failures) {
+  await shadowsStayPut(page, failures);
   const stone = await page.evaluate(dragStoneOverLip);
   if (stone.error) failures.push(stone.error);
   else {

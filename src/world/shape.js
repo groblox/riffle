@@ -472,9 +472,9 @@ export function campsiteAt(x, z, pad = 0) {
   return null;
 }
 
-// The granite erratic in the meadow west of the crossing: a glacial deposit four times the size of a house
-// (rocks.js builds it). Doubled on 11.07.26 and moved north-west so it clears Boulder Meadow, Gravel Bar and the trail.
-export const ERRATIC = { x: -30, z: 44, r: 20.8, h: 24.8 };
+// The granite erratic on the hillside west of the crossing: a glacial deposit four times the size of a house
+// (erratic.js shapes it; r and h are its half length and its height). Doubled on 11.07.26 and moved north-west so it clears Boulder Meadow, Gravel Bar and the trail.
+export const ERRATIC = { x: -30, z: 44, r: 20.8, h: 24 };
 
 // Scenic landmarks for the Places picker: where to put the focus, how far back the eye sits (dist), which way it
 // looks (yaw: 0 looks toward -z, so the eye sits on the +z side; pi/2 looks toward -x) and how far it tilts (pitch).

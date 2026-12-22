@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { RNG, clamp, smoothstep } from '../noise.js';
 import { buildGrid, groundAt, waterLevel, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, WF_Z, BOUNDS, WORLD, isWater, trailNear, campsiteAt, ERRATIC, LAKE, inLake, stepOffset } from './shape.js';
-import { makeRockMaterial, makeRockGeometry, PROF_N } from './rockgen.js';
+import { makeRockMaterial, makeRockGeometry, makeErraticGeometry, PROF_N } from './rockgen.js';
+import { SEAT, skyShut, erraticFoot } from './erratic.js';
 import { U } from '../core/env.js';
 export { makeRockMaterial };
 
@@ -233,15 +234,11 @@ export function layoutRocks(seed = 9) {
     const h = r * rng.range(0.5, 0.8);
     add({ x, z, y: g - h * rng.range(0.2, 0.32), r, h, rot: rng.range(0, 6.28), kind: b.canyon > 0.5 || b.arid > 0.6 ? 0 : 1, moss: rng.range(0, 0.45) * b.forest });
   }
-  // the erratic: a house-sized granite boulder dropped in the meadow, half sunk in the turf, with the
-  // slabs that have split off it lying at its foot
+  // the erratic: a house-sized granite boulder let go on the hillside by the ice, with a slab that has split off it lying
+  // at its foot. Its shape (erratic.js) is made for this slope: it rests on its bed, neither sunk in nor propped up
   {
-    const E = ERRATIC, g = groundAt(E.x, E.z);
-    // bedded well down below the lowest ground round its foot, so the turf meets it near its widest girth: set
-    // on its narrow base it overhung a dark hollow on the downhill side
-    let gmin = g;
-    for (let a = 0; a < 6.28; a += 0.3) for (const d of [0.7, 0.9, 1.05]) gmin = Math.min(gmin, groundAt(E.x + Math.cos(a) * E.r * d, E.z + Math.sin(a) * E.r * d));
-    const p = add({ x: E.x, z: E.z, y: Math.min(g - E.h * 0.16, gmin - E.h * 0.36), r: E.r, h: E.h, rot: 0.7, kind: 1, moss: 0.34, big: true, fixed: true, house: true, tint: [1.14, 1.06, 1.0] });
+    const E = ERRATIC;
+    const p = add({ x: E.x, z: E.z, y: groundAt(E.x, E.z) + SEAT.up - SEAT.low, r: E.r, h: E.h, rot: 0, zs: 1, kind: 1, moss: 0.3, big: true, fixed: true, house: true, erratic: true, tint: [1.12, 1.07, 1.0] });
     // one slab split off it, lying at its foot on the creek side
     {
       const [a, d, r, hk] = [0.35, 1.0, 3.2, 0.62];
@@ -451,13 +448,13 @@ function variantDefs() {
   for (let i = 0; i < 2; i++) defs.push({ style: 'flat', seed: 300 + i });
   for (let i = 0; i < 2; i++) defs.push({ style: 'cobble', seed: 350 + i });
   for (let i = 0; i < 4; i++) defs.push({ style: 'ledge', seed: 400 + i });
-  defs.push({ style: 'erratic', seed: 781, house: true }); // the erratic has a shape of its own
+  defs.push({ style: 'erratic', house: true }); // the erratic has a shape of its own
   const houseVi = defs.length - 1;
   const byStyle = {};
   defs.forEach((d, i) => { if (!d.house) (byStyle[d.style] = byStyle[d.style] || []).push(i); });
   return { defs, byStyle, houseVi };
 }
-const makeVariant = (d, vi, li) => ({ vi, li, style: d.style, geo: makeRockGeometry(d.seed, d.style, d.house ? [24, 12, 5][li] : LODS[li]) });
+const makeVariant = (d, vi, li) => ({ vi, li, style: d.style, geo: d.house ? makeErraticGeometry([56, 22, 9][li]) : makeRockGeometry(d.seed, d.style, LODS[li]) });
 
 // the variant meshes made ahead of new Rocks(), handing the main thread back every few (boot only)
 export async function makeRockVariants(breathe) {
@@ -478,6 +475,7 @@ export class Rocks {
     this.scene = scene;
     this.rocks = rocks;
     this.material = makeRockMaterial();
+    this.erraticMaterial = makeRockMaterial(true);
     const { defs, byStyle, houseVi } = variantDefs();
     const variants = prebuilt || defs.flatMap((d, vi) => LODS.map((det, li) => makeVariant(d, vi, li)));
     this.variants = variants;
@@ -488,7 +486,7 @@ export class Rocks {
     const pick = (style) => rng.pick(byStyle[style]);
     for (const rk of rocks) {
       let vi;
-      if (rk.house && rk.r > 4) vi = houseVi;
+      if (rk.erratic) vi = houseVi;
       else if (rk.flat) vi = pick('flat');
       else if (rk.bed) vi = pick('ledge');
       else if (rk.ledge) vi = pick('slab');
@@ -513,6 +511,7 @@ export class Rocks {
       if (!list.length) return;
       const items = list.map((rk) => {
         rk.q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rng.range(-0.08, 0.08), rk.rot, rng.range(-0.08, 0.08)));
+        if (rk.erratic) rk.q.identity(); // (cut to fit the hill as it stands)
         rk.zs = rk.zs ?? rng.range(0.8, 1.1);
         rk.s = new THREE.Vector3(rk.r, rk.h, rk.r * rk.zs);
         rk.matrix = new THREE.Matrix4().compose(new THREE.Vector3(rk.x, rk.y, rk.z), rk.q, rk.s);
@@ -523,11 +522,11 @@ export class Rocks {
         const tint = rk.tint ? rk.tint.map((v) => v * tb) : rk.kind === 0 ? [tb * rng.range(0.95, 1.05), tb * rng.range(0.93, 1.0), tb * rng.range(0.9, 1.0)] : [tb * rng.range(0.97, 1.04), tb, tb * rng.range(0.95, 1.02)];
         // how deep it sits in the soil (the dirty band stays on the stone when it's lifted)
         const gy = groundAt(rk.x, rk.z);
-        return { rk, x: rk.x, z: rk.z, a, c: [tint[0], tint[1], tint[2], gy], b: [rk.stream ? 0 : clamp((gy - rk.y) / rk.h + 0.06, 0, 0.6), 0] };
+        return { rk, x: rk.x, z: rk.z, a, c: [tint[0], tint[1], tint[2], gy], b: [rk.stream || rk.erratic ? 0 : clamp((gy - rk.y) / rk.h + 0.06, 0, 0.6), 0] };
       });
       for (const C of kdClusters(items)) {
         const geo = shareGeometry(v.geo);
-        const im = new THREE.InstancedMesh(geo, this.material, C.length);
+        const im = new THREE.InstancedMesh(geo, v.style === 'erratic' ? this.erraticMaterial : this.material, C.length);
         const aRock = new Float32Array(C.length * 4), aCol = new Float32Array(C.length * 4), aB = new Float32Array(C.length * 2);
         C.forEach((it, i) => {
           it.rk.mesh = im; it.rk.index = i;
@@ -557,6 +556,7 @@ export class Rocks {
     this.onMoved = null;   // (rk, from) after a rock comes to rest somewhere new
     this.onImpact = null;  // (rk, x, y, z, speed, water)
     this.buildPebbles(scene);
+    if (rocks.some((rk) => rk.erratic)) this.buildTill(scene);
   }
 
   // centre, pick sphere, top field: everything derived from the matrix
@@ -915,12 +915,12 @@ export class Rocks {
     const ax = e[0], az = e[2], bx = e[8], bz = e[10];
     const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
     const Rf = Math.max(0.3, fw), spread = (0.4 + 0.6 * Math.min(above, 2)) / rk.r;
-    const str = clamp(0.45 + above * 0.4, 0.45, 0.92) * 255;
-    // a big rock bedded in a slope meets the ground along a line no round footprint fits (the erratic shows
+    const str = clamp(0.45 + above * 0.4, 0.45, 0.92) * (rk.house ? 0.75 : 1) * 255;
+    // a big rock bedded in a slope meets the ground along a line no round footprint fits (it may show
     // only its crown on the uphill side): trace where its top actually meets the ground instead. Those never
     // move, so their stamp is kept and only blended in again.
     if (rk.r > 2 && rk.hull) {
-      const s = rk.cstamp || (rk.cstamp = this.bakeContactBig(rk, N, cell, str, spread * rk.r));
+      const s = rk.cstamp || (rk.cstamp = rk.erratic ? this.bakeSkyShut(rk, N, cell) : this.bakeContactBig(rk, N, cell, str, spread * rk.r));
       const ja = Math.max(s.j0, q0), jb = Math.min(s.j0 + s.h - 1, q1), ia = Math.max(s.i0, r0), ib = Math.min(s.i0 + s.w - 1, r1);
       for (let j = ja; j <= jb; j++) for (let i = ia; i <= ib; i++) {
         const o = s.data[(j - s.j0) * s.w + i - s.i0], k = j * N + i;
@@ -980,6 +980,22 @@ export class Rocks {
     return { i0, j0, w, h, data };
   }
 
+  // the erratic shades the turf the way a cliff does, not with a dark rim: the share of the sky it really shuts out of
+  // each spot, worked out on a coarse grid and smoothed over the stamp
+  bakeSkyShut(rk, N, cell) {
+    const shut = skyShut(), ext = rk.r + 17, S = 1.25, n = Math.ceil(2 * ext / S) + 2, G = new Float32Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) G[j * n + i] = Math.min(0.85, shut(rk.x - ext + i * S, rk.z - ext + j * S));
+    const at = (v) => clamp(Math.round((v + WORLD) / cell - 0.5), 0, N - 1);
+    const i0 = at(rk.x - ext), j0 = at(rk.z - ext), w = at(rk.x + ext) - i0 + 1, h = at(rk.z + ext) - j0 + 1, data = new Uint8Array(w * h);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const x = -WORLD + (i0 + i + 0.5) * cell, z = -WORLD + (j0 + j + 0.5) * cell;
+      const fx = (x - rk.x + ext) / S, fz = (z - rk.z + ext) / S, a = clamp(Math.floor(fx), 0, n - 2), b = clamp(Math.floor(fz), 0, n - 2), tx = fx - a, tz = fz - b, k = b * n + a;
+      const v = (G[k] * (1 - tx) + G[k + 1] * tx) * (1 - tz) + (G[k + n] * (1 - tx) + G[k + n + 1] * tx) * tz;
+      data[j * w + i] = 255 * v * (1 - smoothstep(ext - 9, ext - 1, Math.hypot(x - rk.x, z - rk.z)));
+    }
+    return { i0, j0, w, h, data };
+  }
+
   // ---- little nudges for rocks too big to lift ----
   wobble(rk) {
     if (this.wobbles.find((w) => w.rk === rk) || rk.moving) return;
@@ -1001,6 +1017,31 @@ export class Rocks {
       w.rk.mesh.instanceMatrix.needsUpdate = true;
       if (w.t > 1.5) { w.rk.mesh.setMatrixAt(w.rk.index, w.rk.baseMatrix); this.wobbles.splice(i, 1); }
     }
+  }
+
+  // the till the ice let go along with the erratic: rounded cobbles of every size, thickest where they are packed in under
+  // its edge and thinning out downhill
+  buildTill(scene) {
+    const rng = new RNG(77), stones = erraticFoot(rng, 340), q = new THREE.Quaternion(), eu = new THREE.Euler(), m = new THREE.Matrix4();
+    [[913, 'cobble'], [914, 'round'], [915, 'cobble']].forEach(([seed, style], k) => {
+      const L = stones.filter((_, i) => i % 3 === k), geo = makeRockGeometry(seed, style, 3), im = new THREE.InstancedMesh(geo, this.material, L.length);
+      const aRock = new Float32Array(L.length * 4), aCol = new Float32Array(L.length * 4), aB = new Float32Array(L.length * 2);
+      L.forEach((s, i) => {
+        const h = s.r * rng.range(0.75, 1.15), g = groundAt(s.x, s.z), t = rng.range(0.72, 1.12);
+        q.setFromEuler(eu.set(rng.range(-0.35, 0.35), rng.range(0, 6.28), rng.range(-0.35, 0.35)));
+        im.setMatrixAt(i, m.compose(_v.set(s.x, g - h * rng.range(0.3, 0.5), s.z), q, _o.set(s.r, h, s.r * rng.range(0.75, 1.05))));
+        aRock.set([rng.range(0, 0.35), rng.next(), 1, rng.next()], i * 4);
+        aCol.set([t * rng.range(0.96, 1.08), t, t * rng.range(0.9, 1.03), g], i * 4);
+      });
+      geo.setAttribute('aRock', new THREE.InstancedBufferAttribute(aRock, 4));
+      geo.setAttribute('aRockColor', new THREE.InstancedBufferAttribute(aCol, 4));
+      geo.setAttribute('aRockB', new THREE.InstancedBufferAttribute(aB, 2));
+      im.castShadow = im.receiveShadow = true; im.name = 'till';
+      im.userData.still = true;
+      im.layers.set(1); // (the main camera's only: too far from the creek to show in its mirror)
+      im.computeBoundingSphere();
+      scene.add(im);
+    });
   }
 
   buildPebbles(scene) {

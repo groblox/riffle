@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RNG, Simplex, clamp, smoothstep } from '../noise.js';
 import {
-  groundAt, waterLevel, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, WF_Z, WF_LEN, trailNear, pathNear, campsiteAt, inLake, outcropBand,
+  groundAt, waterLevel, streamCenter, streamHalfW, streamSlope, bioAt, normalAt, lateral, BOUNDS, WF_Z, WF_LEN, trailNear, pathNear, campsiteAt, inLake, outcropBand, ERRATIC,
 } from './shape.js';
 import { U, commonGLSL, patchMaterial, contactGLSL } from '../core/env.js';
 import {
@@ -13,7 +13,8 @@ import {
   makeFoliageMaterial, makeFoliageDepthMaterial, makeBarkMaterial,
 } from '../gfx/foliage.js';
 import { canvasTexture } from '../gfx/textures.js';
-import { kdClusters } from './rocks.js';
+import { kdClusters, rockTopAt } from './rocks.js';
+import { erraticContact } from './erratic.js';
 
 const noise = new Simplex(777);
 
@@ -1666,6 +1667,41 @@ export class Vegetation {
       this.scene.add(group);
       this.grassChunks.push(group);
     }
+    if (this.rocks.some((r) => r.erratic)) this.buildErraticTurf(tufts, meadowMat);
+  }
+
+  // Turf grown up against the foot of the erratic. The meadow's grass keeps clear of a round footprint (nearRock), but the
+  // block stands on less ground than it overhangs: this fills the ring between, thickest where the runoff from the stone
+  // waters it, thin and short where the overhang keeps the rain off. (A generator of its own: nothing else moves.)
+  buildErraticTurf(tufts, mat) {
+    const rng = new RNG(1204), at = erraticContact(), ring = Array.from({ length: 72 }, (_, i) => at(i / 72 * Math.PI * 2));
+    const E = ERRATIC, OUT = E.r * 0.82, rk = this.rocks.find((r) => r.erratic), quarters = [[], [], [], []];
+    for (let i = 0; i < 5200; i++) {
+      const a = rng.range(0, Math.PI * 2), d0 = ring[Math.round(a / (Math.PI * 2) * 72) % 72], d = d0 - 0.15 + (OUT + 1 - d0) * rng.next();
+      const x = E.x + Math.cos(a) * d, z = E.z + Math.sin(a) * d, y = groundAt(x, z), roof = rockTopAt(rk, x, z) > y + 0.3;
+      if (normalAt(x, z).y < 0.75 || rng.next() > (roof ? 0.22 + 0.3 * smoothstep(1.2, 0, d - d0) : 0.75) * d / OUT) continue;
+      quarters[Math.floor(a / (Math.PI / 2)) % 4].push({ x, y, z, v: rng.int(0, 2), s: rng.range(0.7, 1.2) * (roof ? 0.75 : 1), t: [rng.range(0.85, 1.12), rng.range(0.85, 1.1), rng.range(0.85, 1.1)] });
+    }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    quarters.forEach((items, k) => {
+      const group = new THREE.Group(), a = (k + 0.5) * Math.PI / 2;
+      group.userData.center = new THREE.Vector3(E.x + Math.cos(a) * 12, 0, E.z + Math.sin(a) * 12);
+      for (let v = 0; v < 3; v++) {
+        const list = items.filter((it) => it.v === v), geo = tufts[v].clone(), im = new THREE.InstancedMesh(geo, mat, list.length), tint = new Float32Array(list.length * 3);
+        list.forEach((it, i) => {
+          im.setMatrixAt(i, m4.compose(p.set(it.x, it.y - 0.03, it.z), q.setFromAxisAngle(up, rng.range(0, 6.28)), sc.set(it.s, it.s * rng.range(0.8, 1.2), it.s)));
+          tint.set(it.t, i * 3);
+        });
+        geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(tint, 3));
+        im.receiveShadow = true; im.castShadow = false;
+        im.layers.set(1);
+        im.userData.full = list.length;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+      this.scene.add(group);
+      this.grassChunks.push(group);
+    });
   }
 
   buildFlowers() {
