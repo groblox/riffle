@@ -37,6 +37,8 @@ export class Controls {
     this.yawT = this.yaw;
     this.pitchOffset = 0; this.pitchOffsetT = 0;
     this.dist = 34; this.distT = 34;
+    this.distMax = VIEW.maxDist;   // the furthest the zoom goes (closer while fishing: the eye is the angler's)
+    this.noPan = false;            // one finger does something else just now (aims a cast, plays a fish)
     this.keys = new Set();
     this.mouse = new THREE.Vector2(0, 0);
     this.mouseNdc = new THREE.Vector2(0, 0);
@@ -98,7 +100,11 @@ export class Controls {
       for (const f of this.listeners.key) f(e);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    // (the window lost the pointer and the keyboard: whatever was being held is let go of, not carried through)
+    window.addEventListener('blur', () => {
+      this.keys.clear(); this.dragging = false;
+      if (this.leftDown) { this.leftDown = false; this.emit('up', { type: 'pointercancel' }); }
+    });
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'touch') { this.touchDown(e); return; }
@@ -151,7 +157,7 @@ export class Controls {
       e.preventDefault();
       const k = Math.exp(Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120) * 0.0016 * PACE * (e.shiftKey ? FINE : 1));
       if (this.seat) this.seat.fovT = clamp(this.seat.fovT * k, this.baseFov * 0.36, this.baseFov * Math.max(1.1, this.seat.wide)); // seated: scroll narrows the view, like field glasses
-      else this.distT = clamp(this.distT * k, 3.5, VIEW.maxDist);
+      else this.distT = clamp(this.distT * k, 3.5, this.distMax);
     }, { passive: false });
   }
 
@@ -244,7 +250,7 @@ export class Controls {
         s.yawT += dx * 0.0042 * z;
         s.pitchT = clamp(s.pitchT + dy * 0.0035 * z, -1.0, 1.0);
       } else {
-        this.distT = clamp(this.distT * k, 3.5, VIEW.maxDist);
+        this.distT = clamp(this.distT * k, 3.5, this.distMax);
         this.yawT -= dx * 0.006 - (g.span > 70 ? da : 0);
         this.pitchOffsetT = clamp(this.pitchOffsetT + dy * 0.004, -0.5, 0.6);
       }
@@ -429,8 +435,7 @@ export class Controls {
 
   // soft bumper: past the edge of the valley the focus is pushed back and outward motion dies away.
   // The trail and its campsites are open too, so you can follow the path up the mountain.
-  bound(dt) {
-    const t = this.target, v = this.velocity;
+  bound(dt, t = this.target, v = this.velocity) {
     const zc = clamp(t.z, -VIEW.z, VIEW.z), c = streamCenter(zc);
     const xc = clamp(t.x, c - VIEW.west, c + VIEW.east);
     let ex = t.x - xc, ez = t.z - zc;
@@ -453,6 +458,13 @@ export class Controls {
     if (over > 0) { t.x -= nx * over; t.z -= nz * over; }
   }
 
+  // where a focus sent to (x, z) comes to rest once those bounds have had their say
+  within(x, z) {
+    const t = new THREE.Vector3(x, 0, z), v = new THREE.Vector3();
+    for (let i = 0; i < 24; i++) this.bound(0.1, t, v);
+    return t;
+  }
+
   update(dt) {
     const k = this.keys;
     let fx = 0, fz = 0;
@@ -468,8 +480,8 @@ export class Controls {
       if (k.has('KeyD') || k.has('ArrowRight')) fx += 1;
       if (k.has('KeyQ')) this.yawT += dt * 1.4 * fine;
       if (k.has('KeyE')) this.yawT -= dt * 1.4 * fine;
-      if (k.has('Equal') || k.has('NumpadAdd')) this.distT = clamp(this.distT * Math.exp(-dt * 1.5 * PACE * fine), 3.5, VIEW.maxDist);
-      if (k.has('Minus') || k.has('NumpadSubtract')) this.distT = clamp(this.distT * Math.exp(dt * 1.5 * PACE * fine), 3.5, VIEW.maxDist);
+      if (k.has('Equal') || k.has('NumpadAdd')) this.distT = clamp(this.distT * Math.exp(-dt * 1.5 * PACE * fine), 3.5, this.distMax);
+      if (k.has('Minus') || k.has('NumpadSubtract')) this.distT = clamp(this.distT * Math.exp(dt * 1.5 * PACE * fine), 3.5, this.distMax);
     }
     const speed = (4 + this.dist * 0.55) * PACE * fine;
     const len = Math.hypot(fx, fz);

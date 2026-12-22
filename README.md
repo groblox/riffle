@@ -66,10 +66,10 @@ npm run smoke        # PNGs go to smoke-artifacts/
 | **Drag in the water** | trail your hand through the creek |
 | **Drag a small stone** | carry it: stack a cairn, set it in the creek, or flick it to throw |
 | **Click a stone** | turn it over to see what lives underneath; nudge or knock the big ones |
-| **F** | skip a stone toward the cursor |
+| **F** | skip a stone toward the cursor: hold it a moment for a harder throw. Flat, calm water skips best |
 | **G** | plant a wildflower |
-| **B** | float a leaf boat downstream |
-| **L** | fly fishing: hold on the creek to load the rod and let go to cast (the bar's tick shows the power your aim needs). Click when a fish takes, or to mend a dragging line. Hold to reel, ease off when the line is tight, steer the rod (pointer left or right) against its runs, let go when it leaps, and click to net it. **K** swaps dry fly and nymph |
+| **B** | float a leaf boat downstream; click one to ride along with it (**W A S D** steps ashore) |
+| **L** | fly fishing. **Cast:** hold on the water, and let go when the line has run out to the ring (there is plenty of time; early falls short, very late slaps down). **Drift:** the fly rides the current; if the line drags it, click to mend. A streamer is swum home instead, click by click. **Strike:** when a trout takes (a ring, a splash, the rod tip goes down), press. **Fight:** hold to wind, let up when the rod bends hard, and move the pointer away from a run to turn the fish. It is netted, held up and let go by itself. **K**, or the fly in the readout, changes the fly: the box marks the one the water is asking for. **L** or **Esc** puts the rod away |
 | **Space** | whistle (the birds sometimes answer) |
 
 **Camp**
@@ -100,7 +100,7 @@ npm run smoke        # PNGs go to smoke-artifacts/
 | **Two fingers** | drag sideways or twist to orbit, drag up or down to tilt |
 | **Tap** | the same as a click; the name of whatever you tapped shows for a moment |
 | **Hold, then drag** | carry a small stone, or trail your hand through the water. Holding still shows what's under your finger |
-| **Tool buttons** (down the left side; along the bottom with the phone on its side) | skip a stone, plant a flower, float a leaf (tap one, then tap where), fish (hold on the creek and lift to cast, tap when a fish takes, hold to reel and slide sideways to steer), whistle, pitch a camp, fly to a campsite, **Places** (landmarks and campsites). **Hide** folds them away |
+| **Tool buttons** (down the left side; along the bottom with the phone on its side) | skip a stone (hold on the water, lift to throw), plant a flower, float a leaf boat (tap one, then tap where), fish (hold on the water and lift to cast, tap when a fish takes, hold to wind in and slide away from its runs), whistle, pitch a camp, fly to a campsite, **Places** (landmarks and campsites). **Hide** folds them away |
 | **Tap or swipe** in the field guide | turn a leaf: the right half forward, the left half back (the ribbons switch sections) |
 | **Flick** a discovery card | send it away, up or to the side. On a phone the card is compact and lets taps through to the world; its **×** closes it |
 

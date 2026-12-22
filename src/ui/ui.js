@@ -1,5 +1,6 @@
 // DOM overlay: intro, HUD, controls dock, tooltip, discovery toasts, field guide.
 import { GUIDE } from './guide.js';
+import { FLIES } from '../core/angling.js';
 import { Folio, SKETCH_DEFS, sketchSVG } from './folio.js';
 import { loadJSON } from '../core/storage.js';
 
@@ -35,9 +36,18 @@ const ICONS = {
   eye: '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
 };
 
+// the four flies, drawn small for the fly box
+const FLY_ICONS = {
+  dry: '<path d="M7 15.5l19-6 6 1.5-6.5 5.5z" class="w"/><path d="M12 16.5c5 1.5 12 1 17-1.5" class="b"/><path d="M27 8l2 14M30.5 7.5l.5 14M24 9l4 12.5M33.5 9l-2 12" class="t"/><path d="M32 14.5c4-.5 6 2 5 5-1 2.5-3.5 3-4.5 1" class="h"/>',
+  hopper: '<path d="M8 15c6-3.5 17-4 24-1.5 1.5 2 0 4.5-2.5 5C22 19.5 13 18.5 8 15z" class="y"/><path d="M9 13.5c6-3.5 13-4 18-2.5" class="w"/><path d="M22 14l-8-9-4 13" class="r"/><path d="M26 18.5l3 5M20 19l-2 5" class="t"/><path d="M32 15c4-.5 6 2 5 5-1 2.5-3.5 3-4.5 1" class="h"/>',
+  nymph: '<path d="M12 15.5c4-2.5 11-3.5 17-2.5v6c-6 1-13-.5-17-3.5z" class="d"/><path d="M12 15.5l-6-3M12 15.5H5M12 15.5l-6 3" class="t"/><path d="M18 13.5l.5 5M22 12.8l.5 6.2" class="g"/><circle cx="31" cy="15.5" r="3" class="gold"/><path d="M33.5 16.5c3.5 0 4.5 2.5 3.5 4.5-1 2-3.5 2-4 .5" class="h"/>',
+  streamer: '<path d="M4 17c7-6 17-8 26-6-1 5-2 7-4 8-8 1.5-15 .5-22-2z" class="o"/><path d="M8 16.5c6-2.5 13-3.5 20-3.5M9 17.8c6 0 12-.3 18-1.8" class="t"/><circle cx="31" cy="14.5" r="3.3" class="s"/><path d="M33.5 16c3.5 0 4.5 2.5 3.5 4.5-1 2-3.5 2-4 .5" class="h"/>',
+};
+const flyIcon = (id) => `<svg class="fly-i" viewBox="0 0 42 28" aria-hidden="true">${FLY_ICONS[id]}</svg>`;
+
 // the hint lines on the tools in the touch tray
 const TOOLS = {
-  stone: 'Tap the water to skip a stone',
+  stone: 'Hold on the water, lift to skip a stone',
   flower: 'Tap open ground to plant a flower',
   leaf: 'Tap the creek to float a leaf boat',
 };
@@ -57,6 +67,8 @@ export function touchText(s) {
     .replace('drag to carry', 'hold, then drag to carry')
     .replace(/\bclick\b/g, 'tap').replace(/\bClick\b/g, 'Tap');
 }
+
+const SEASONS = ['summer', 'autumn', 'winter'];
 
 export class UI {
   constructor(root, cb) {
@@ -160,10 +172,13 @@ export class UI {
           <button class="tb places-t" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="places">${ICONS.compass}<span>Places</span></button>
           <button class="tb fold-t" type="button" aria-expanded="true">${ICONS.chevron}<span>Hide</span></button>
         </div>
-        <div class="fish-hud glass" role="status" aria-live="polite">
-          <div class="fh-row"><div class="fh-t"></div><button class="fh-fly" type="button" title="Change the fly (K)"></button></div>
-          <div class="fh-bar"><i></i><b></b></div>
-          <div class="fh-steer"><span class="fh-run"></span><i class="fh-rod"></i></div>
+        <div class="fish-hud glass" role="group" aria-label="Fly fishing">
+          <div class="fh-row"><div class="fh-w" role="status" aria-live="polite"><div class="fh-t"></div><div class="fh-s"></div></div><button class="fh-fly" type="button" title="Change the fly (K)" aria-haspopup="true" aria-expanded="false" aria-controls="fly-box"></button></div>
+          <div class="fh-bar" aria-hidden="true"><i></i></div>
+          <div class="fh-box" id="fly-box" role="group" aria-label="Fly box" hidden>
+            <div class="fh-flies">${FLIES.map((f) => `<button type="button" data-fly="${f.id}" aria-pressed="false" title="${f.note}">${flyIcon(f.id)}<span>${f.name}</span></button>`).join('')}</div>
+            <div class="fh-why"></div>
+          </div>
         </div>
         <div class="tool-chip glass" role="status"></div>
         <div class="ctx" role="toolbar" aria-label="Camp"></div>
@@ -180,7 +195,7 @@ export class UI {
           <div class="hint"><kbd>Click</kbd> creatures, trees, flowers, rocks, water</div>
           <div class="hint"><kbd>Drag</kbd> through water to trail your hand</div>
           <div class="hint"><kbd>Drag</kbd> a small stone to carry, stack or throw it · <kbd>Click</kbd> one to turn it over</div>
-          <div class="hint"><kbd>F</kbd> skip a stone · <kbd>G</kbd> plant a flower · <kbd>B</kbd> float a leaf</div>
+          <div class="hint"><kbd>F</kbd> skip a stone (hold for a harder throw) · <kbd>G</kbd> plant a flower · <kbd>B</kbd> leaf boat</div>
           <div class="hint"><kbd>L</kbd> fly fishing · <kbd>K</kbd> change the fly</div>
           <div class="hint"><kbd>C</kbd> pitch a camp · <kbd>R</kbd> rotate it · <kbd>X</kbd> pack it up · <kbd>Z</kbd> sleep till dawn in the tent</div>
           <div class="hint"><kbd>V</kbd> fly to a campsite · the compass in the panel lists all the Places</div>
@@ -207,8 +222,8 @@ export class UI {
     // the bits written every frame or so, looked up once (and only written when what they show changes)
     this.el = {
       clock: this.$('.brand .clock'), season: this.$('.brand .season'), time: this.$('.time'), tod: this.$('.tod-label'), fps: this.$('.fps'),
-      fish: this.$('.fish-hud'), fhT: this.$('.fh-t'), fhFly: this.$('.fh-fly'), fhBar: this.$('.fh-bar'), fhBarI: this.$('.fh-bar i'), fhBarB: this.$('.fh-bar b'),
-      fhSteer: this.$('.fh-steer'), fhRod: this.$('.fh-rod'), fhRun: this.$('.fh-run'), count: this.$('.guide-btn .count'), chip: this.$('.tool-chip'), ctx: this.$('.ctx'), tray: this.$('.tray'),
+      fish: this.$('.fish-hud'), fhT: this.$('.fh-t'), fhFly: this.$('.fh-fly'), fhBar: this.$('.fh-bar'), fhBarI: this.$('.fh-bar i'), fhS: this.$('.fh-s'),
+      fhBox: this.$('.fh-box'), fhWhy: this.$('.fh-why'), flies: [...root.querySelectorAll('.fh-flies button')], count: this.$('.guide-btn .count'), chip: this.$('.tool-chip'), ctx: this.$('.ctx'), tray: this.$('.tray'),
     };
     this.shown = new Map(); // element -> { key: last value written }
     this.folio = new Folio(this, this.guide);
@@ -254,7 +269,7 @@ export class UI {
   setTouch(on) {
     this.touch = on;
     document.body.classList.toggle('touch', on);
-    if (!on && this.tool) this.cb.setTool(this.tool); // the tray is gone, so put its tool away
+    if (!on && this.tool && this.tool !== 'fish') this.cb.setTool(this.tool); // the tray is gone, so put its tool away (the rod has a button in the dock)
   }
 
   setTool(t) {
@@ -270,6 +285,8 @@ export class UI {
       chip.style.maxWidth = `${Math.round(innerWidth - x - 12)}px`;
     }
     this.tool = t || null;
+    this.hud.classList.toggle('fishing', t === 'fish');
+    if (t !== 'fish') this.openFlyBox(false);
     chip.classList.toggle('on', !!t && t !== 'fish');
   }
 
@@ -359,7 +376,10 @@ export class UI {
     this.root.querySelectorAll('.tray [data-tool]').forEach((b) => b.addEventListener('click', () => cb.setTool && cb.setTool(b.dataset.tool)));
     this.$('.tray .whistle').addEventListener('click', () => cb.whistle && cb.whistle());
     this.$('.fish-d').addEventListener('click', () => cb.setTool && cb.setTool('fish'));
-    this.$('.fh-fly').addEventListener('click', () => cb.toggleFly && cb.toggleFly());
+    this.$('.fh-fly').addEventListener('click', () => this.openFlyBox(this.el.fhBox.hidden));
+    for (const b of this.el.flies) b.addEventListener('click', () => { cb.setFly && cb.setFly(b.dataset.fly); this.openFlyBox(false); });
+    // casting (or anything else out in the world) shuts the box
+    document.addEventListener('pointerdown', (e) => { if (!this.el.fhBox.hidden && !this.el.fish.contains(e.target)) this.openFlyBox(false); }, true);
     // the tray folds down to its last button (remembered)
     const tray = this.$('.tray'), foldTray = (on) => {
       tray.classList.toggle('folded', on);
@@ -581,17 +601,29 @@ export class UI {
   }
 
   discover(id, how = 'seen') {
-    if (!id || this.found.has(id)) return false;
+    if (!id) return false;
+    if (this.found.has(id)) return this.seenAgain(id, how);
     const e = GUIDE.find((g) => g.id === id);
     if (!e) return false;
     this.found.add(id);
     this.save('riffle.found', JSON.stringify([...this.found]));
-    this.folio.record(id, how, this.clockStr);
+    this.folio.record(id, how, this.clockStr, this.clockS);
     this.discQueue.push(`${sketchSVG(id, 'toast-sk')}<button class="t-x" type="button" aria-label="Dismiss" title="Dismiss">${ICONS.close}</button><div class="t-k">${how === 'heard' ? 'Heard' : how === 'caught' ? 'Caught' : 'New'} · ${e.cat} <span class="t-c">${this.found.size}/${GUIDE.length}</span></div><div class="t-n">${e.name}</div><div class="t-l">${e.latin}</div><div class="t-f">${e.fact}</div>`);
     this.pumpDiscoveries();
     this.renderGuide();
     this.$('.guide-btn').classList.add('pulse');
     setTimeout(() => this.$('.guide-btn').classList.remove('pulse'), 1600);
+    return true;
+  }
+
+  // Something already in the book, met in a season it hasn't been noted in: a line is pencilled into its entry. Returns
+  // whether anything was said (a call heard, or a fish landed, is noted without a word).
+  seenAgain(id, how) {
+    const g = GUIDE.find((e) => e.id === id);
+    if (!g || !this.folio.noteSeason(id, this.clockS)) return false;
+    if (how === 'heard' || how === 'caught') return false;
+    this.toast(`<div class="t-n">${g.name}</div><div class="t-l">noted in ${SEASONS[this.clockS]}</div>`, 'small', 2200);
+    this.cb.noteSound && this.cb.noteSound();
     return true;
   }
 
@@ -655,31 +687,34 @@ export class UI {
     this.cb.setControls && this.cb.setControls(!open);
   }
 
-  // the fly-fishing readout: what is happening; a bar (the cast's power, with a tick at the power your aim needs, or
-  // the line's tension); the rod and the fish's run while playing one; and the fly on the line. No text hides it.
-  // Called every frame while fishing: each value is only written when it changes. `fight` (a fish on, steering)
-  // keeps it showing in photo mode.
-  setFishHud(text, bar, o = {}) {
+  // The fly-fishing readout: which fly is on, a word when there is something to say, and, with a fish on, how hard the rod
+  // is bent. h: { text, sub (a smaller line under it), bar (0..1 or null), hot, fly, swap (the fly may be changed), why, best (the fly the water asks
+  // for) }, or null to put it away. Called every frame while fishing: each value is only written when it changes.
+  setFishHud(h) {
     const E = this.el, put = (el, k, v) => this.put(el, k, v);
-    put(E.fish, 'class', `fish-hud glass${text ? ' on' : ''}${text && o.steer ? ' fight' : ''}`);
-    if (!text) return;
-    if (this.fhText !== text) { this.fhText = text; put(E.fhT, 'text', this.touch ? touchText(text) : text); }
-    put(E.fhFly, 'text', o.fly === 'nymph' ? 'Nymph' : 'Dry fly');
-    put(E.fhFly, 'disabled', !o.canSwap);
-    put(E.fhBar, 'display', bar == null ? 'none' : '');
-    if (bar != null) {
-      const cast = o.mark != null;
-      put(E.fhBarI, 'width', `${Math.round(Math.min(1, bar) * 100)}%`);
-      put(E.fhBarI, 'class', (cast ? bar > o.mark + 0.25 : bar > 0.8) ? 'hot' : '');
-      put(E.fhBarB, 'display', cast ? '' : 'none');
-      if (cast) put(E.fhBarB, 'left', `${Math.round(o.mark * 100)}%`);
+    if (!h) { put(E.fish, 'class', 'fish-hud glass'); return; }
+    put(E.fish, 'class', h.bar != null ? 'fish-hud glass on fight' : h.text ? 'fish-hud glass on' : 'fish-hud glass on bare');
+    put(E.fhT, 'text', h.text); put(E.fhS, 'text', h.sub);
+    if (this.fhFly !== h.fly) {
+      this.fhFly = h.fly;
+      const f = FLIES.find((x) => x.id === h.fly);
+      E.fhFly.innerHTML = `${flyIcon(f.id)}<span>${f.name}</span>`;
+      E.fhFly.setAttribute('aria-label', `Fly: ${f.name}. Open the fly box`);
+      for (const b of E.flies) { b.classList.toggle('on', b.dataset.fly === h.fly); b.setAttribute('aria-pressed', String(b.dataset.fly === h.fly)); }
     }
-    put(E.fhSteer, 'display', o.steer ? '' : 'none');
-    if (o.steer) {
-      put(E.fhRod, 'left', `${(50 + o.steer.side * 45).toFixed(1)}%`);
-      put(E.fhRun, 'text', o.steer.run < 0 ? '◀ fish' : o.steer.run > 0 ? 'fish ▶' : '');
-      put(E.fhRun, 'class', `fh-run ${o.steer.run < 0 ? 'l' : 'r'}`);
-    }
+    put(E.fhFly, 'disabled', !h.swap);
+    if (!h.swap && !E.fhBox.hidden) this.openFlyBox(false);
+    put(E.fhWhy, 'text', h.why);
+    if (this.fhBest !== h.best) { this.fhBest = h.best; for (const b of E.flies) b.classList.toggle('suits', b.dataset.fly === h.best); }
+    put(E.fhBar, 'display', h.bar == null ? 'none' : '');
+    if (h.bar != null) { put(E.fhBarI, 'transform', `scaleX(${h.bar.toFixed(2)})`); put(E.fhBarI, 'class', h.hot ? 'hot' : ''); }
+  }
+  openFlyBox(open) {
+    const E = this.el;
+    if (!E || E.fhBox.hidden === !open) return;
+    E.fhBox.hidden = !open;
+    E.fhFly.setAttribute('aria-expanded', String(open));
+    if (!open && E.fhBox.contains(document.activeElement)) document.activeElement.blur();
   }
 
   flash(strength = 1) {

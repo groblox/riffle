@@ -488,6 +488,7 @@ export class Fishes {
       return im;
     });
     this.frame = 0; this.picks = [];
+    this.riseRate = 1;   // how readily they feed at the surface just now (the hour's hatch; core/fishing.js sets it)
     this.sync(null, null);
     this.flow = { x: 0, z: 0 };
     this._av = { x: 0, z: 0 };
@@ -637,11 +638,23 @@ export class Fishes {
     return out;
   }
 
+  // move a fish (one nobody can see) to live at (x, z); false if there isn't room for it there
+  settle(f, x, z) {
+    const depth = waterDepthAt(x, z);
+    if (depth < 0.5 || !isWater(x, z)) return false;
+    const y = waterLevel(z) - clamp(depth * 0.55, 0.22, 0.9);
+    if (!this.rockClear(x, z, y, 0.55) || !this.fishClear(x, z, y, Math.PI, f.len)) return false;
+    for (const g of this.list) if (g !== f && Math.hypot(g.x - x, g.z - z) < 1.2) return false;
+    f.x = f.home.x = f.target.x = x; f.z = f.home.z = f.target.z = z; f.y = y;
+    f.heading = Math.PI; f.state = 'hold'; f.timer = 2 + Math.random() * 3; f.pitch = f.bend = f.bank = 0; f.spookT = 0; f.watch = null;
+    return true;
+  }
+
   scare(x, z, r) {
     for (const f of this.list) {
       const d = Math.hypot(f.x - x, f.z - z);
       if (d < r && f.state !== 'jump' && f.state !== 'hooked') {
-        f.state = 'flee'; f.timer = 0.8 + Math.random() * 0.8;
+        f.state = 'flee'; f.timer = 0.8 + Math.random() * 0.8; f.watch = null;
         f.fleeDir = Math.atan2(f.x - x, f.z - z) + (Math.random() - 0.5) * 0.8;
       }
     }
@@ -706,12 +719,18 @@ export class Fishes {
       const depth = waterDepthAt(f.x, f.z);
       let desired = f.heading, swimT = 0, amp = 0.05, freq = 9;
       f.timer -= dt;
-      f.nextRise -= dt; f.nextJump -= dt;
+      f.nextRise -= dt * this.riseRate; f.nextJump -= dt;
       if (f.state === 'hold' || f.state === 'cruise') {
         const dx = f.target.x - f.x, dz = f.target.z - f.z;
         const dist = Math.hypot(dx, dz);
         const upstream = Math.atan2(-fl.x, -fl.z - 1e-4);
-        if (dist > 0.8) { desired = Math.atan2(dx, dz); swimT = 0.5 + flowSp * 0.3; amp = 0.07; freq = 11; }
+        if (f.watch) {
+          // something has caught its eye (a fly): it turns, comes up to it and hangs just off it, looking
+          const w = f.watch, wx = w.x - f.x, wz = w.z - f.z, gap = Math.hypot(wx, wz) - w.off;
+          desired = Math.atan2(wx, wz);
+          swimT = clamp(gap * 1.7, -0.25, w.dash ? 2.6 : 1.25); amp = 0.045 + Math.max(0, swimT) * 0.035; freq = 9 + Math.max(0, swimT) * 5;
+          f.timer = 2; f.nextRise = Math.max(f.nextRise, 6);
+        } else if (dist > 0.8) { desired = Math.atan2(dx, dz); swimT = 0.5 + flowSp * 0.3; amp = 0.07; freq = 11; }
         else { desired = flowSp > 0.08 ? upstream : f.heading + Math.sin(f.timer) * 0.3; swimT = flowSp * 0.98; amp = 0.04 + flowSp * 0.03; }
         if (f.timer < 0) {
           f.timer = rng.range(2, 8);
@@ -742,6 +761,7 @@ export class Fishes {
         if (f.y > wl - 0.09) {
           water.disturb(f.x + Math.sin(f.heading) * f.len * 0.4, f.z + Math.cos(f.heading) * f.len * 0.4, 0.25, 0.025);
           audio && audio.play('sip', { x: f.x, y: wl, z: f.z, gain: 0.5 });
+          f.roseAt = U.uTime.value;   // (a fish feeding on top: the fly rod wants to know)
           f.state = 'hold'; f.timer = 1.5;
         }
       } else if (f.state === 'jumpPrep') {
@@ -855,12 +875,14 @@ export class Fishes {
         const minY = Math.max(bedNow, rockBed) + 0.06;
         const maxY = wlNow - Math.max(0.11, f.len * 0.22);
         if (f.state !== 'rise' && f.state !== 'jumpPrep') {
-          const ty = clamp(wlNow - clamp(depthNow * 0.55, 0.16, 1.1) + Math.sin(U.uTime.value * 0.7 + f.home.x) * 0.03, Math.min(minY, maxY), maxY);
+          const lie = f.watch ? f.watch.y : wlNow - clamp(depthNow * 0.55, 0.16, 1.1) + Math.sin(U.uTime.value * 0.7 + f.home.x) * 0.03;
+          const ty = clamp(lie, Math.min(minY, maxY), maxY);
+          if (f.watch) f.pitch += (clamp((ty - f.y) * 1.6, -0.4, 0.5) - f.pitch) * Math.min(1, dt * 5);
           f.y += (ty - f.y) * Math.min(1, dt * 2.0);
           if (f.y < minY && minY <= maxY) f.y = minY;
           if (f.y > maxY) f.y = maxY;
         }
-        f.pitch *= Math.exp(-dt * 4);
+        if (!f.watch) f.pitch *= Math.exp(-dt * 4);
       }
       f.amp += (amp - f.amp) * Math.min(1, dt * 4);
       f.phase = (f.phase + freq * dt) % (Math.PI * 200);

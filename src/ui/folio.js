@@ -2,8 +2,9 @@
 // pencil-and-wash sketches on the left page and the selected entry's study on the right. It arrives shut,
 // unclasps, and opens like a book (the front cover swings over on the spine); closing runs the other way.
 // Its leaves turn with A / D or the arrow keys, or a sideways swipe.
-import { GUIDE } from './guide.js';
-import { loadJSON } from '../core/storage.js';
+import { GUIDE, LOOK } from './guide.js';
+import { loadJSON, isPlainObject } from '../core/storage.js';
+import { creekLog, logLine } from '../core/creeklog.js';
 import fauna from './sketches/fauna.js';
 import insects from './sketches/insects.js';
 import flora from './sketches/flora.js';
@@ -56,6 +57,8 @@ export function sketchSVG(id, cls = '') {
   return `<svg class="sketch ${cls}" viewBox="0 0 240 160"><g class="lw" filter="url(#sk-wash)">${s}</g><g class="li" filter="url(#sk-ink)">${s}</g></svg>`;
 }
 
+const seasonsOf = (m) => (m && Array.isArray(m.in) ? m.in.filter((s) => s === 0 || s === 1 || s === 2) : []);
+
 export class Folio {
   constructor(ui, el) {
     this.ui = ui; this.el = el;
@@ -81,6 +84,7 @@ export class Folio {
               <div class="pg-cat"></div>
               <div class="index"></div>
               <div class="pg-foot"><span class="for-mouse"><kbd>A</kbd> <kbd>D</kbd> turn the leaves · click what you find in the world to record it</span><span class="for-touch">tap or swipe the page to turn the leaves</span></div>
+              <div class="pg-log"></div>
               <i class="dogear"></i>
             </div>
           </div>
@@ -228,8 +232,21 @@ export class Folio {
     }
   }
 
-  record(id, how, when) {
-    this.meta[id] = { how, when };
+  // pencil in a season an entry has been seen in; true if it was a new one for it (stones and fossils keep no seasons,
+  // and an entry from before the seasons were kept starts quietly with this one)
+  noteSeason(id, s) {
+    const g = GUIDE.find((e) => e.id === id), m = this.meta[id];
+    if (!g || !(s >= 0) || g.cat === 'Geology' || g.cat === 'Fossils' || (m && !isPlainObject(m))) return false;
+    const had = seasonsOf(m);
+    if (had.includes(s)) return false;
+    this.meta[id] = { ...m, in: [...had, s].sort() };
+    this.ui.save('riffle.foundMeta', JSON.stringify(this.meta));
+    if (this.want && this.sel === id) this.refresh();
+    return had.length > 0;
+  }
+
+  record(id, how, when, season) {
+    this.meta[id] = season >= 0 ? { how, when, in: [season] } : { how, when };
     this.ui.save('riffle.foundMeta', JSON.stringify(this.meta));
     // open to the newest entry next time; while the book is open the page being read stays put
     const g = GUIDE.find((e) => e.id === id);
@@ -311,11 +328,17 @@ export class Folio {
       <h3>${g.name}</h3>
       <div class="latin">${g.latin}</div>
       <p class="note">${g.fact}</p>
-      <div class="when">${how}${m && m.when ? ` · ${m.when}` : ''}${this.best(g.id)}</div>
+      <div class="when">${how}${m && m.when ? ` · ${m.when}` : ''}${this.best(g.id)}${this.seasons(m)}</div>
       <div class="stamp">${g.cat.replace(/^Other /, '')}</div>` : `
       <div class="plate empty"><div class="q">?</div></div>
       <h3 class="unk">${g.heard ? 'A sound of the canyon' : 'Not yet recorded'}</h3>
-      <p class="note dim">${g.heard ? 'Something out there calls at certain hours. Listen, and note it down when you hear it.' : 'Somewhere along the creek. Keep your eyes open and ' + (this.ui.touch ? 'tap' : 'click') + ' what you find.'}</p>`;
+      <p class="note dim">${LOOK[g.id] || 'Somewhere along the creek.'} ${g.heard ? 'Note it down when you hear it.' : `${this.ui.touch ? 'Tap' : 'Click'} it when you find it.`}</p>`;
+  }
+
+  // the other seasons it has been seen in, once there is more than one
+  seasons(m) {
+    const had = seasonsOf(m);
+    return had.length > 1 ? ` · ${had.length === 3 ? 'seen in every season' : `seen in ${had.map((s) => ['summer', 'autumn', 'winter'][s]).join(' and ')}`}` : '';
   }
 
   // your biggest of this kind on the fly rod, if you've landed one
@@ -333,6 +356,7 @@ export class Folio {
   render(_turn, keepEntry) {
     const found = this.ui.found;
     this.$('.pg-count').textContent = `${found.size} of ${GUIDE.length}`;
+    this.$('.pg-log').textContent = logLine(creekLog(), parseInt(this.ui.load('riffle.catches') || '0', 10) || 0);
     const cat = CATS.find((c) => c.id === this.cat);
     const list = GUIDE.filter((g) => inCat(cat, g));
     this.el.querySelectorAll('.tab').forEach((b) => {

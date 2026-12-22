@@ -273,6 +273,8 @@ body.touch .t-x { width: 40px; height: 40px; top: 2px; right: 2px; }
 .entry .latin { font: italic 15px var(--print); color: var(--pink-dim); margin: 4px 4% 0; }
 .entry .note { font: clamp(16px, 1.7vw, 22px)/1.22 var(--hand); margin: 9px 4% 0; color: #2f2015; }
 .entry .note.dim { color: var(--pink-dim); }
+.pg-log { font: 15px/1.2 var(--hand); color: var(--pink-dim); text-align: center; margin-top: 3px; }
+.pg-log:empty { display: none; }
 .entry .when { font: 16px var(--hand); color: var(--pink-dim); margin: 8px 4% 0; }
 .entry .stamp { position: absolute; right: 7%; bottom: 3%; font: 12px var(--print); letter-spacing: 0.24em; text-transform: uppercase; color: var(--red); border: 2px solid var(--red); border-radius: 4px; padding: 4px 9px 3px; opacity: 0.45; transform: rotate(-8deg); mix-blend-mode: multiply; }
 /* sketches: ink in sepia-black, washes that bleed and granulate */
@@ -342,23 +344,48 @@ body.touch .tb { width: auto; min-width: 46px; border-radius: 23px; display: fle
 body.touch .tray.folded .tb:not(.fold-t) { display: none; }
 .fold-t svg { transform: rotate(180deg); transition: transform .2s; }
 .tray.folded .fold-t svg { transform: none; }
-/* the fly-fishing readout, low in the middle: what's happening and how tight the line is */
-.fish-hud { position: absolute; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 8px); min-width: 220px; max-width: calc(100vw - 32px);
-  padding: 9px 16px 10px; border-radius: 14px; text-align: center; font-size: 13.5px; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; }
-.fish-hud.on { opacity: 1; transform: translate(-50%, 0); }
-.fh-row { display: flex; align-items: center; justify-content: center; gap: 10px; }
-.fh-fly { pointer-events: auto; cursor: pointer; font: inherit; font-size: 12px; color: var(--ink); background: rgba(255,255,255,0.1); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
-.fh-fly:disabled { opacity: 0.45; cursor: default; }
-body.touch .fh-fly { padding: 7px 12px; }
-.fh-bar { position: relative; margin-top: 7px; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.14); }
-.fh-bar b { position: absolute; top: -3px; width: 2px; height: 12px; margin-left: -1px; background: #fff; border-radius: 1px; }
-.fh-steer { position: relative; margin-top: 8px; height: 16px; border-radius: 8px; background: linear-gradient(90deg, rgba(255,255,255,0.08), rgba(255,255,255,0.16) 50%, rgba(255,255,255,0.08)); }
-.fh-rod { position: absolute; top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #e6d690; }
-.fh-run { position: absolute; top: 0; font-size: 11px; line-height: 16px; color: #f2a65a; }
-.fh-run.l { left: 6px; } .fh-run.r { right: 6px; }
-.fh-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: #9fd88a; transition: width .1s, background .2s; }
-.fh-bar i.hot { background: #f07a5a; }
-body.touch .fish-hud, body.touch .fish-hud.on { left: auto; right: calc(16px + env(safe-area-inset-right)); bottom: calc(84px + env(safe-area-inset-bottom)); transform: none; min-width: 0; width: min(320px, calc(100vw - 172px)); }
+/* the fly-fishing readout, low in the middle: the fly that is on, a word about what is happening, and with a fish on,
+   how hard the rod is bent. The fly opens the box of four. */
+.fish-hud { position: absolute; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 8px); max-width: calc(100vw - 32px); width: max-content;
+  padding: 6px 7px 6px 17px; border-radius: 24px; font-size: 13.5px; color: var(--ink); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .25s, transform .25s, visibility 0s .25s; }
+.fish-hud.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity .25s, transform .25s; }
+.fh-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.fh-t { line-height: 1.3; }
+.fh-s { font-size: 12px; line-height: 1.35; color: var(--ink-dim); padding-bottom: 1px; }
+.fh-s:empty { display: none; }
+.fish-hud.bare { padding-left: 7px; }
+.fish-hud.bare .fh-w { display: none; }
+/* (the open box says it instead) */
+.fish-hud:has(.fh-box:not([hidden])):not(.fight) .fh-w { display: none; }
+.fish-hud:has(.fh-box:not([hidden])) { padding-left: 7px; }
+.fh-fly { pointer-events: auto; cursor: pointer; display: flex; align-items: center; gap: 7px; font: inherit; font-size: 12.5px; color: var(--ink); background: rgba(255,255,255,0.09); border: 0; border-radius: 18px; min-height: 36px; padding: 0 13px 0 9px; white-space: nowrap; transition: background .2s; }
+.fh-fly:hover:enabled, .fh-fly[aria-expanded="true"] { background: rgba(255,255,255,0.17); }
+.fh-fly:disabled { cursor: default; background: none; color: var(--ink-dim); }
+.fly-i { width: 36px; height: 24px; flex: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.fly-i .w { fill: #d9c9a6; } .fly-i .b { stroke: #b98a4e; stroke-width: 3; } .fly-i .t { stroke: #a8794a; stroke-width: 1.2; }
+.fly-i .y { fill: #d8b64c; } .fly-i .r { stroke: #b0583a; stroke-width: 1.7; } .fly-i .d { fill: #8a7454; } .fly-i .g, .fly-i .gold { stroke: #e0b85c; stroke-width: 1.2; }
+.fly-i .gold { fill: #e0b85c; } .fly-i .o { fill: #7f8a55; } .fly-i .s { fill: #cfd6d8; } .fly-i .h { stroke: #e9e6de; stroke-width: 1.3; }
+.fh-bar { margin: 5px 10px 4px 0; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.14); overflow: hidden; }
+.fh-bar i { display: block; height: 100%; border-radius: 2px; background: #d9cfa2; transform: scaleX(0); transform-origin: 0 50%; transition: transform .09s linear, background .25s; }
+.fh-bar i.hot { background: #ef8a58; }
+.fish-hud.fight { min-width: 250px; }
+.fh-box { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); padding: 8px; pointer-events: auto; border-radius: 18px; background: var(--glass-strong); border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(0,0,0,0.28); }
+.fh-box[hidden] { display: none; }
+.fh-flies { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.fh-flies button { position: relative; cursor: pointer; display: grid; justify-items: center; gap: 3px; min-width: 74px; padding: 9px 6px 8px; font: inherit; font-size: 12.5px; color: var(--ink-dim); background: none; border: 0; border-radius: 12px; transition: background .2s, color .2s; }
+.fh-flies button:hover { background: rgba(255,255,255,0.07); color: var(--ink); }
+.fh-flies button.on { background: rgba(255,255,255,0.14); color: var(--ink); }
+/* a ring on the water beside the fly the creek is asking for */
+.fh-flies button.suits::after { content: ''; position: absolute; top: 7px; right: 8px; width: 9px; height: 5px; border-radius: 50%; border: 1.2px solid var(--accent); }
+.fh-why { margin: 7px 8px 3px; font-size: 12.5px; line-height: 1.4; color: var(--ink-dim); text-align: center; max-width: 320px; margin-inline: auto; }
+/* the general hints step aside for the rod; on a phone so do the other tools (the lit rod puts it away) */
+.hud.fishing > .hints { opacity: 0; pointer-events: none; }
+body.touch .hud.fishing .tray .tb:not([data-tool="fish"]) { display: none; }
+body.touch .hud.fishing .tray .tb[data-tool="fish"] { display: flex; }
+body.touch .fish-hud, body.touch .fish-hud.on { bottom: calc(78px + env(safe-area-inset-bottom)); max-width: calc(100vw - 28px); }
+@media (max-width: 760px) { .fish-hud, .fish-hud.on { bottom: calc(78px + env(safe-area-inset-bottom)); max-width: calc(100vw - 28px); } }   /* (above the folded dock) */
+body.touch .fh-fly { min-height: 40px; }
+body.touch .fh-flies button { min-width: 68px; min-height: 60px; }
 .tb:active { transform: scale(0.92); }
 .tb.on { color: var(--accent); border-color: rgba(242, 166, 90, 0.6); background: rgba(60, 38, 20, 0.55); }
 /* what the armed tool does, beside its button (top set from JS) */
@@ -478,7 +505,7 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
 @media (max-height: 500px) and (orientation: landscape) {
   .tab { height: 31px; width: 90px; font-size: 15px; }
   .tabs { gap: 3px; top: 5%; }
-  .pg-sub, .pg-foot { display: none; }
+  .pg-sub, .pg-foot, .pg-log { display: none; }
   .page.left { padding-top: 24px; padding-bottom: 8px; }
   .pg-head h2 { font-size: 22px; }
   .pg-count { font-size: 18px; }
@@ -498,7 +525,7 @@ body.touch .tooltip .tt-hint { font-size: 11.5px; }
   body.touch .ctx { bottom: calc(68px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(212px + env(safe-area-inset-right)); justify-content: flex-start; }
   body.touch .tool-chip { top: auto !important; left: calc(12px + env(safe-area-inset-left)) !important; bottom: calc(68px + env(safe-area-inset-bottom)); transform: none; }
   body.touch .tool-chip.on { transform: none; }
-  body.touch .fish-hud, body.touch .fish-hud.on { bottom: calc(70px + env(safe-area-inset-bottom)); }
+  body.touch .fish-hud, body.touch .fish-hud.on { bottom: calc(14px + env(safe-area-inset-bottom)); left: calc(50% - 56px); max-width: calc(100vw - 330px); }
   body.touch .hints-touch { bottom: calc(70px + env(safe-area-inset-bottom)); }
   /* short enough to stay below the field guide button */
   .dock:not(.collapsed) .dock-inner { max-height: calc(100vh - 170px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }

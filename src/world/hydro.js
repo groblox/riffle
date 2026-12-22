@@ -349,6 +349,7 @@ void main(){
 
 export class Hydro {
   constructor(renderer, rocks, detailTex) {
+    this._ch = { lat: 0, s: 0, k: 1 }; this._sv = { vl: 0, vz: 0, eta: 0 };   // scratch: see channel() and solved()
     this.renderer = renderer;
     this.rocks = rocks;
     this.drops = [];
@@ -668,13 +669,16 @@ export class Hydro {
   }
 
   // ---------- CPU queries ----------
+  // (these are asked many times a frame, by the fish, the leaves, the boats and the fly line: each fills one scratch
+  // object, to be read before the next call)
   // channel coordinates of a world point, or null outside the grid
   channel(x, z) {
     if (z < SIM.z0 || z >= SIM.z1) return null;
     const s = streamSlope(z), k = Math.sqrt(1 + s * s);
     const lat = (x - streamCenter(z)) / k;
     if (lat < SIM.latMin || lat >= SIM.latMax) return null;
-    return { lat, s, k };
+    const c = this._ch; c.lat = lat; c.s = s; c.k = k;
+    return c;
   }
 
   // solved values at (lat, z) from the last readback, or null outside its window
@@ -685,8 +689,11 @@ export class Hydro {
     if (fx < 0 || fy < 0 || fx >= READ.W - 1 || fy >= READ.H - 1) return null;
     const i = Math.floor(fx), j = Math.floor(fy), tx = fx - i, ty = fy - j, D = w.data;
     const o = (j * READ.W + i) * 4, o2 = o + READ.W * 4;
-    const at = (c) => (D[o + c] * (1 - tx) + D[o + 4 + c] * tx) * (1 - ty) + (D[o2 + c] * (1 - tx) + D[o2 + 4 + c] * tx) * ty;
-    return { vl: (at(0) / 255 - 0.5) * 6, vz: (at(1) / 255 - 0.5) * 6, eta: (at(2) / 255 - 0.5) * 0.6 };
+    const wa = (1 - tx) * (1 - ty), wb = tx * (1 - ty), wc = (1 - tx) * ty, wd = tx * ty, v = this._sv;
+    v.vl = ((D[o] * wa + D[o + 4] * wb + D[o2] * wc + D[o2 + 4] * wd) / 255 - 0.5) * 6;
+    v.vz = ((D[o + 1] * wa + D[o + 5] * wb + D[o2 + 1] * wc + D[o2 + 5] * wd) / 255 - 0.5) * 6;
+    v.eta = ((D[o + 2] * wa + D[o + 6] * wb + D[o2 + 2] * wc + D[o2 + 6] * wd) / 255 - 0.5) * 0.6;
+    return v;
   }
 
   dist(i, j) { return this.bed[(clamp(j, 0, SIM.H - 1) * SIM.W + clamp(i, 0, SIM.W - 1)) * 4 + 2]; }
@@ -700,7 +707,7 @@ export class Hydro {
     if (!v) {
       const FW = this.FW, FH = this.FH;
       const i = clamp(Math.floor((lat - SIM.latMin) / SIM.dLat * FW), 0, FW - 1), j = clamp(Math.floor((z - SIM.z0) / SIM.dZ * FH), 0, FH - 1);
-      v = { vl: 0, vz: this.flowU0[j * FW + i] };
+      v = this._sv; v.vl = 0; v.vz = this.flowU0[j * FW + i]; v.eta = 0;
     }
     let { vl, vz } = v;
     // things afloat slide round a stone instead of parking against it

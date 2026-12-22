@@ -64,7 +64,7 @@ export class Leaves {
       rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
       sx: (Math.random() - 0.5) * 6, sy: (Math.random() - 0.5) * 4, sz: (Math.random() - 0.5) * 6,
       mode: opts.mode || 'fall', age: 0, life: opts.life || 90 + Math.random() * 60, size: opts.size || (0.07 + Math.random() * 0.04),
-      c, seed: Math.random() * 100, boat: !!opts.boat,
+      c, seed: Math.random() * 100,
     });
   }
 
@@ -113,7 +113,7 @@ export class Leaves {
       } else if (L.mode === 'water') {
         if (L.q0) L.settle += dt;
         const f = flowAt(L.x, L.z, this.flow);
-        const k = L.boat ? 0.85 : 0.95;
+        const k = 0.95;
         L.vx += (f.x * k - L.vx) * Math.min(1, dt * 1.6) + Math.sin(t * 0.7 + L.seed) * 0.05 * dt;
         L.vz += (f.z * k - L.vz) * Math.min(1, dt * 1.6);
         L.x += L.vx * dt; L.z += L.vz * dt;
@@ -137,7 +137,7 @@ export class Leaves {
       if (L.mode !== 'fall') this.e.set(-Math.PI / 2, L.ry, 0, 'YXZ');
       this.q.setFromEuler(this.e);
       const fade = Math.min(1, (L.life - L.age) / 3);
-      const sc = L.size * (L.boat ? 3.5 : 1) * fade;
+      const sc = L.size * fade;
       let lift = 0;
       if (L.mode !== 'fall' && L.q0) {
         if (L.mode === 'ground') L.settle += dt;
