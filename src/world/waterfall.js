@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { WF_Z, WF_LEN, WF_DROP, streamCenter, streamHalfW, streamSlope, waterLevel, groundAt } from './shape.js';
 import { rockWaterRadius, rockTopAt } from './rocks.js';
-import { U, fogGLSL } from '../core/env.js';
+import { U, SUN_SHADOW, fogGLSL, sunShadowGLSL } from '../core/env.js';
 import { RNG, clamp, smoothstep } from '../noise.js';
 import { SIM } from './water.js';
 
@@ -81,11 +81,7 @@ void main(){
 const chuteFrag = /* glsl */`
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform float uShadowSize;
-uniform mat4 uInvProj;
+${sunShadowGLSL}uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
 uniform vec2 uResolution;
 uniform float uTime;
@@ -200,20 +196,7 @@ void main(){
   float F = clamp(0.025 + 0.975 * pow(1.0 - NdV, 5.0), 0.0, 0.92);
 
   // ---- 4-tap PCF shadow (matching water.js quality) ----
-  float shadow = 1.0;
-  if (uShadowOn > 0.5) {
-    vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-    sc.xyz /= sc.w;
-    if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      vec2 ts = vec2(1.5 / uShadowSize);
-      shadow = 0.25 * (
-        texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2( ts.x, -ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2(-ts.x,  ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2( ts.x,  ts.y), sc.z - 0.0009))
-      );
-    }
-  }
+  float shadow = sunShadowAt(wp, 1.5, 0.45);
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
   vec3 L = normalize(uSunDir);
 
@@ -348,11 +331,7 @@ void main(){
 const iceFrag = /* glsl */`
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform float uShadowSize;
-uniform mat4 uInvProj;
+${sunShadowGLSL}uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
 uniform vec2 uResolution;
 uniform vec3 uSunDir;
@@ -400,20 +379,7 @@ void main(){
   float F = 0.03 + 0.97 * pow(1.0 - NdV, 5.0);
 
   // 4-tap PCF shadow
-  float shadow = 1.0;
-  if (uShadowOn > 0.5) {
-    vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-    sc.xyz /= sc.w;
-    if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      vec2 ts = vec2(1.5 / uShadowSize);
-      shadow = 0.25 * (
-        texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2( ts.x, -ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2(-ts.x,  ts.y), sc.z - 0.0009)) +
-        texture(tShadow, vec3(sc.xy + vec2( ts.x,  ts.y), sc.z - 0.0009))
-      );
-    }
-  }
+  float shadow = sunShadowAt(wp, 1.5, 0.45);
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
   vec3 L = normalize(uSunDir);
 
@@ -499,7 +465,7 @@ export class Waterfall {
     const wu = water.uniforms;
     this.uniforms = {
       tScene: wu.tScene, tDepth: wu.tDepth,
-      tShadow: wu.tShadow, uShadowMatrix: wu.uShadowMatrix, uShadowOn: wu.uShadowOn, uShadowSize: wu.uShadowSize,
+      ...SUN_SHADOW,
       uInvProj: wu.uInvProj, uCamWorld: wu.uCamWorld, uResolution: wu.uResolution,
       uTime: wu.uTime, uSunDir: wu.uSunDir, uSunColor: wu.uSunColor, uSunIntensity: wu.uSunIntensity,
       uSkyAmb: wu.uSkyAmb, uZenith: wu.uZenith, uHorizon: wu.uHorizon, uNoise: wu.uNoise,

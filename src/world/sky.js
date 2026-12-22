@@ -1,6 +1,7 @@
 // Sky dome (gradient, sun, moon, clouds, stars, milky way) + time of day lighting.
 import * as THREE from 'three';
-import { U } from '../core/env.js';
+import { U, SUN_SHADOW, SHADOW_BAND } from '../core/env.js';
+import { heightGrid, GRID_N, WORLD } from './shape.js';
 import { smoothstep, clamp, lerp } from '../noise.js';
 
 const skyVert = /* glsl */`
@@ -144,7 +145,7 @@ const GROUND_TINT = C(0.55, 0.42, 0.32);
 const MOON_COLOR = C(0.55, 0.65, 1.0);
 const _grey = new THREE.Color();
 const grey = (c, k) => { const l = c.r * 0.3 + c.g * 0.55 + c.b * 0.15; c.lerp(_grey.setRGB(l, l, l * 1.05), k); };
-const _lightDir = new THREE.Vector3(), _lightX = new THREE.Vector3(), _lightY = new THREE.Vector3(), _snapped = new THREE.Vector3();
+const _lightDir = new THREE.Vector3(), _lightX = new THREE.Vector3(), _lightY = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
 
 // The shadow map is not redrawn every frame (TR-002). The light direction used for it moves in small steps: it only
@@ -152,20 +153,71 @@ const UP = new THREE.Vector3(0, 1, 0);
 // so the texel-snapped shadow camera stays still while the view is still.
 const SHADOW_SUN_STEP = 0.003;
 
-// TR-016: three's PCF lookup lights everything outside the shadow frustum at full strength, which leaves a hard
-// rectangle where a far slope sits half inside the map. Fade the shadow out over the outer band of the map instead,
-// so its edge dissolves into the open light rather than cutting a straight line across the mesa.
-const PCF_RETURN = 'return mix( 1.0, shadow, shadowIntensity );';
+// The sun has two shadow maps, and a shadow lies where it lies whichever of them it is read from:
+// - `sun`: a sharp map of the ground round the focus. It follows the view, so on its own it was a pool of shadow that
+//   slid across the canyon with every pan: the walls outside it stood in full sun, and a crest further than 200 m up
+//   the ray fell behind its near plane and stopped shading the valley.
+// - `canyon`: a map of everything that stands still, the whole near land at once. It is fitted to the land and the
+//   sun's direction alone, never to the camera, and redrawn only when the sun has moved (or a stone, the camp, a leaf).
+// Both use one depth range that holds the whole land. The sharp map dissolves into the canyon's over its outer band
+// (TR-016), so all that changes with the view is how fine a shadow's edge is.
+// The second map rides on a second directional light because three then hands its texture and matrix to every lit
+// material; that light itself is never shaded (the loop below stops at the first).
 {
-  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
-  const at = chunk.indexOf(PCF_RETURN);
-  if (at >= 0 && !chunk.includes('riffleShadowEdge')) {
-    THREE.ShaderChunk.shadowmap_pars_fragment = chunk.slice(0, at) +
-      `float riffleShadowEdge = min( min( shadowCoord.x, 1.0 - shadowCoord.x ), min( shadowCoord.y, 1.0 - shadowCoord.y ) );
-			shadow = mix( 1.0, shadow, smoothstep( 0.0, 0.14, riffleShadowEdge ) );
-			` + chunk.slice(at);
+  const C = THREE.ShaderChunk, all = (chunk, from, to) => {
+    if (!C[chunk].includes(from)) throw new Error(`sun shadow: three's ${chunk} has changed`);
+    C[chunk] = C[chunk].replaceAll(from, to);
+  };
+  const lookup = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )';
+  const map = (i, c) => `getShadow( directionalShadowMap[ ${i} ], directionalLightShadows[ ${i} ].shadowMapSize, 1.0, directionalLightShadows[ ${i} ].shadowBias, directionalLightShadows[ ${i} ].shadowRadius, vec4( ${c}.xy, min( ${c}.z, 1.0 ), 1.0 ) )`;
+  if (!C.lights_fragment_begin.includes('riffleSunShadow')) {
+    all('lights_fragment_begin', lookup, 'riffleSunShadow()');
+    all('lights_fragment_begin', 'i < NUM_DIR_LIGHTS;', 'i < 1;');
+    C.shadowmap_pars_fragment += /* glsl */`
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 1
+float riffleSunShadow() {
+  vec3 a = vDirectionalShadowCoord[ 0 ].xyz, b = vDirectionalShadowCoord[ 1 ].xyz;
+  float k = smoothstep( 0.0, ${SHADOW_BAND.toFixed(2)}, min( min( a.x, 1.0 - a.x ), min( a.y, 1.0 - a.y ) ) );
+  float near = 1.0, wide = 1.0;
+  if ( k > 0.0 ) near = ${map(0, 'a')};
+  if ( k < 1.0 ) wide = ${map(1, 'b')};
+  return mix( wide, near, k );
+}
+#endif
+`;
   }
 }
+
+// ---- where the canyon's map sits: a box round the land (and the trees on it) as the sun sees it ----
+const CROWN = 16, CELL = 20;   // m of tree over the ground; grid segments to a block
+let hull = null;
+function landHull() {
+  if (hull) return hull;
+  const N = GRID_N + 1, step = (WORLD * 2) / GRID_N, out = [];
+  for (let j = 0; j < GRID_N; j += CELL) for (let i = 0; i < GRID_N; i += CELL) {
+    let lo = Infinity, hi = -Infinity;
+    for (let b = j; b <= j + CELL; b++) for (let a = i; a <= i + CELL; a++) { const h = heightGrid[b * N + a]; if (h < lo) lo = h; if (h > hi) hi = h; }
+    for (const y of [lo - 1, hi + CROWN]) for (const b of [j, j + CELL]) for (const a of [i, i + CELL]) out.push(-WORLD + a * step, y, -WORLD + b * step);
+  }
+  return (hull = new Float32Array(out));
+}
+// the light's axes for a direction toward the sun (as three's lookAt has them: x level, y up the map, z to the sun)
+export function lightBasis(dir, X = new THREE.Vector3(), Y = new THREE.Vector3()) {
+  X.crossVectors(UP, dir).normalize();
+  Y.crossVectors(dir, X);
+  return { X, Y };
+}
+// the box in those axes: x0..x1, y0..y1, z0..z1. A function of the sun's direction and nothing else.
+export function canyonBox(dir, out = {}) {
+  const { X, Y } = lightBasis(dir, _boxX, _boxY), P = landHull();
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = 0; i < P.length; i += 3) {
+    const x = P[i] * X.x + P[i + 2] * X.z, y = P[i] * Y.x + P[i + 1] * Y.y + P[i + 2] * Y.z, z = P[i] * dir.x + P[i + 1] * dir.y + P[i + 2] * dir.z;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return Object.assign(out, { x0: x0 - 1, x1: x1 + 1, y0: y0 - 1, y1: y1 + 1, z0: z0 - 1, z1: z1 + 1 });
+}
+const _boxX = new THREE.Vector3(), _boxY = new THREE.Vector3();
 
 export class Sky {
   constructor(scene) {
@@ -186,12 +238,17 @@ export class Sky {
     this.sun = new THREE.DirectionalLight(0xffffff, 4);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(4096, 4096);
-    this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
     this.sun.shadow.radius = 2;
-    const sc = this.sun.shadow.camera;
-    sc.near = 1; sc.far = 500; sc.left = -60; sc.right = 60; sc.top = 60; sc.bottom = -60;
-    scene.add(this.sun); scene.add(this.sun.target);
+    // (after the sun: three keeps lights in scene order, and the lookups above count on it)
+    this.canyon = new THREE.DirectionalLight(0x000000, 0);
+    this.canyon.castShadow = true;
+    this.canyon.shadow.mapSize.set(4096, 4096);
+    this.canyon.shadow.normalBias = 0.12;
+    this.canyon.shadow.radius = 1.5;
+    scene.add(this.sun, this.sun.target, this.canyon, this.canyon.target);
+    // which of the two is redrawn is decided a frame at a time (drawShadows)
+    this.sun.shadow.autoUpdate = this.canyon.shadow.autoUpdate = false;
 
     this.hemi = new THREE.HemisphereLight(0x8899bb, 0x443322, 1.0);
     scene.add(this.hemi);
@@ -207,20 +264,56 @@ export class Sky {
     this.sunDir = new THREE.Vector3();
     this.moonDir = new THREE.Vector3();
     this.state = sampleKeys(0.3);
-    // shadow refresh bookkeeping: `shadowDirty` is set when the shadow map is out of date (the sun stepped, the
-    // snapped shadow camera moved or resized, the map was reallocated) and cleared by whoever redraws it
-    this.shadowDir = new THREE.Vector3(0, 1, 0);
-    this.shadowAt = new THREE.Vector3(NaN, NaN, NaN);
+    // shadow refresh bookkeeping: `shadowDirty` is set when the sharp map is out of date (the sun stepped, the snapped
+    // shadow camera moved or resized, the map was reallocated), `canyonDirty` when the canyon's is (the sun stepped, or
+    // something that stands still has moved); drawShadows clears them
+    this.shadowDir = new THREE.Vector3(0, 0, 0);
+    this.shadowAt = new THREE.Vector2(NaN, NaN);
+    this.box = {};
     this.shadowDirty = true;
+    this.canyonDirty = true;
+    this.movers = [];
   }
 
-  setShadowQuality(size, radius = 2) {
-    if (this.sun.shadow.mapSize.x !== size) {
-      this.sun.shadow.mapSize.set(size, size);
-      if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; }
+  setShadowQuality(size, radius = 2, wide = 4096) {
+    for (const [light, n] of [[this.sun, size], [this.canyon, wide]]) {
+      if (light.shadow.mapSize.x === n) continue;
+      light.shadow.mapSize.set(n, n);
+      if (light.shadow.map) { light.shadow.map.dispose(); light.shadow.map = null; }
     }
     this.sun.shadow.radius = radius;
-    this.shadowDirty = true;
+    this.shadowDirty = this.canyonDirty = true;
+  }
+
+  // Ask for this frame's shadow map, if one is due (`live`: the sharp one's regular refresh, for swaying leaves and
+  // animals). One map a frame: the canyon's goes first, leaving out whatever moves, which would be frozen into it.
+  // Returns whether a map will be drawn; call shadowsDrawn() after the frame.
+  drawShadows(renderer, live) {
+    const a = this.sun.shadow, b = this.canyon.shadow;
+    if (!a.map || !b.map) { // the first frame, or a new size: both at once, and the canyon's again next frame without the animals
+      a.needsUpdate = b.needsUpdate = true;
+      this.shadowDirty = false; this.canyonDirty = true;
+    } else if (this.canyonDirty) {
+      b.needsUpdate = true; this.canyonDirty = false;
+      for (const o of this.scene.children) if (!o.userData.still) o.traverse((m) => { if (m.castShadow && m.isMesh) { m.castShadow = false; this.movers.push(m); } });
+    } else if (this.shadowDirty || live) {
+      a.needsUpdate = true; this.shadowDirty = false;
+    } else return false;
+    renderer.shadowMap.needsUpdate = true;
+    return true;
+  }
+  shadowsDrawn() {
+    for (const m of this.movers) m.castShadow = true;
+    this.movers.length = 0;
+  }
+  // hand the maps just drawn to the shaders that look them up themselves (SUN_SHADOW)
+  bindShadows() {
+    const S = SUN_SHADOW, a = this.sun.shadow, b = this.canyon.shadow;
+    S.uShadowOn.value = a.map && b.map ? 1 : 0;
+    if (!S.uShadowOn.value) return;
+    S.tShadow.value = a.map.depthTexture; S.uShadowMatrix.value.copy(a.matrix);
+    S.tCanyon.value = b.map.depthTexture; S.uCanyonMatrix.value.copy(b.matrix);
+    S.uShadowTexel.value.set(1 / a.mapSize.x, 1 / b.mapSize.x, 1 / (b.camera.far - b.camera.near));
   }
 
   update(dt, focus, viewRadius) {
@@ -284,39 +377,37 @@ export class Sky {
     U.uFogDensity.value = st.dens * 0.45 * (1 + morning * 1.1 + U.uRain.value * 2.5);
     U.uFogHeight.value = 0.012 + morning * 0.05;
 
-    // the shadow's light direction follows the sun (or moon) in small steps, and jumps at once on a big change
+    // the shadows' light direction follows the sun (or moon) in small steps, and jumps at once on a big change
     // (a time skip, the sun handing over to the moon)
-    if (this.shadowDir.angleTo(lightDir) > SHADOW_SUN_STEP) { this.shadowDir.copy(lightDir); this.shadowDirty = true; }
-    const sdir = this.shadowDir;
+    const sdir = this.shadowDir, B = this.box;
+    if (!(sdir.angleTo(lightDir) <= SHADOW_SUN_STEP)) {
+      sdir.copy(lightDir);
+      canyonBox(sdir, B);
+      this.aim(this.canyon, (B.x0 + B.x1) / 2, (B.y0 + B.y1) / 2, (B.x1 - B.x0) / 2, (B.y1 - B.y0) / 2, 0.35);
+      this.shadowDirty = this.canyonDirty = true;
+    }
 
-    // follow focus with shadow camera, snapped to texels. The box is sized from the view (the orbit distance), so a
-    // wide view gets a wide map and a close one a sharp one.
+    // the sharp map follows the focus, snapped to its own texels so nothing crawls. Its box is sized from the view (the
+    // orbit distance), so a wide view gets a wide map and a close one a sharp one.
     const r = clamp(viewRadius, 30, 110);
-    if (Math.abs(r - this.shadowRadius) > 4) {
-      this.shadowRadius = r;
-      const sc = this.sun.shadow.camera;
-      sc.left = -r; sc.right = r; sc.top = r; sc.bottom = -r; sc.updateProjectionMatrix();
-      this.shadowDirty = true;
-    }
+    if (Math.abs(r - this.shadowRadius) > 4) { this.shadowRadius = r; this.shadowDirty = true; }
     const texel = (this.shadowRadius * 2) / this.sun.shadow.mapSize.x;
-    // snap in light space
-    const lightX = _lightX.crossVectors(UP, sdir).normalize();
-    const lightY = _lightY.crossVectors(sdir, lightX);
-    const px = Math.round(focus.dot(lightX) / texel) * texel;
-    const py = Math.round(focus.dot(lightY) / texel) * texel;
-    const pz = focus.dot(sdir);
-    const snapped = _snapped.set(0, 0, 0).addScaledVector(lightX, px).addScaledVector(lightY, py).addScaledVector(sdir, pz);
-    // moving along the light (pz) doesn't change what the map sees much, but it does move the depth range: count
-    // it as a move once it's past a texel too
-    if (snapped.distanceToSquared(this.shadowAt) > texel * texel * 0.25 || !(this.shadowAt.x === this.shadowAt.x)) {
-      this.shadowAt.copy(snapped);
-      this.shadowDirty = true;
-    }
-    if (this.shadowDirty) {
-      this.sun.target.position.copy(this.shadowAt);
-      this.sun.position.copy(this.shadowAt).addScaledVector(sdir, 200);
-      this.sun.target.updateMatrixWorld();
-    }
+    const { X, Y } = lightBasis(sdir, _lightX, _lightY);
+    const px = Math.round(focus.dot(X) / texel) * texel, py = Math.round(focus.dot(Y) / texel) * texel;
+    if (!(Math.abs(px - this.shadowAt.x) < texel * 0.5 && Math.abs(py - this.shadowAt.y) < texel * 0.5)) { this.shadowAt.set(px, py); this.shadowDirty = true; }
+    if (this.shadowDirty) this.aim(this.sun, px, py, this.shadowRadius, this.shadowRadius, 0.2);
+  }
+
+  // point a light's shadow camera down the sun's rays at (x, y) on the light's own axes, `rx` by `ry` metres about it.
+  // Its depth range is the canyon's box whatever it looks at: no crest up the ray is ever clipped off.
+  aim(light, x, y, rx, ry, bias) {
+    const { X, Y } = lightBasis(this.shadowDir, _lightX, _lightY), B = this.box, sc = light.shadow.camera;
+    light.target.position.set(0, 0, 0).addScaledVector(X, x).addScaledVector(Y, y).addScaledVector(this.shadowDir, B.z0);
+    light.position.copy(light.target.position).addScaledVector(this.shadowDir, B.z1 - B.z0 + 1);
+    light.updateMatrixWorld(); light.target.updateMatrixWorld();
+    sc.left = -rx; sc.right = rx; sc.top = ry; sc.bottom = -ry; sc.near = 1; sc.far = B.z1 - B.z0 + 1;
+    sc.updateProjectionMatrix();
+    light.shadow.bias = -bias / (sc.far - sc.near);
   }
 
   follow(camPos) { this.mesh.position.copy(camPos); }

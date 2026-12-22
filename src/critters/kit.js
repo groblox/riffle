@@ -189,7 +189,7 @@ function addHooks(a, b) {
 const SHADE_REACH = 1.2;
 const shadeVertex = /* glsl */`$
     #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-      vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * vec4(worldPosition.xyz + uSunDir * ${SHADE_REACH.toFixed(2)}, 1.0);
+      for (int i = 0; i < NUM_DIR_LIGHT_SHADOWS; i++) vDirectionalShadowCoord[i] = directionalShadowMatrix[i] * vec4(worldPosition.xyz + uSunDir * ${SHADE_REACH.toFixed(2)}, 1.0);
     #endif`;
 // once every animal is built: the ones that wear a coat take the shade
 export function takeShade(scene) { scene.traverse((o) => { if (o.isMesh && o.material.userData?.coat) o.receiveShadow = true; }); }

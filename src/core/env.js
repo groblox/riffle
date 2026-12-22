@@ -32,8 +32,15 @@ export const U = {
   uCaustic: { value: null },  // the creek's caustic map (hydro.js), channel space
   uCausticWin: { value: new THREE.Vector4() }, // its window: z start, 1/length, strength
   uLake: { value: new THREE.Vector4(LAKE.x, LAKE.z, LAKE.y, LAKE.r) }, // the tarn: centre xz, water level, radius
-  uShadowSize: { value: 8192 },
   uFirePos: { value: new THREE.Vector4(0, -1000, 0, 0) }, // campfire world xyz + active intensity
+};
+
+// The sun's two shadow maps (world/sky.js) for the shaders that light themselves: the creek, the falls, the tarn, spray
+export const SUN_SHADOW = {
+  tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() },  // the sharp map round the focus
+  tCanyon: { value: null }, uCanyonMatrix: { value: new THREE.Matrix4() },  // the whole canyon, fixed to the world
+  uShadowOn: { value: 0 },
+  uShadowTexel: { value: new THREE.Vector3() }, // one texel of each map (0..1), and one metre of the depth they share
 };
 
 export function initEnv() {
@@ -58,7 +65,6 @@ uniform float uWet;
 uniform float uNight;
 uniform vec4 uPushers[8];
 uniform vec4 uLake;
-uniform float uShadowSize;
 uniform vec4 uFirePos;
 uniform sampler2D uCaustic;
 uniform vec4 uCausticWin;
@@ -155,6 +161,33 @@ float caustics(vec3 wp){
   c = c > 0.0 ? c * 1.3 : c * 0.55;
   float fade = smoothstep(0.0, 0.1, depth) * exp(-depth * 0.5) * (1.0 - smoothstep(0.4, 0.5, abs(uv.y - 0.5)));
   return c * fade * uCausticWin.z * smoothstep(0.02, 0.2, uSunDir.y);
+}
+`;
+
+// How much sun reaches a world point (0..1): four taps `spread` texels out (one for 0), `bias` metres clear of the surface. The sharp
+// map near the focus dissolves into the canyon's over its outer band; both hold the same casters seen from the same sun,
+// so where a shadow lies never depends on where the camera is.
+export const SHADOW_BAND = 0.14;
+export const sunShadowGLSL = /* glsl */`
+uniform sampler2DShadow tShadow, tCanyon;
+uniform mat4 uShadowMatrix, uCanyonMatrix;
+uniform float uShadowOn;
+uniform vec3 uShadowTexel;
+float sunShadowTaps(sampler2DShadow map, vec3 c, float t){
+  if (t <= 0.0) return texture(map, c);
+  return 0.25 * (texture(map, c + vec3(-t, -t, 0.0)) + texture(map, c + vec3(t, -t, 0.0)) + texture(map, c + vec3(-t, t, 0.0)) + texture(map, c + vec3(t, t, 0.0)));
+}
+float sunShadowAt(vec3 wp, float spread, float bias){
+  if (uShadowOn < 0.5) return 1.0;
+  vec3 a = (uShadowMatrix * vec4(wp, 1.0)).xyz;
+  float k = smoothstep(0.0, ${SHADOW_BAND.toFixed(2)}, min(min(a.x, 1.0 - a.x), min(a.y, 1.0 - a.y)));
+  float near = 1.0, wide = 1.0;
+  if (k > 0.0) near = sunShadowTaps(tShadow, vec3(a.xy, min(a.z, 1.0) - bias * uShadowTexel.z), uShadowTexel.x * spread);
+  if (k < 1.0) {
+    vec3 b = (uCanyonMatrix * vec4(wp, 1.0)).xyz;
+    if (min(min(b.x, 1.0 - b.x), min(b.y, 1.0 - b.y)) > 0.0) wide = sunShadowTaps(tCanyon, vec3(b.xy, min(b.z, 1.0) - bias * uShadowTexel.z), uShadowTexel.y * spread);
+  }
+  return mix(wide, near, k);
 }
 `;
 

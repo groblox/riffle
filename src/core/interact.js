@@ -208,7 +208,7 @@ export class Interaction {
       if (r.r < 0.16) continue;
       if (!r.pick) {
         const small = a.rocks.canCarry(r);
-        const name = r.house && r.r > 4 ? 'Glacial Erratic' : r.stepping ? 'Stepping Stone' : r.kind === 0 ? (small ? 'Sandstone Chunk' : 'Sandstone Boulder') : (small ? 'Granite Cobble' : 'Granite Boulder');
+        const name = r.erratic ? 'Glacial Erratic' : r.stepping ? 'Stepping Stone' : r.kind === 0 ? (small ? 'Sandstone Chunk' : 'Sandstone Boulder') : (small ? 'Granite Cobble' : 'Granite Boulder');
         r.pick = { x: r.center.x, y: r.center.y, z: r.center.z, r: Math.max(r.radius * 0.85, 0.28), label: name, hint: small ? 'drag to carry · click to turn over' : null, guide: r.kind === 0 ? 'sandstone' : 'granite', kind: 'rock', obj: r, lowPri: !small };
       }
       list.push(r.pick);

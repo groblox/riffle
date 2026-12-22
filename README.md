@@ -108,7 +108,7 @@ While pitching a camp, tap to move the ghost and use the **Rotate / Pitch here /
 
 The panel in the lower right sets the time of day, weather (clear, cloudy, rain), season (summer, autumn, winter), wind, the sound, creek and music levels (with a button to skip to the next piece of music), and graphics quality. Its arrow folds it down to just the clock, and your settings are remembered.
 
-**Quality:** High is the default and is tuned to keep a current high-end GPU busy (8K shadow map, full-resolution reflections, SSAO, dense grass). If the first few seconds run below about 32 fps, it drops to Low automatically. Ultra is there if you have headroom.
+**Quality:** High is the default and is tuned to keep a current high-end GPU busy (two 4K sun shadow maps, full-resolution reflections, SSAO, dense grass). If the first few seconds run below about 32 fps, it drops to Low automatically. Ultra is there if you have headroom.
 
 ## What's in it
 
@@ -127,7 +127,7 @@ The panel in the lower right sets the time of day, weather (clear, cloudy, rain)
 **The land.**
 
 - **Desert side (east):** red sand, slickrock, and terraced, cross-bedded sandstone mesas with desert varnish.
-- **Colorado side (west):** rises from an aspen meadow, past a granite erratic four times the size of a house, to a granite mountain about 170 m above the creek. The spruce forest on its slopes thins to krummholz at timberline. Above that are alpine turf and scree, with snow in the gullies.
+- **Colorado side (west):** rises from an aspen meadow, past a glacial erratic (one granite boulder four times the size of a house), to a granite mountain about 170 m above the creek. The spruce forest on its slopes thins to krummholz at timberline. Above that are alpine turf and scree, with snow in the gullies.
 - **The tarn:** a small, clear lake in a cirque near the top of the mountain.
 - **The trail:** a faint footpath leaves the stepping stones and climbs to the tarn in traverses and switchbacks. It was laid out by a grade-limited path search, so no stretch is steeper than about 22%. Six level campsites sit along the way. On the Utah side a fainter path climbs from the stones onto the bench and peters out in the sage.
 

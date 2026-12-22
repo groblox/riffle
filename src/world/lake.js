@@ -7,7 +7,7 @@
 // grows in from the shore over the shallow shelf, frosted and drifted with snow toward the bank and clear at its
 // ragged open edge, around a deep middle that stays open water.
 import * as THREE from 'three';
-import { U, fogGLSL } from '../core/env.js';
+import { U, SUN_SHADOW, fogGLSL, sunShadowGLSL } from '../core/env.js';
 import { LAKE, groundAt, normalAt } from './shape.js';
 import { smoothstep } from '../noise.js';
 
@@ -32,10 +32,7 @@ uniform sampler2D tScene;
 uniform sampler2D tDepth;
 uniform sampler2D tRefl;
 uniform sampler2D tSkyline;
-uniform sampler2DShadow tShadow;
-uniform mat4 uShadowMatrix;
-uniform float uShadowOn;
-uniform mat4 uReflMatrix;
+${sunShadowGLSL}uniform mat4 uReflMatrix;
 uniform float uReflY;
 uniform float uReflOn;
 uniform mat4 uInvProj;
@@ -52,7 +49,6 @@ uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform float uNight;
 uniform float uSnow;
-uniform float uShadowSize;
 uniform vec4 uFirePos;
 ${fogGLSL}
 varying vec3 vWP;
@@ -120,16 +116,7 @@ void main(){
   vec3 refr = texture2D(tScene, ruv).rgb;
 
   // sun on the surface (the headwall shades the lake late in the day)
-  float shadow = 1.0;
-  if (uShadowOn > 0.5) {
-    vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-    sc.xyz /= sc.w;
-    if (sc.x > 0.0 && sc.x < 1.0 && sc.y > 0.0 && sc.y < 1.0 && sc.z < 1.0) {
-      vec2 ts = vec2(1.5 / uShadowSize);
-      shadow = 0.25 * (texture(tShadow, vec3(sc.xy + vec2(-ts.x, -ts.y), sc.z - 0.0008)) + texture(tShadow, vec3(sc.xy + vec2(ts.x, -ts.y), sc.z - 0.0008))
-                     + texture(tShadow, vec3(sc.xy + vec2(-ts.x, ts.y), sc.z - 0.0008)) + texture(tShadow, vec3(sc.xy + vec2(ts.x, ts.y), sc.z - 0.0008)));
-    }
-  }
+  float shadow = sunShadowAt(wp, 1.5, 0.4);
   float sunVis = shadow * smoothstep(-0.02, 0.06, uSunDir.y);
 
   // ---- the water itself: snowmelt, almost nothing in it ----
@@ -319,12 +306,12 @@ export class Lake {
       uniforms: {
         tSkyline: { value: bakeSkyline() },
         tDetail: wu.tDetail, tScene: wu.tScene, tDepth: wu.tDepth, tRefl: wu.tRefl,
-        tShadow: wu.tShadow, uShadowMatrix: wu.uShadowMatrix, uShadowOn: wu.uShadowOn,
+        ...SUN_SHADOW,
         uReflMatrix: wu.uReflMatrix, uReflY: wu.uReflY, uReflOn: wu.uReflOn,
         uInvProj: wu.uInvProj, uCamWorld: wu.uCamWorld, uResolution: wu.uResolution,
         uNoise: U.uNoise, uTime: U.uTime, uWind: U.uWind, uRain: U.uRain, uSunDir: U.uSunDir, uSunColor: U.uSunColor, uSunIntensity: U.uSunIntensity,
         uSkyAmb: U.uSkyAmb, uZenith: U.uZenith, uHorizon: U.uHorizon, uNight: U.uNight, uSnow: U.uSnow,
-        uShadowSize: U.uShadowSize, uFirePos: U.uFirePos,
+        uFirePos: U.uFirePos,
         uFogColor: U.uFogColor, uFogSunColor: U.uFogSunColor, uFogDensity: U.uFogDensity, uFogHeight: U.uFogHeight,
       },
     });

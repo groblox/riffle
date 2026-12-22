@@ -110,7 +110,13 @@ npm run preview
 - **State:** an MRT ping-pong: face velocities, vorticity and foam in one target; height, divergence and speed in the other. Two passes a step at 60 Hz. Active waterfall chutes (`tChuteCov`) inject pulsating outflow jets, radial eddy shear, and plunge-pool foam directly into the solver, and `uSeason`/`uSnow` subtly shift discharge energy. The wave depth is capped at 0.45 m to stay inside the stability limit; keep that cap if you raise the step or shrink the cells.
 - **CPU side:** every few frames a window round the focus is read back asynchronously. `flowAt` (in `shape.js`) and `water.surfaceOffset` use it, and fall back to the analytic profile outside it.
 - **Caustics:** a second pass turns the surface's curvature into a map (`U.uCaustic`). Terrain and rocks scale *direct* light by it, so the sun's shadow map masks it.
-- **Note:** the mirror pass hides small objects, and it is often the pass that redraws the shadow map.
+- **Note:** the mirror pass hides small objects, so a shadow map that is due waits for the main pass.
+
+### The sun's shadows (`src/world/sky.js`)
+- **Two maps, one shadow.** `sky.sun` has a sharp map that follows the focus; `sky.canyon` has one of the whole near land, fitted to the land and the sun's direction only. `riffleSunShadow()` reads the sharp one and dissolves into the other over its outer 14%. Never let anything outside the sharp map count as lit: that is what made the canyon's shadows slide about with the view.
+- **One depth range** (`canyonBox`) for both, so a ridge far up the ray is never clipped off.
+- **The canyon's map holds only what stands still** (`userData.still`). It is redrawn when the sun has stepped (`SHADOW_SUN_STEP`), and when a stone, the camp or the leaves have settled: set `sky.canyonDirty` if you move something else that is still.
+- **Your own shaders** (water, falls, mist) use `sunShadowGLSL` and `SUN_SHADOW` from `env.js`: `sunShadowAt(worldPos, spread, bias)`.
 
 ### World shape (`src/world/shape.js`)
 This is the single source of truth for the land, and everything else samples it. It holds:
@@ -143,6 +149,7 @@ This is the single source of truth for the land, and everything else samples it.
 | Beyond the play area | `world/farland.js`, `world/fartrees.js`, `world/distance.js` | heights and biomes of the far grid and the creek strips; where the far trees stand (`farTreePlan`) and the pictures of them, painted from the real tree models; the four instanced draws that show them |
 | Worker jobs | `core/jobs.js`, `core/jobs.worker.js` | `job(name, fallback, args)` runs a plain function on a worker, or here if there is none: noise textures, half of the height grid, the far land, the far trees, the bubble loops |
 | Rocks | `world/rockgen.js`, `world/rocks.js` | fractured-boulder generator; layout; carry, stack, throw and flip physics |
+| Glacial erratic | `world/erratic.js` | the one rock drawn by hand, in metres: joint planes, chips, sprung sheets and open joints on a bed cut to the hill's slope (`SEAT`), plus the sky it shuts out of the ground and the stones at its foot. `rockgen.js` meshes and shades it (`ERRATIC` in the shader; `aFoot` is height above the ground), `rocks.js` places it |
 | Vegetation | `world/vegetation.js` (the largest file) | aspens, spruce variants, shrubs, desert plants, about 190k grass tufts (instanced), flowers |
 | Sky | `world/sky.js` | sun and moon, time-of-day key frames with separate morning and evening tints, clouds, rain, stars |
 | Camp | `world/camp.js` | placement ghost and validity check (`camp.check`), tent, chairs, fire, lantern, sitting and tent views |

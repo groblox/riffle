@@ -12,7 +12,8 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RNG, Simplex, clamp, smoothstep } from '../noise.js';
 import { commonGLSL, patchMaterial } from '../core/env.js';
-import { WF_Z } from './shape.js';
+import { WF_Z, ERRATIC } from './shape.js';
+import { SEAT, shapeErratic } from './erratic.js';
 
 const rockFragHead = /* glsl */`
 ${commonGLSL}
@@ -30,6 +31,9 @@ varying vec4 vRockColor;   // tint, ground height under the rock
 varying vec3 vCurv;        // ao, convex edge, crack
 varying float vH01;        // 0 at the base, 1 at the top
 varying vec2 vRockB;       // soil line (fraction of height it was buried to), wetness
+#if ERRATIC
+varying float vFoot;       // metres above the ground at its foot
+#endif
 float rRough, rAO;
 vec3 rAlbedo;
 vec3 rNormalW;
@@ -49,6 +53,11 @@ float rockRelief(vec3 p, vec3 w, float kind){
   // sandstone: laminae stand proud as fine ribs; granite: crystal grain
   h += (1.0 - kind) * sin(p.y * 38.0 + a.r * 6.0) * 0.045 * rMidFade;
   h += kind * b.a * 0.08 * rFade;
+#if ERRATIC
+  // a face ten metres high has relief a stone in the hand doesn't: scallops and flakes a stride across
+  vec4 c = triN(p, w, 0.09);
+  h += c.g * 1.5 + (1.0 - abs(c.r * 2.0 - 1.0)) * 0.9;
+#endif
   return h;
 }
 
@@ -106,8 +115,30 @@ void rockSurface(){
   float vOff = (hash11(vRock.w * 53.0) - 0.5) * 0.5;
   float vein = (1.0 - smoothstep(0.012, 0.03, abs(dot(vLocal, vd) - vOff + (t2.r - 0.5) * 0.08))) * step(hash11(vRock.w * 17.0), 0.4);
   gran = mix(gran, vec3(0.86, 0.84, 0.8), vein * 0.85);
+#if ERRATIC
+  // the great block, all of it by triplanar lookups (nothing is drawn out down a face): old rind and fresh spalls in
+  // patches metres across, pale dikes, hairline joints, sooty crusts of lichen, and the ice's scratches over the top
+  vec4 b1 = triN(lp, tw, 0.021), b2 = triN(lp + 7.0, tw, 0.057);
+  gran *= 0.72 + 0.34 * smoothstep(0.3, 0.7, b1.g);
+  gran = mix(gran, gran * vec3(1.12, 0.97, 0.82), smoothstep(0.48, 0.7, b2.b) * 0.5);
+  vec3 lw = vLocal + (b1.rgb - 0.5) * 2.4 + (t1.rgb - 0.5) * 0.24 + (t2.rgb - 0.5) * 0.08;
+  float dike = 1.0 - smoothstep(0.1, 0.17, abs(dot(lw, vec3(0.31, 0.62, 0.72)) + 2.4));
+  dike = max(dike, 1.0 - smoothstep(0.05, 0.1, abs(dot(lw, vec3(-0.5, 0.45, 0.74)) - 6.2)));
+  gran = mix(gran, vec3(0.74, 0.7, 0.64) * (0.86 + 0.2 * t3.b), dike * 0.6);
+  vec3 jd = abs(fract(vec3(dot(lw, vec3(0.16, 0.06, -0.98)) / 6.7, dot(lw, vec3(0.12, 0.985, -0.1)) / 4.9, dot(lw, vec3(0.93, 0.1, 0.3)) / 7.9)) - 0.5) * vec3(6.7, 4.9, 7.9);
+  vec3 jl = (1.0 - smoothstep(vec3(0.015), vec3(0.075), jd)) * smoothstep(vec3(0.42), vec3(0.6), vec3(b1.r, b1.b, b2.g));
+  // the grain of it, at the size it reads from across the meadow: knots of dark mica and pale feldspar
+  gran *= mix(1.0, 0.74 + 0.52 * smoothstep(0.3, 0.7, t2.a * 0.6 + t3.g * 0.4), rMidFade);
+  float hair = max(jl.x, max(jl.y, jl.z));
+  gran *= 1.0 - hair * 0.5;
+  float soot = smoothstep(0.5, 0.68, b2.r * 0.7 + t1.a * 0.45 - 0.08) * (0.55 + 0.45 * smoothstep(0.35, 0.6, t2.g));
+  gran = mix(gran, gran * vec3(0.5, 0.51, 0.52), soot * 0.55 * smoothstep(-0.45, 0.25, up));
+  float scratch = texture2D(uNoise, vec2(dot(vLocal.xz, vec2(0.96, -0.28)) * 1.7, dot(vLocal.xz, vec2(0.28, 0.96)) * 0.045)).b;
+  gran *= mix(1.0, 0.84 + 0.32 * scratch, smoothstep(0.7, 0.95, up) * rMidFade);
+#else
   float gstreak = texture2D(uNoise, vec2((lp.x - lp.z) * 0.7, lp.y * 0.05 + 0.3)).g;
   gran = mix(gran, gran * vec3(0.42, 0.42, 0.44), smoothstep(0.55, 0.8, gstreak) * smoothstep(0.75, 0.25, abs(up)) * 0.55 * smoothstep(0.1, 0.5, vH01));
+#endif
   gran *= 0.82 + 0.3 * smoothstep(0.25, 0.75, triN(lp * 0.37, tw, 0.17).g); // broad weathering patches
   gran = mix(gran, gran * vec3(0.88, 0.84, 0.78), smoothstep(0.3, 0.9, up) * 0.4);
 
@@ -126,6 +157,9 @@ void rockSurface(){
   col = mix(col, col * vec3(1.08, 1.06, 1.0) + 0.035, band * 0.45 * nearStream);
   // crustose lichen: pale grey-green, chartreuse map lichen, orange
   float lichMask = smoothstep(0.6, 0.78, t2.b + t1.b * 0.35) * smoothstep(0.5, 0.72, t1.r + 0.25) * smoothstep(-0.2, 0.5, up) * smoothstep(0.35, 0.7, above + (1.0 - nearStream));
+#if ERRATIC
+  lichMask *= smoothstep(0.46, 0.62, b2.g);
+#endif
   float rosette = smoothstep(0.05, 0.2, t3.a) * 0.3 + 0.7;
   float lsel = fract(vRock.y * 7.31 + t1.a * 0.4);
   vec3 lc = lsel < 0.45 ? vec3(0.62, 0.66, 0.54) : (lsel < 0.75 ? vec3(0.66, 0.72, 0.22) : vec3(0.88, 0.48, 0.1));
@@ -137,6 +171,11 @@ void rockSurface(){
   col = mix(col, mossCol, moss);
   // soil contact: a damp, dirty skirt where the rock meets the ground
   float soil = 1.0 - smoothstep(0.0, 0.14 + t2.g * 0.14, p.y - vRockColor.w);
+#if ERRATIC
+  // the hill climbs seventeen metres from one side of it to the other: the ground is wherever this face meets it. Damp
+  // creeps up from there, further in some places than in others
+  soil = 1.0 - smoothstep(0.05, 0.35 + 1.1 * smoothstep(0.35, 0.7, t1.g) + 0.5 * t2.g, vFoot);
+#endif
   // ...and the band that was underground stays dirty when the stone is lifted or turned over
   soil = max(soil, (1.0 - smoothstep(vRockB.x - 0.05, vRockB.x + 0.03 + t2.r * 0.04, vH01)) * step(0.01, vRockB.x) * 0.85);
   // wet & under water: darker, more saturated, algae film
@@ -168,6 +207,10 @@ void rockSurface(){
   rRough = mix(rRough, 0.38, rimFrost);
   rRough = mix(rRough, 0.95, max(moss, snowW));
   rAO = ao * mix(1.0, 0.75, soil * (1.0 - under)) * (1.0 - crack * 0.4) * (0.72 + 0.28 * smoothstep(-0.6, 0.4, n.y));
+#if ERRATIC
+  // under the overhang the turf shuts out the light from below, and the last of the sky
+  rAO *= 1.0 - (0.15 + 0.4 * smoothstep(0.3, -0.55, n.y)) * exp(-max(vFoot, 0.0) * 0.5);
+#endif
 
   // relief normal: finite differences in rock space, rotated into the world
   float e = 0.02;
@@ -181,6 +224,10 @@ void rockSurface(){
 `;
 
 const rockVertHead = /* glsl */`
+#if ERRATIC
+attribute float aFoot;
+varying float vFoot;
+#endif
 attribute vec4 aRock;      // moss, colorVar, kind, seed
 attribute vec4 aRockColor; // tint rgb, ground height
 attribute vec3 aCurv;      // ao, convex edge, crack
@@ -199,11 +246,12 @@ varying float vH01;
 varying vec2 vRockB;
 `;
 
-export function makeRockMaterial() {
+export function makeRockMaterial(erratic = false) {
+  const define = `#define ERRATIC ${erratic ? 1 : 0}\n`;
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
   patchMaterial(mat, {
-    vertexHead: rockVertHead,
-    fragmentHead: rockFragHead,
+    vertexHead: define + rockVertHead,
+    fragmentHead: define + rockFragHead,
     vertex: {
       project_vertex: `$
         vec3 rsc = vec3(1.0);
@@ -225,7 +273,10 @@ export function makeRockMaterial() {
         vRock = aRock;
         vRockColor = aRockColor;
         vCurv = aCurv;
-        vRockB = aRockB;`,
+        vRockB = aRockB;
+        #if ERRATIC
+        vFoot = aFoot;
+        #endif`,
     },
     fragment: {
       map_fragment: `rockSurface(); diffuseColor.rgb *= rAlbedo;`,
@@ -233,7 +284,9 @@ export function makeRockMaterial() {
       normal_fragment_maps: `normal = normalize(mat3(viewMatrix) * rNormalW);`,
       aomap_fragment: `reflectedLight.indirectDiffuse *= rAO; reflectedLight.indirectSpecular *= mix(rAO, 1.0, 0.3); reflectedLight.directDiffuse *= 1.0 + caustics(vWorldPos);`,
     },
-  }, 'rock');
+  }, erratic ? 'rock-erratic' : 'rock');
+  // it casts from its lit side: from the far one, bedded in the turf, a thread of sun leaks in all along its foot
+  if (erratic) mat.shadowSide = THREE.FrontSide;
   return mat;
 }
 
@@ -242,11 +295,6 @@ export function makeRockMaterial() {
 // round: smooth-min radius (edge rounding); lumps: noise amplitudes; beds/cracks: sandstone grooves, joints.
 const STYLES = {
   round:   { ay: [0.62, 0.85], az: [0.75, 1.0], planes: [3, 6], off: [0.8, 0.95], planeY: 0.7, round: [0.1, 0.16], lumps: [0.07, 0.03, 0.01], beds: 0, cracks: 0.45, crackVert: false, top: false },
-  // the erratic: a glacial deposit, a blocky mass of granite plucked from a cliff and carried miles on the ice:
-  // broad joint faces and a flat-ish weathered top, edges rounded by the ice and the ages since
-  // (fill: no undercuts, the flanks only ever widen downward, so wherever the slope meets it the turf runs
-  // up to its wall instead of under a dark overhang)
-  erratic: { ay: [0.66, 0.74], az: [0.82, 0.92], planes: [12, 15], off: [0.42, 0.6], planeY: 0.8, round: [0.025, 0.035], lumps: [0.035, 0.02, 0.008], beds: 0, cracks: 1, crackVert: true, top: true, fill: true },
   angular: { ay: [0.6, 0.8], az: [0.7, 0.95], planes: [5, 8], off: [0.7, 0.9], planeY: 0.6, round: [0.06, 0.09], lumps: [0.05, 0.025, 0.01], beds: 0, cracks: 0.6, crackVert: false, top: false },
   block:   { ay: [0.65, 0.95], az: [0.7, 0.95], planes: [5, 9], off: [0.62, 0.85], planeY: 0.35, round: [0.035, 0.06], lumps: [0.035, 0.02, 0.008], beds: 1, cracks: 0.6, crackVert: true, top: true },
   slab:    { ay: [0.32, 0.45], az: [0.7, 1.0], planes: [5, 8], off: [0.58, 0.82], planeY: 0.15, round: [0.05, 0.08], lumps: [0.03, 0.015, 0.006], beds: 1, cracks: 0.5, crackVert: true, top: true },
@@ -378,8 +426,12 @@ export function makeRockGeometry(seed, style, detail = 4) {
     cv[i * 3 + 1] = smoothstep(0.4, 2.6, -fine);
     cv[i * 3 + 2] = crack;
   }
-  if (STYLES[style].fill) maxH = Math.max(maxH, fillUndercuts(pos));
-  // normalise: base at y = 0, top at y = 1, horizontal radius 1
+  return finish(g, cv, minY, maxY, maxH);
+}
+
+// normalise: base at y = 0, top at y = 1, horizontal radius 1
+function finish(g, cv, minY, maxY, maxH) {
+  const pos = g.attributes.position, N = pos.count;
   const sy = 1 / (maxY - minY), sh = 1 / maxH;
   for (let i = 0; i < N; i++) pos.setXYZ(i, pos.getX(i) * sh, (pos.getY(i) - minY) * sy, pos.getZ(i) * sh);
   g.computeVertexNormals();
@@ -389,32 +441,12 @@ export function makeRockGeometry(seed, style, detail = 4) {
   return g;
 }
 
-// No undercuts: below its widest girth on each bearing, walking down the flank, a vertex is never nearer the axis
-// than the flank above it (the neighbouring bearings soften the wall), so under the girth the rock only widens or
-// drops straight, and a slope meeting it there meets its wall, not the shadowed ground under an overhang. The top
-// and the shoulders above the girth are left as they are. Returns the largest horizontal radius afterwards.
-function fillUndercuts(pos) {
-  const N = pos.count, B = Math.max(24, Math.min(96, Math.round(Math.sqrt(N) * 1.2)));
-  const bin = new Int32Array(N), girthH = new Float32Array(B), girthY = new Float32Array(B).fill(Infinity);
-  for (let i = 0; i < N; i++) {
-    const x = pos.getX(i), z = pos.getZ(i), h = Math.hypot(x, z);
-    const b = bin[i] = Math.floor(((Math.atan2(z, x) + Math.PI) / (2 * Math.PI)) * B) % B;
-    if (h > girthH[b]) { girthH[b] = h; girthY[b] = pos.getY(i); }
-  }
-  const order = Array.from({ length: N }, (_, i) => i).sort((a, b) => pos.getY(b) - pos.getY(a));
-  const run = new Float32Array(B);
-  let maxH = 0;
-  for (const i of order) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), h = Math.hypot(x, z), b = bin[i];
-    let hh = h;
-    if (y < girthY[b] && h > 1e-4) {
-      const lim = Math.max(run[b], run[(b + 1) % B] * 0.985, run[(b + B - 1) % B] * 0.985);
-      if (h < lim) { const s = lim / h; pos.setX(i, x * s); pos.setZ(i, z * s); hh = lim; }
-    }
-    if (hh > run[b]) run[b] = hh;
-    if (hh > maxH) maxH = hh;
-  }
-  return maxH;
+// the glacial erratic (erratic.js), as a rock geometry like any other plus `aFoot`, metres above the ground
+export function makeErraticGeometry(detail) {
+  const g = unitSphere(detail), pos = g.attributes.position, cv = new Float32Array(pos.count * 3);
+  g.setAttribute('aFoot', new THREE.BufferAttribute(shapeErratic(pos, g.index.array, cv), 1));
+  // (a fixed frame, not its own extremes: it is cut to size already, and every level of detail must sit alike)
+  return finish(g, cv, -SEAT.low, ERRATIC.h - SEAT.low, ERRATIC.r);
 }
 
 // ---- width-by-height profile (how wide the rock is where the water cuts it) ----
@@ -423,7 +455,7 @@ function widthProfile(g) {
   const P = g.attributes.position.array;
   const prof = new Float32Array(PROF_N);
   for (let i = 0; i < P.length; i += 3) {
-    const b = Math.min(PROF_N - 1, Math.floor(P[i + 1] * PROF_N));
+    const b = clamp(Math.floor(P[i + 1] * PROF_N), 0, PROF_N - 1);
     prof[b] = Math.max(prof[b], Math.hypot(P[i], P[i + 2]));
   }
   return prof;
